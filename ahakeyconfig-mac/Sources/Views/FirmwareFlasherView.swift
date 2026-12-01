@@ -41,12 +41,17 @@ struct FirmwareFlasherView: View {
             await releases.readIdentity(ble: bleManager, session: session)
         }
         .interactiveDismissDisabled(flasher.phase.isBusy || releases.isBusy)
+        .onChange(of: bleManager.firmwarePreparation) { _ in
+            guard !flasher.phase.isBusy else { return }
+            acknowledgesPreparation = false
+            showsFlashConfirmation = false
+        }
         .alert(flashPolicy.title, isPresented: $showsFlashConfirmation) {
             Button("取消", role: .cancel) {}
             Button(NSLocalizedString(flashPolicy == .eraseDataFlash ? "清空并开始烧录" : "开始烧录", comment: ""), role: flashPolicy == .eraseDataFlash ? .destructive : nil) {
-                guard canStartSelectedFirmware else { return }
+                guard canStartSelectedFirmware, let hardware = bleManager.firmwarePreparation.hardware else { return }
                 bleManager.disconnect()
-                flasher.startFlashing(policy: flashPolicy)
+                flasher.startFlashing(policy: flashPolicy, hardware: hardware)
             }
         } message: {
             Text(flashPolicy.explanation + "\n" + NSLocalizedString("确认固件文件及 SHA-256 无误，并确保烧录期间不会拔线或退出 App。", comment: "") +
@@ -127,6 +132,7 @@ struct FirmwareFlasherView: View {
 
     private var canStartSelectedFirmware: Bool {
         guard !releases.isBusy, !session.isBusy, flasher.canStartFlashing,
+              bleManager.firmwarePreparation.hardware != nil,
               acknowledgesPreparation else { return false }
         guard let candidate = flasher.selectedCatalogCandidate else { return true }
         return FirmwareCandidateSelection.isCurrent(candidate, in: releases.candidates)
@@ -225,22 +231,32 @@ struct FirmwareFlasherView: View {
             .onChange(of: flashPolicy) { _ in acknowledgesPreparation = false }
             Text(flashPolicy.explanation).font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 10) {
-                instructionRow(1, "拔掉键盘 USB，并关闭键盘电源。")
-                instructionRow(2, "HW1：仅按住语音键。\nHW2：同时按住语音键和电源键。")
-                instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
-                instructionRow(4, "App 检测到 CH582 并开始擦除后，即可松开按键。")
+                if let hardware = bleManager.firmwarePreparation.hardware {
+                    Text(String(format: NSLocalizedString("已按连接缓存的 %@ 显示烧录步骤。", comment: ""), hardware.rawValue))
+                        .font(.callout.weight(.medium))
+                    instructionRow(1, "拔掉键盘 USB，并关闭键盘电源。")
+                    instructionRow(2, hardware.holdInstruction)
+                    instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
+                    instructionRow(4, "App 检测到 CH582 并开始擦除后，即可松开按键。")
 
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(.secondary)
-                    Text("HW2 为解决电池过充卡死问题，已拆分为两条供电链路，因此烧录供电时需要同时按住电源键。")
+                    if hardware == .hw2 {
+                        HStack(alignment: .top, spacing: 8) {
+                            Image(systemName: "info.circle")
+                                .foregroundStyle(.secondary)
+                            Text("HW2 为解决电池过充卡死问题，已拆分为两条供电链路，因此烧录供电时需要同时按住电源键。")
+                                .font(.callout)
+                        }
+                        .padding(.top, 4)
+                    }
+                } else {
+                    Label(NSLocalizedString("尚未读取到此设备的硬件版本。请先正常开机并连接键盘，点击“重新读取键盘”，读取后再按提示进入烧录模式。", comment: ""), systemImage: "info.circle")
                         .font(.callout)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(.top, 4)
 
                 Toggle(NSLocalizedString(flashPolicy == .eraseDataFlash ? "我已确认目标、固件及备份，允许清空键盘配置和蓝牙绑定。" : "我已确认目标、固件及备份，并核对目标固件的升级说明。", comment: ""), isOn: $acknowledgesPreparation)
                     .toggleStyle(.checkbox)
-                    .disabled(flasher.phase.isBusy)
+                    .disabled(flasher.phase.isBusy || bleManager.firmwarePreparation.hardware == nil)
                     .padding(.top, 6)
             }
             .padding(4)

@@ -21,11 +21,13 @@ final class FirmwareValidationOwnershipTests: XCTestCase {
         flasher.selectCustomFirmware(at: image)
         await flasher.validationTask?.value
         let original = try XCTUnwrap(flasher.selectedFirmware)
-        flasher.startFlashing()
+        flasher.startFlashing(hardware: .hw2)
         await flasher.flashTask?.value
         guard case .failed = flasher.phase else { return XCTFail("Detection must fail before retry") }
         XCTAssertFalse(flasher.hasStartedDestructiveOperation)
         XCTAssertEqual(flasher.selectedFirmware, original)
+        XCTAssertTrue(flasher.logLines.contains { $0.contains("HW2") && $0.contains("电源键") })
+        XCTAssertFalse(flasher.logLines.contains { $0.contains("HW1") })
 
         flasher.startFlashing()
         let retry = flasher.flashTask
