@@ -226,14 +226,14 @@ struct FirmwareFlasherView: View {
             Text(flashPolicy.explanation).font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 10) {
                 instructionRow(1, "拔掉键盘 USB，并关闭键盘电源。")
-                instructionRow(2, "将 CN1 的 BOOT（PB22）与 GND 短接。")
-                instructionRow(3, "点击开始后，保持短接并插入支持数据传输的 USB 线。")
-                instructionRow(4, "App 检测到 CH582 并开始擦除后，可以移除短接。")
+                instructionRow(2, "HW1：仅按住语音键。\nHW2：同时按住语音键和电源键。")
+                instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
+                instructionRow(4, "App 检测到 CH582 并开始擦除后，即可松开按键。")
 
                 HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                    Text("实体 KEY0 接在 PB0，不是 ROM BOOT 引脚；仅按 KEY0 通常无法进入烧录模式。")
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(.secondary)
+                    Text("HW2 为解决电池过充卡死问题，已拆分为两条供电链路，因此烧录供电时需要同时按住电源键。")
                         .font(.callout)
                 }
                 .padding(.top, 4)
@@ -356,7 +356,7 @@ struct FirmwareFlasherView: View {
                 .font(.caption.bold())
                 .frame(width: 22, height: 22)
                 .background(Circle().fill(Color.accentColor.opacity(0.15)))
-            Text(text)
+            Text(NSLocalizedString(text, comment: ""))
                 .font(.callout)
         }
     }

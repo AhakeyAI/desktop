@@ -241,7 +241,7 @@ TRANSLATIONS = {
     '已读到设备，但此 HEX 没有可信目录中的预期版本标识，无法确认完整升级结果。': 'The device responded, but this HEX has no expected identity in the trusted catalog. The complete upgrade result remains unverified.',
     '设备版本与预期不一致，尚未确认升级成功。请核对所选固件和连接的键盘。': 'The device version does not match the target. The upgrade is unverified. Check the selected firmware and keyboard.',
     '暂未完成新固件连接核验：%@': 'New firmware connection verification is incomplete: %@',
-    '请拔掉 USB、移除 BOOT—GND 短接，再正常无线开机；重新连接核验后才能确认完整结果。': 'Unplug USB, remove the BOOT–GND short, then power on wirelessly. Reconnect and verify to confirm the complete result.',
+    '请拔掉 USB 并松开按键，再正常无线开机；重新连接核验后才能确认完整结果。': 'Unplug USB and release the keys, then power on wirelessly. Reconnect and verify to confirm the complete result.',
     '写入校验通过，待重连确认': 'Write verified; awaiting reconnect',
     '正在核对新固件连接': 'Verifying new firmware connection',
     '升级验证通过': 'Upgrade verified',
@@ -1643,10 +1643,10 @@ TRANSLATIONS.update({
     "选择 HEX…": "Choose HEX",
     "恢复内置 1.4.6": "Restore Bundled 1.4.6",
     "固件文件": "Firmware File",
-    "实体 KEY0 接在 PB0，不是 ROM BOOT 引脚；仅按 KEY0 通常无法进入烧录模式。": "Physical KEY0 is connected to PB0, not the ROM BOOT pin. Pressing KEY0 alone usually cannot enter flash mode.",
+    'HW2 为解决电池过充卡死问题，已拆分为两条供电链路，因此烧录供电时需要同时按住电源键。': 'HW2 uses two separate power paths to address freezes caused by battery overcharging. Hold the power key as well when supplying power for flashing.',
     "进入 USB ISP": "Enter USB ISP",
     "最长等待 180 秒；在检测和确认 CH582 之前不会擦除任何数据。": "Wait up to 180 seconds. No data is erased before CH582 is detected and confirmed.",
-    "180 秒内未检测到 CH582 ISP。请检查数据线，以及 BOOT（PB22）与 GND 的短接和上电顺序。": "No CH582 ISP detected within 180 seconds. Check the data cable, the BOOT (PB22) to GND connection, and the power-on sequence.",
+    '180 秒内未检测到 CH582 ISP。请检查 USB 数据线及按键供电顺序：HW1 按住语音键后接入 USB；HW2 同时按住语音键和电源键后接入 USB。': 'No CH582 ISP detected within 180 seconds. Check the USB data cable and power-on sequence: for HW1, hold the voice key before connecting USB; for HW2, hold both the voice and power keys before connecting USB.',
     "重试烧录": "Retry Flashing",
     "请勿拔线、关闭窗口或退出 App。": "Do not unplug the device, close the window, or quit the app.",
     "烧录状态": "Flash Status",
@@ -2429,6 +2429,15 @@ TRANSLATIONS.update({
     "去登录": "Go to Sign In",
     "去设置": "Open Settings",
     "关闭提示": "Dismiss message"
+})
+
+# Model-specific USB ISP entry instructions.
+TRANSLATIONS.update({
+    '拔掉键盘 USB，并关闭键盘电源。': 'Unplug the keyboard USB cable and turn the keyboard off.',
+    'HW1：仅按住语音键。\nHW2：同时按住语音键和电源键。': 'HW1: hold only the voice key.\nHW2: hold both the voice key and the power key.',
+    '点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。': 'After clicking Start, keep holding the key or keys and connect a data-capable USB cable to supply power.',
+    'App 检测到 CH582 并开始擦除后，即可松开按键。': 'Release the key or keys once the app detects CH582 and starts erasing.',
+    '等待 USB ISP：HW1 按住语音键；HW2 同时按住语音键和电源键；保持按键按下后接入 USB 供电。': 'Waiting for USB ISP: for HW1, hold the voice key; for HW2, hold both the voice and power keys. Keep holding the key or keys while connecting USB power.',
 })
 
 def escape(s: str) -> str:

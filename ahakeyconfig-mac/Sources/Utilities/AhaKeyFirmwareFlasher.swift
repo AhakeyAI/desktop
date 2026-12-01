@@ -263,7 +263,7 @@ enum FirmwareFlasherError: LocalizedError, Equatable {
         case .bundledFirmwareIntegrity(let expected, let actual):
             return "内置固件校验失败。期望 \(expected)，实际 \(actual)。"
         case .deviceTimeout:
-            return NSLocalizedString("180 秒内未检测到 CH582 ISP。请检查数据线，以及 BOOT（PB22）与 GND 的短接和上电顺序。", comment: "")
+            return NSLocalizedString("180 秒内未检测到 CH582 ISP。请检查 USB 数据线及按键供电顺序：HW1 按住语音键后接入 USB；HW2 同时按住语音键和电源键后接入 USB。", comment: "")
         case .wrongChip(let output):
             return "检测到的目标不是 CH582，已在擦除前停止。\n\(output)"
         case .commandFailed(let step, let status, let output):
@@ -497,7 +497,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
 
             let toolURL = try resolveToolURL()
             transition(to: .waitingForDevice)
-            appendLog("等待 USB ISP：关闭键盘电源，短接 BOOT（PB22）与 GND 后插入 USB。")
+            appendLog(NSLocalizedString("等待 USB ISP：HW1 按住语音键；HW2 同时按住语音键和电源键；保持按键按下后接入 USB 供电。", comment: ""))
 
             let info = try await waitForCH582(toolURL: toolURL)
             chipInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -535,7 +535,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
             )
 
             transition(to: .awaitingRuntimeVerification)
-            runtimeVerificationMessage = NSLocalizedString("请拔掉 USB、移除 BOOT—GND 短接，再正常无线开机；重新连接核验后才能确认完整结果。", comment: "")
+            runtimeVerificationMessage = NSLocalizedString("请拔掉 USB 并松开按键，再正常无线开机；重新连接核验后才能确认完整结果。", comment: "")
             appendLog("写入和代码校验通过；新固件连接尚未确认。")
         } catch is CancellationError {
             if hasStartedDestructiveOperation {
