@@ -1207,13 +1207,11 @@ struct AhaKeyStudioView: View {
                                 .font(.callout.weight(.semibold))
                             Spacer()
                         }
-                        HStack(spacing: 10) {
-                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, kind: .microphone)
-                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, kind: .speechRecognition)
-                        }
-                        HStack(spacing: 10) {
-                            permissionBadge(title: "Siri", granted: nativeSpeech.siriEnabled, kind: .siri)
-                            permissionBadge(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled, kind: .dictation)
+                        HStack(spacing: 6) {
+                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, kind: .microphone, compact: true)
+                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, kind: .speechRecognition, compact: true)
+                            permissionBadge(title: "Siri", granted: nativeSpeech.siriEnabled, kind: .siri, compact: true)
+                            permissionBadge(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled, kind: .dictation, compact: true)
                         }
                         Text(nativeSpeech.statusMessage)
                             .font(.caption)
@@ -2306,8 +2304,8 @@ struct AhaKeyStudioView: View {
         return preset.detail
     }
 
-    private func permissionBadge(title: String, granted: Bool, kind: AhaKeyOnboardingPermissionKind) -> some View {
-        HStack(spacing: 6) {
+    private func permissionBadge(title: String, granted: Bool, kind: AhaKeyOnboardingPermissionKind, compact: Bool = false) -> some View {
+        HStack(spacing: compact ? 4 : 6) {
             Circle()
                 .fill(granted ? Color.green : Color.orange)
                 .frame(width: 8, height: 8)
@@ -2323,7 +2321,8 @@ struct AhaKeyStudioView: View {
                 .font(.caption)
             }
         }
-        .padding(.horizontal, 10)
+        .lineLimit(1)
+        .padding(.horizontal, compact ? 6 : 10)
         .padding(.vertical, 6)
         .background(
             RoundedRectangle(cornerRadius: 999)
