@@ -22,23 +22,31 @@ struct AppUpdateCard: View {
                 } else if manager.downloadedFile != nil {
                     Text(manager.statusMessage ?? "")
                     HStack {
-                        Button(NSLocalizedString("安装更新", comment: "")) { manager.installDownloadedUpdate() }.buttonStyle(.borderedProminent)
+                        Spacer()
                         Button(NSLocalizedString("打开文件位置", comment: "")) { manager.revealDownloadedUpdate() }
+                        Button(NSLocalizedString("安装更新", comment: "")) { manager.installDownloadedUpdate() }
                     }
+                    .buttonStyle(.bordered)
                 } else if let release = manager.availableRelease {
                     Text(String(format: NSLocalizedString("当前版本 %@，最新版本 %@。", comment: ""), manager.installedVersion, release.tagName))
                     if let message = manager.statusMessage { Text(message).font(.caption).foregroundStyle(.secondary) }
                     HStack {
+                        Spacer()
                         Button(NSLocalizedString("稍后", comment: "")) { manager.isVisible = false }
                         if release.macDMG != nil {
-                            Button(NSLocalizedString("下载更新", comment: "")) { Task { await manager.download(release) } }.buttonStyle(.borderedProminent)
+                            Button(NSLocalizedString("下载更新", comment: "")) { Task { await manager.download(release) } }
                         } else {
                             Link(NSLocalizedString("前往Github", comment: ""), destination: AppUpdateManager.releaseListURL)
                         }
                     }
+                    .buttonStyle(.bordered)
                 } else {
                     Text(manager.statusMessage ?? "")
-                    Button(NSLocalizedString("重试检查", comment: "")) { Task { await manager.checkForUpdates(manual: true) } }
+                    HStack {
+                        Spacer()
+                        Button(NSLocalizedString("重试检查", comment: "")) { Task { await manager.checkForUpdates(manual: true) } }
+                            .buttonStyle(.bordered)
+                    }
                 }
             }
             .padding(16).frame(width: 330, alignment: .leading)

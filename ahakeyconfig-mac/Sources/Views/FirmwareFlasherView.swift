@@ -362,7 +362,7 @@ struct FirmwareFlasherView: View {
     }
 
     private func instructionRow(_ number: Int, _ text: String, tip: String? = nil) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: tip == nil ? .top : .center, spacing: 10) {
             Text("\(number)")
                 .font(.caption.bold())
                 .frame(width: 22, height: 22)

@@ -1169,13 +1169,7 @@ struct AhaKeyStudioView: View {
                         .buttonStyle(.bordered)
                 }
 
-                GroupBox(NSLocalizedString("键盘连接", comment: "")) {
-                    permissionBadge(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted, kind: .bluetooth)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 4)
-                }
-
-                GroupBox(NSLocalizedString("后台语音桥", comment: "")) {
+                GroupBox(NSLocalizedString("系统连接", comment: "")) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             Circle()
@@ -1186,6 +1180,7 @@ struct AhaKeyStudioView: View {
                             Spacer()
                         }
                         HStack(spacing: 10) {
+                            permissionBadge(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted, kind: .bluetooth)
                             permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, kind: .inputMonitoring)
                             permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility)
                         }

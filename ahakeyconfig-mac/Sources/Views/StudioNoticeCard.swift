@@ -16,8 +16,11 @@ struct StudioNoticeCard: View {
                     .buttonStyle(.plain).accessibilityLabel("关闭")
             }
             Text(NSLocalizedString(message, comment: "")).font(.callout)
-            Button(NSLocalizedString(actionTitle, comment: ""), action: action)
-                .buttonStyle(.borderedProminent)
+            HStack {
+                Spacer()
+                Button(NSLocalizedString(actionTitle, comment: ""), action: action)
+                    .buttonStyle(.bordered)
+            }
         }
         .padding(16).frame(width: 330, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))

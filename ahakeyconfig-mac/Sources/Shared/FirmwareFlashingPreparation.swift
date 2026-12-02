@@ -33,9 +33,9 @@ public struct FirmwareFlashingPreparation: Codable, Equatable, Sendable {
         public var preparationTip: String {
             switch self {
             case .hw1:
-                return NSLocalizedString("已按连接缓存的HW1.0显示烧录步骤。HW2.0需同时按下语音键和电源键", comment: "")
+                return NSLocalizedString("当前为HW1.0烧录步骤。HW2.0同时按下语音键+电源键即可", comment: "")
             case .hw2:
-                return NSLocalizedString("已按连接缓存的HW2.0显示烧录步骤。HW1.0仅需按下语音键", comment: "")
+                return NSLocalizedString("当前为HW2.0烧录步骤。HW1.0按下语音键即可", comment: "")
             }
         }
 
