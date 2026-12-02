@@ -8,9 +8,7 @@ struct LivePermissionRefresh: ViewModifier {
     init(bleManager: AhaKeyBLEManager, voiceRelay: VoiceRelayService,
          nativeSpeech: NativeSpeechTranscriptionService) {
         _monitor = StateObject(wrappedValue: PermissionRefreshMonitor { force in
-            bleManager.refreshBluetoothAuthorization()
-            voiceRelay.refreshPermissions(onlyIfChanged: !force)
-            nativeSpeech.refreshPermissions(onlyIfChanged: !force)
+            PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, force: force)
         })
     }
 

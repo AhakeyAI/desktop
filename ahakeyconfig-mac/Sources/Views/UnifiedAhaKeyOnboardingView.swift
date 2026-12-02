@@ -37,7 +37,7 @@ struct AhaKeyOnboardingPermissionState: Equatable {
     }
 
     var allPermissionsGranted: Bool {
-        bluetoothReady && backgroundPermissionsGranted && nativeSpeechPermissionsGranted
+        bluetoothPermissionGranted && backgroundPermissionsGranted && nativeSpeechPermissionsGranted
     }
 
     var canTrySpeechInput: Bool {
@@ -222,7 +222,7 @@ struct UnifiedAhaKeyOnboardingView: View {
 
             VStack(spacing: 14) {
                 onboardingCard(systemImage: "keyboard", title: NSLocalizedString("连接与控制", comment: ""), detail: NSLocalizedString("开启蓝牙后，AhaKey Studio 会接管出厂语音键并同步当前 Mode。", comment: ""))
-                onboardingCard(systemImage: "lock.shield", title: NSLocalizedString("分步授权", comment: ""), detail: NSLocalizedString("先完成蓝牙、麦克风、语音转写等弹窗授权，再依次开启 Siri、听写、辅助功能，最后处理输入监控并重启。", comment: ""))
+                onboardingCard(systemImage: "lock.shield", title: NSLocalizedString("分步授权", comment: ""), detail: NSLocalizedString("先完成蓝牙、麦克风、语音转写授权，再开启 Siri、听写，并按可视化引导添加辅助功能与输入监控。", comment: ""))
                 onboardingCard(systemImage: "mic", title: NSLocalizedString("体验输入", comment: ""), detail: NSLocalizedString("最后可以直接口述一句话，确认识别和写入链路都已准备好。", comment: ""))
             }
         }
@@ -239,8 +239,8 @@ struct UnifiedAhaKeyOnboardingView: View {
                 PermissionStatusRow(
                     title: NSLocalizedString("蓝牙", comment: ""),
                     detail: bluetoothDetail,
-                    granted: permissionState.bluetoothReady,
-                    actionTitle: permissionState.bluetoothReady ? nil : NSLocalizedString("申请", comment: ""),
+                    granted: permissionState.bluetoothPermissionGranted,
+                    actionTitle: permissionState.bluetoothPermissionGranted ? nil : NSLocalizedString("申请", comment: ""),
                     action: { actions.requestPermission(.bluetooth) }
                 )
                 PermissionStatusRow(
@@ -258,6 +258,8 @@ struct UnifiedAhaKeyOnboardingView: View {
                     action: { actions.requestPermission(.speechRecognition) }
                 )
             }
+
+            PermissionApplicationIdentityCard()
 
             HStack(spacing: 10) {
                 Button(NSLocalizedString("重新检查", comment: "")) {
@@ -291,23 +293,8 @@ struct UnifiedAhaKeyOnboardingView: View {
                     actionTitle: permissionState.dictationEnabled ? nil : NSLocalizedString("打开设置", comment: ""),
                     action: { actions.requestPermission(.dictation) }
                 )
-                PermissionStatusRow(
-                    title: NSLocalizedString("辅助功能", comment: ""),
-                    detail: NSLocalizedString("允许 AhaKey Studio 把语音键转换成 macOS 原生转写或 Fn/Globe。", comment: ""),
-                    granted: permissionState.accessibilityGranted,
-                    actionTitle: permissionState.accessibilityGranted ? nil : NSLocalizedString("打开设置", comment: ""),
-                    action: { actions.requestPermission(.accessibility) }
-                )
-                PermissionStatusRow(
-                    title: NSLocalizedString("输入监控", comment: ""),
-                    detail: NSLocalizedString("允许 AhaKey Studio 在后台监听实体语音键；设置完成后通常需要退出并重新打开。", comment: ""),
-                    granted: permissionState.inputMonitoringGranted,
-                    actionTitle: permissionState.inputMonitoringGranted ? nil : NSLocalizedString("打开设置", comment: ""),
-                    action: {
-                        UserDefaults.standard.set(AhaKeyOnboardingStep.tryInput.rawValue, forKey: UnifiedOnboardingStorage.currentStepKey)
-                        actions.requestPermission(.inputMonitoring)
-                    }
-                )
+                PermissionSetupGuideCard(kind: .accessibility, granted: permissionState.accessibilityGranted)
+                PermissionSetupGuideCard(kind: .inputMonitoring, granted: permissionState.inputMonitoringGranted)
             }
 
             HStack(spacing: 10) {
@@ -394,7 +381,7 @@ struct UnifiedAhaKeyOnboardingView: View {
                     groupLabel: NSLocalizedString("弹窗授权", comment: ""),
                     isHighlighted: step == .dialogPermissions,
                     items: [
-                        (NSLocalizedString("蓝牙", comment: ""), permissionState.bluetoothReady),
+                        (NSLocalizedString("蓝牙", comment: ""), permissionState.bluetoothPermissionGranted),
                         (NSLocalizedString("麦克风", comment: ""), permissionState.microphoneGranted),
                         (NSLocalizedString("语音转写", comment: ""), permissionState.speechRecognitionGranted),
                     ]
@@ -475,7 +462,7 @@ struct UnifiedAhaKeyOnboardingView: View {
             return NSLocalizedString("允许 AhaKey Studio 扫描并连接 AhaKey 键盘。", comment: "")
         }
         if !permissionState.bluetoothPoweredOn {
-            return NSLocalizedString("已授权，但系统蓝牙当前关闭，请在控制中心或系统设置中打开。", comment: "")
+            return NSLocalizedString("蓝牙权限已开启。键盘连接与系统蓝牙开关可在设备信息中查看。", comment: "")
         }
         return NSLocalizedString("蓝牙可用，可以扫描并连接键盘。", comment: "")
     }
@@ -703,7 +690,7 @@ private enum AhaKeyOnboardingStep: Int, CaseIterable, Identifiable {
         case .dialogPermissions:
             return NSLocalizedString("蓝牙、麦克风和语音转写可以直接弹窗确认，点击「申请」后在弹窗中允许即可。", comment: "")
         case .settingsPermissions:
-            return NSLocalizedString("请依次开启 Siri、听写、辅助功能，最后开启输入监控。输入监控设置后通常需要退出并重新打开，本引导会记住进度。", comment: "")
+            return NSLocalizedString("请开启 Siri、听写，并把当前应用加入辅助功能和输入监控列表。授权后会自动检查，也可手动重新检查。", comment: "")
         case .tryInput:
             return NSLocalizedString("这里使用软件内同一套语音链路测试，不再只是展示授权状态。", comment: "")
         }

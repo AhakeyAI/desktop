@@ -31,9 +31,10 @@ struct ContentView: View {
             } else {
                 voiceRelay.showsPermissionOnboarding = false
             }
-            bleManager.refreshBluetoothAuthorization()
-            voiceRelay.refreshPermissions(deferredTCCRequery: true)
-            nativeSpeech.refreshPermissions(deferredTCCRequery: true)
+            PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
         }
         .onChange(of: onboardingPermissionState.allPermissionsGranted) { allGranted in
             if allGranted {
@@ -100,9 +101,7 @@ struct ContentView: View {
             },
             recheckPermissions: {
                 voiceRelay.suppressPermissionOnboarding()
-                bleManager.refreshBluetoothAuthorization()
-                voiceRelay.refreshPermissions(deferredTCCRequery: true)
-                nativeSpeech.refreshPermissions(deferredTCCRequery: true)
+                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
             },
             openSystemSettings: {
                 voiceRelay.suppressPermissionOnboarding()
@@ -236,6 +235,8 @@ private func openFirstMissingOnboardingPermissionSettings(
 
 @MainActor
 private func openOnboardingPermissionSettings(_ kind: AhaKeyOnboardingPermissionKind) {
+    if kind == .accessibility { PermissionSetupGuideController.shared.open(.accessibility); return }
+    if kind == .inputMonitoring { PermissionSetupGuideController.shared.open(.inputMonitoring); return }
     let candidates: [String]
     switch kind {
     case .bluetooth:
@@ -286,7 +287,15 @@ private func openCombinedOnboardingPrivacySettingsURL() {
 }
 
 @discardableResult
+@MainActor
 private func openFirstAvailableOnboardingSystemSettingsURL(_ candidates: [String]) -> Bool {
+    if candidates.first?.contains("Privacy_Accessibility") == true {
+        PermissionSetupGuideController.shared.open(.accessibility); return true
+    }
+    if candidates.first?.contains("Privacy_ListenEvent") == true {
+        PermissionSetupGuideController.shared.open(.inputMonitoring); return true
+    }
+
     for candidate in candidates {
         guard let url = URL(string: candidate) else { continue }
         if NSWorkspace.shared.open(url) {

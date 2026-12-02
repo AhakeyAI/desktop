@@ -2449,6 +2449,30 @@ TRANSLATIONS.update({
     '等待 USB ISP：HW1 按住语音键；HW2 同时按住语音键和电源键；保持按键按下后接入 USB 供电。': 'Waiting for USB ISP: for HW1, hold the voice key; for HW2, hold both the voice and power keys. Keep holding the key or keys while connecting USB power.',
 })
 
+TRANSLATIONS.update({
+    "暂未取得最新系统状态，请重新检查。": "Could not get the latest system status. Please recheck.",
+    "正在为这份应用检查权限": "Checking permissions for this app",
+    "系统设置中的应用名称、图标与这份应用保持一致；请勿开启旧副本的开关。": "Match this app’s name and icon in System Settings. Do not enable an old copy.",
+    "正在检查这份应用的系统权限…": "Checking system permissions for this app…",
+    "蓝牙权限已开启。键盘连接与系统蓝牙开关可在设备信息中查看。": "Bluetooth access is allowed. View the Bluetooth radio and keyboard connection in Device Info.",
+    "用于将语音键转换为 Fn/Globe，并把转写文字写入当前应用。": "Relays the voice key as Fn/Globe and inserts transcribed text into the current app.",
+    "用于在后台识别键盘的实体语音键。": "Detects the keyboard’s physical voice key in the background.",
+    "待开启": "Not enabled",
+    "拖动当前应用图标添加权限": "Drag the current app icon to add permission",
+    "打开设置 → 拖入应用 → 开启开关": "Open settings → Drag this app → Enable the switch",
+    "已有这份应用时，直接开启对应开关；没有时，拖入左侧图标或点系统列表的“+”。": "If this app is already listed, enable its switch. Otherwise drag the icon on the left into the list or click +.",
+    "打开设置并显示引导": "Open settings with guide",
+    "在 Finder 中显示": "Show in Finder",
+    "将图标拖到系统设置的应用列表": "Drag the icon into the app list in System Settings",
+    "然后开启右侧开关；如果已经存在，核对这份应用后直接开启。": "Then enable the switch. If already listed, verify this copy before enabling it.",
+    "等待系统确认": "Waiting for system confirmation"
+})
+
+TRANSLATIONS.update({
+    "先完成蓝牙、麦克风、语音转写授权，再开启 Siri、听写，并按可视化引导添加辅助功能与输入监控。": "Allow Bluetooth, microphone and speech recognition, enable Siri and Dictation, then follow the visual guides for Accessibility and Input Monitoring.",
+    "请开启 Siri、听写，并把当前应用加入辅助功能和输入监控列表。授权后会自动检查，也可手动重新检查。": "Enable Siri and Dictation, then add the current app to Accessibility and Input Monitoring. Permissions are checked automatically and can also be rechecked manually."
+})
+
 def escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 

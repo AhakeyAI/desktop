@@ -1171,13 +1171,17 @@ struct AhaKeyStudioView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             Button(NSLocalizedString("重新检查权限", comment: "")) {
-                                voiceRelay.refreshPermissions(deferredTCCRequery: true)
+                                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
                             }
                             .buttonStyle(.bordered)
                         }
                     }
                     .padding(.top, 4)
                 }
+
+                PermissionApplicationIdentityCard()
+                PermissionSetupGuideCard(kind: .accessibility, granted: voiceRelay.accessibilityGranted)
+                PermissionSetupGuideCard(kind: .inputMonitoring, granted: voiceRelay.inputMonitoringGranted)
 
                 GroupBox(NSLocalizedString("苹果原生转写", comment: "")) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -1228,7 +1232,7 @@ struct AhaKeyStudioView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             Button(NSLocalizedString("重新检查权限", comment: "")) {
-                                nativeSpeech.refreshPermissions(deferredTCCRequery: true)
+                                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
                             }
                             .buttonStyle(.bordered)
                             if !nativeSpeechPermissionsReady {
@@ -4216,6 +4220,7 @@ final class AnimatedGIFLayerView: NSView {
     }
 }
 
+@MainActor
 private func openNativeSpeechPrivacySettingsURL() {
     let candidates = [
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth",
@@ -4258,7 +4263,15 @@ private func openCombinedVoicePrivacySettingsURL() {
 }
 
 @discardableResult
+@MainActor
 private func openFirstAvailableSystemSettingsURL(_ candidates: [String]) -> Bool {
+    if candidates.first?.contains("Privacy_Accessibility") == true {
+        PermissionSetupGuideController.shared.open(.accessibility); return true
+    }
+    if candidates.first?.contains("Privacy_ListenEvent") == true {
+        PermissionSetupGuideController.shared.open(.inputMonitoring); return true
+    }
+
     for candidate in candidates {
         guard let url = URL(string: candidate) else { continue }
         if NSWorkspace.shared.open(url) {

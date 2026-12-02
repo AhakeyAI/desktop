@@ -131,7 +131,8 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         let currentMicGranted = Self.isMicrophoneGranted()
 
         let currentSpeechStatus = SFSpeechRecognizer.authorizationStatus()
-        let currentSpeechGranted = currentSpeechStatus == .authorized
+        let currentSpeechGranted = SystemPermissionStatusCache.latest.map { $0.speech == .authorized }
+            ?? (currentSpeechStatus == .authorized)
         let currentSiriEnabled = Self.readBooleanPreference(
             domain: "com.apple.assistant.support",
             key: "Assistant Enabled"
@@ -295,9 +296,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                 }
             }
         } else if Self.isMicrophoneDenied() {
-            Task { @MainActor in
-                self.attemptResetAndRequestMicrophonePermission()
-            }
+            openMicrophoneSystemSettings()
         } else {
             refreshPermissions()
         }
@@ -686,14 +685,19 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     // MARK: - Microphone authorization (query status instead of retaining an audio application snapshot)
 
     private static func isMicrophoneGranted() -> Bool {
-        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        SystemPermissionStatusCache.latest.map { $0.microphone == .authorized }
+            ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
     }
 
     private static func isMicrophoneUndetermined() -> Bool {
-        AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
+        SystemPermissionStatusCache.latest.map { $0.microphone == .notDetermined }
+            ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined)
     }
 
     private static func isMicrophoneDenied() -> Bool {
+        if let snapshot = SystemPermissionStatusCache.latest {
+            return snapshot.microphone == .denied || snapshot.microphone == .restricted
+        }
         let status = AVCaptureDevice.authorizationStatus(for: .audio)
         return status == .denied || status == .restricted
     }
@@ -722,7 +726,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     private func injectText(_ text: String) -> Bool {
         if let textInjector { return textInjector(text) }
         guard !text.isEmpty else { return false }
-        guard CGPreflightPostEventAccess() else {
+        guard SystemPermissionStatusCache.latest?.postEvents ?? CGPreflightPostEventAccess() else {
             appendDiagnostic("inject denied: no post event access")
             return false
         }

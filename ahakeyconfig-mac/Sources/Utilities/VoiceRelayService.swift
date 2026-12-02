@@ -22,6 +22,7 @@ final class VoiceRelayService: ObservableObject {
     @Published private(set) var isListening = false
     @Published private(set) var inputMonitoringGranted = false
     @Published private(set) var accessibilityGranted = false
+    @Published private(set) var postEventAccessGranted = false
     @Published private(set) var statusMessage = NSLocalizedString("等待语音路由初始化。", comment: "")
     @Published private(set) var activeRouteSummary = NSLocalizedString("未配置语音软件。", comment: "")
     @Published var showsPermissionOnboarding = false
@@ -129,6 +130,9 @@ final class VoiceRelayService: ObservableObject {
             // Request 会走当前 TCC 判决；用户刚从「隐私与安全性」返回时，Preflight 有时仍短暂为 false。
             inputMonitoring = CGRequestListenEventAccess()
             postEventAccess = CGRequestPostEventAccess()
+        } else if let snapshot = SystemPermissionStatusCache.latest {
+            inputMonitoring = snapshot.inputMonitoring
+            postEventAccess = snapshot.postEvents
         } else {
             inputMonitoring = CGPreflightListenEventAccess()
             postEventAccess = CGPreflightPostEventAccess()
@@ -139,24 +143,25 @@ final class VoiceRelayService: ObservableObject {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             accessibility = AXIsProcessTrustedWithOptions(options)
         } else {
-            accessibility = AXIsProcessTrusted()
+            accessibility = SystemPermissionStatusCache.latest?.accessibility ?? AXIsProcessTrusted()
         }
 
         let granted = inputMonitoring && accessibility && postEventAccess
         if onlyIfChanged, inputMonitoringGranted == inputMonitoring,
-           accessibilityGranted == (accessibility && postEventAccess),
+           accessibilityGranted == accessibility, postEventAccessGranted == postEventAccess,
            isListening == granted,
            (!granted || eventTap.map { CGEvent.tapIsEnabled(tap: $0) } == true) { return }
 
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         let lastCheckSummary =
-            "输入监控 \(inputMonitoring ? "已开启" : "未开启") · 辅助功能 \((accessibility && postEventAccess) ? "已开启" : "未开启") · 检查于 \(timeLabel)"
+            "输入监控 \(inputMonitoring ? "已开启" : "未开启") · 辅助功能 \(accessibility ? "已开启" : "未开启") · 检查于 \(timeLabel)"
 
         DispatchQueue.main.async {
             self.inputMonitoringGranted = inputMonitoring
-            self.accessibilityGranted = accessibility && postEventAccess
+            self.accessibilityGranted = accessibility
+            self.postEventAccessGranted = postEventAccess
             self.lastPermissionCheckSummary = lastCheckSummary
-            self.showsPermissionOnboarding = !(inputMonitoring && accessibility && postEventAccess) && !self.isPermissionOnboardingSuppressed
+            self.showsPermissionOnboarding = !(inputMonitoring && accessibility) && !self.isPermissionOnboardingSuppressed
             self.refreshStatusMessage()
         }
 
@@ -319,7 +324,7 @@ final class VoiceRelayService: ObservableObject {
             return
         }
 
-        guard inputMonitoringGranted, accessibilityGranted else {
+        guard inputMonitoringGranted, accessibilityGranted, postEventAccessGranted else {
             isListening = false
             refreshStatusMessage()
             return

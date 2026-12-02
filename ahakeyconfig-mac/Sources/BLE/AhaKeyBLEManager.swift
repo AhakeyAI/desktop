@@ -453,8 +453,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
 
     func refreshBluetoothAuthorization() {
         let granted = Self.currentBluetoothAuthorizationGranted()
-        if granted, !bluetoothPermissionGranted, central == nil,
-           CBCentralManager.authorization == .allowedAlways {
+        if granted, !bluetoothPermissionGranted, central == nil || central?.state == .unauthorized {
+            central = nil
             ensureCentralManager()
         }
         let poweredOn = central?.state == .poweredOn
@@ -496,7 +496,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
 
     private static func currentBluetoothAuthorizationGranted() -> Bool {
-        isBluetoothAuthorizationGranted(CBCentralManager.authorization)
+        SystemPermissionStatusCache.latest.map { $0.bluetooth == .authorized }
+            ?? isBluetoothAuthorizationGranted(CBCentralManager.authorization)
     }
 
     /// 由「设备信息 / 顶栏」等**用户显式**发起连接时调用：取消「交给 Agent」时的抑制并尝试连接。
