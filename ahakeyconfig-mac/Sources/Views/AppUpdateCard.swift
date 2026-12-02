@@ -45,7 +45,7 @@ struct AppUpdateCard: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             .overlay(RoundedRectangle(cornerRadius: 14).stroke(.quaternary))
             .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-            .padding(18)
+
         }
     }
 }

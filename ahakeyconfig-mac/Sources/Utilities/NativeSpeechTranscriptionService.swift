@@ -67,6 +67,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
               longPressThresholdMs: longPressThresholdMs)
     }
     private var startupTask: Task<Void, Never>?
+    private let permissionStatusRefresh: @MainActor () async -> Void
     private let captureFactory: () -> NativeSpeechCapturing
     private let authorizationCheck: (() -> Bool)?
     private let hudHandler: ((VoiceStatusHUDState, TimeInterval?) -> Void)?
@@ -81,7 +82,11 @@ final class NativeSpeechTranscriptionService: ObservableObject {
          authorizationCheck: (() -> Bool)? = nil,
          hud: ((VoiceStatusHUDState, TimeInterval?) -> Void)? = nil,
          diagnosticSink: ((String) -> Void)? = nil,
-         textInjector: ((String) -> Bool)? = nil) {
+         textInjector: ((String) -> Bool)? = nil,
+         permissionStatusRefresh: @escaping @MainActor () async -> Void = {
+             _ = await SystemPermissionProbe.shared.refresh(force: true)
+         }) {
+        self.permissionStatusRefresh = permissionStatusRefresh
         self.captureFactory = captureFactory
         self.authorizationCheck = authorizationCheck
         self.hudHandler = hud
@@ -154,10 +159,10 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                 // 先弹麦克风，用户响应后再检查语音识别，避免两个弹框同时排队、顺序混乱
                 Self.requestMicrophoneAccess {
                     Task { @MainActor in
-                        self.refreshPermissions()
+                        await self.refreshAfterPermissionRequest()
                         if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
                             SFSpeechRecognizer.requestAuthorization { _ in
-                                Task { @MainActor in self.refreshPermissions() }
+                                Task { @MainActor in await self.refreshAfterPermissionRequest() }
                             }
                         }
                     }
@@ -168,7 +173,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             if currentSpeechStatus == .notDetermined {
                 SFSpeechRecognizer.requestAuthorization { _ in
                     Task { @MainActor in
-                        self.refreshPermissions()
+                        await self.refreshAfterPermissionRequest()
                     }
                 }
             }
@@ -282,11 +287,16 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         stopRecording(bypassAhaType: !shortPressAhaTypeEnabled)
     }
 
+    func refreshAfterPermissionRequest() async {
+        await permissionStatusRefresh()
+        refreshPermissions(onlyIfChanged: true)
+    }
+
     func requestMicrophonePermission() {
         if Self.isMicrophoneUndetermined() {
             Self.requestMicrophoneAccess {
                 Task { @MainActor in
-                    self.refreshPermissions()
+                    await self.refreshAfterPermissionRequest()
                     // macOS 26 上 requestRecordPermission 可能静默返回、不弹窗；
                     // 若 completion 回来权限仍是 undetermined，说明系统没有显示弹框，
                     // 直接引导用户去系统设置手动开启。
@@ -324,7 +334,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                             // 重置成功后直接重新请求，TCC 记录已清空无需重启
                             Self.requestMicrophoneAccess {
                                 Task { @MainActor in
-                                    self.refreshPermissions()
+                                    await self.refreshAfterPermissionRequest()
                                     // 若弹框未出现（macOS 26 静默返回），直接打开系统设置
                                     if !Self.isMicrophoneGranted() {
                                         self.openMicrophoneSystemSettings()
@@ -351,13 +361,11 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         case .notDetermined:
             SFSpeechRecognizer.requestAuthorization { _ in
                 Task { @MainActor in
-                    self.refreshPermissions()
+                    await self.refreshAfterPermissionRequest()
                 }
             }
         case .denied, .restricted:
-            Task { @MainActor in
-                self.attemptResetAndRequestSpeechRecognitionPermission()
-            }
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!)
         default:
             refreshPermissions()
         }

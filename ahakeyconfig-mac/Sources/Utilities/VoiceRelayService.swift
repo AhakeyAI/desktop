@@ -91,7 +91,8 @@ final class VoiceRelayService: ObservableObject {
         refreshPermissions(requestIfNeeded: false)
     }
 
-    /// - Parameter deferredTCCRequery: 用户点「重新检查」时置 true。仅 Preflight 在刚改完系统设置、仍停留本 App 时可能仍读到旧值；改为稍后使用 Request API 再读一次，并略延长等待。
+    /// Delayed reads never request authorization. Visible panels also refresh
+    /// the shared status snapshot through PermissionPanelRefresh.
     func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false, onlyIfChanged: Bool = false) {
         if requestIfNeeded {
             if Thread.isMainThread {
@@ -111,11 +112,11 @@ final class VoiceRelayService: ObservableObject {
             let followUpDelay: TimeInterval = 0.85
             DispatchQueue.main.asyncAfter(deadline: .now() + firstDelay) { [weak self] in
                 guard let self else { return }
-                self.performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+                self.performPermissionRead(requestIfNeeded: false, onlyIfChanged: true)
                 DispatchQueue.main.asyncAfter(deadline: .now() + followUpDelay) { [weak self] in
                     guard let self else { return }
                     if !self.inputMonitoringGranted || !self.accessibilityGranted {
-                        self.performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+                        self.performPermissionRead(requestIfNeeded: false, onlyIfChanged: true)
                         self.appendDiagnostic("permissions follow-up recheck (after system settings)")
                     }
                 }
@@ -193,13 +194,13 @@ final class VoiceRelayService: ObservableObject {
 
     func requestInputMonitoringPermission() {
         _ = CGRequestListenEventAccess()
-        performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+        performPermissionRead(requestIfNeeded: false)
     }
 
     func requestAccessibilityPermission() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
-        performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+        performPermissionRead(requestIfNeeded: false)
     }
 
     func suppressPermissionOnboarding(for seconds: TimeInterval = 4.0) {

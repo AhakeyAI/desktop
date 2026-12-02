@@ -76,6 +76,17 @@ public struct FirmwareInstallCandidate: Equatable, Sendable {
 }
 
 public enum FirmwareCandidateSelection {
+    /// Order only releases belonging to a known, compatible connected identity.
+    /// Display strings and revision suffixes do not establish upgrade ordering.
+    public static func newerRelease(catalog: VerifiedFirmwareCatalog?, identity: FirmwareCatalogIdentity,
+        context: FirmwareDesktopContext) -> FirmwareReleaseCatalog.Entry? {
+        guard case .key(let key) = identity,
+              let current = catalog?.value.entries.first(where: { $0.key == key }),
+              FirmwareCatalogDecision.evaluate(identity: identity, catalog: catalog, context: context).permitsAdvancedOperations else { return nil }
+        return candidates(catalog: catalog, identity: identity, context: context)
+            .first { $0.canInstall && $0.entry.channel == .stable && $0.entry.releaseOrder > current.releaseOrder }?.entry
+    }
+
     /// A prepared file belongs to the complete candidate, not merely its key.
     /// Catalog refreshes can revoke or replace an artifact under that identity.
     public static func isCurrent(_ prepared: FirmwareInstallCandidate, in candidates: [FirmwareInstallCandidate]) -> Bool {

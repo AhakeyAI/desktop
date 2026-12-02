@@ -454,6 +454,11 @@ final class AgentManager: ObservableObject {
         applyBluetoothOwner(bluetoothConnectionOwner, bleManager: bleManager, isLaunch: true)
     }
 
+    func resumeBluetoothAfterAuthorization(bleManager: AhaKeyBLEManager) {
+        guard bleManager.bluetoothPermissionGranted else { return }
+        applyBluetoothOwner(bluetoothConnectionOwner, bleManager: bleManager, isLaunch: true)
+    }
+
     /// 用户在「设备信息」里切换占用方时调用。
     func setBluetoothConnectionOwner(_ owner: BluetoothConnectionOwner, bleManager: AhaKeyBLEManager) {
         guard owner != bluetoothConnectionOwner || (owner == .agentDaemon && agentFallbackBLEManager != nil) else { return }
@@ -480,6 +485,9 @@ final class AgentManager: ObservableObject {
         let transition = ownershipTransitionGeneration
         // 阶段 4：把 Agent 活性通道注入 BLEManager——共享文件 agent* 状态的过期判断以 socket status 心跳为准
         bleManager.agentBLEConnectedProvider = { [weak self] in self?.isAgentBLEConnected ?? false }
+        // Starting the daemon creates its CoreBluetooth manager. Defer that
+        // launch until authorization exists so startup cannot trigger TCC UI.
+        if isLaunch && !bleManager.bluetoothPermissionGranted { return }
         switch owner {
         case .ahaKeyStudio:
             bleManager.setSuppressedForAgentOwningKeyboard(false)

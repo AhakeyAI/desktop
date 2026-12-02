@@ -29,6 +29,18 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
     }
     private func probe(_ key: String) -> Data { Data([0xAA, 0xBB, 0x9F, 0] + Array(key.utf8) + [0xCC, 0xDD]) }
 
+    func testAutomaticUpdateRequiresKnownCurrentIdentityAndNewerInstallableRelease() throws {
+        let current = entry(1), newer = entry(2), tooNew = entry(3, minimum: "9.0.0")
+        let catalog = try verified([current, newer, tooNew, entry(4, visibility: .engineering)])
+        XCTAssertEqual(FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: .key(current.key), context: context)?.key, newer.key)
+        XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: .key(newer.key), context: context))
+        XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: .key("x1-c582-hw1-p1-1.0.0-r099"), context: context))
+        XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: .legacy, context: context))
+        XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: nil, identity: .key(current.key), context: context))
+        let otherHardware = FirmwareDesktopContext(version: FirmwareDesktopVersion("0.2.3")!, hardware: "x1-c582-hw2")
+        XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: .key(current.key), context: otherHardware))
+    }
+
     func testSignedCompatibleKeyHasOnlyItsDeclaredImplementedCapabilities() throws {
         let record = entry(2), catalog = try verified([record])
         let profile = FirmwareCapabilityProfile.probeResponse(probe(record.key), hasValidStatusReadback: true, catalog: catalog, context: context)

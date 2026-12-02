@@ -15,6 +15,9 @@ struct AhaKeyStudioView: View {
     @StateObject private var cloudAccount = CloudAccountManager.shared
     @StateObject private var agentManager = AgentManager.shared
     @ObservedObject private var updateManager = AppUpdateManager.shared
+    @StateObject private var firmwareUpdate = FirmwareUpdateManager()
+    @State private var permissionNoticeDismissed = false
+    @State private var permissionNoticeReady = false
 
     @State private var voiceConfiguration: StudioVoiceConfiguration
     @State private var voiceConfigurationError: String?
@@ -152,7 +155,34 @@ struct AhaKeyStudioView: View {
         }
         .frame(minWidth: 1180, minHeight: 680)
         .background(Color(nsColor: .windowBackgroundColor))
-        .overlay(alignment: .bottomTrailing) { AppUpdateCard(manager: updateManager) }
+        .overlay(alignment: .bottomTrailing) {
+            VStack(alignment: .trailing, spacing: 10) {
+                if permissionNoticeReady && hasMissingPermissions && !permissionNoticeDismissed && !showsDiagnostics {
+                    StudioNoticeCard(title: "开启权限", message: "完成系统授权，使用键盘连接与语音功能。", actionTitle: "开启权限", action: {
+                        showsDiagnostics = true
+                        permissionNoticeDismissed = true
+                    }, dismiss: { permissionNoticeDismissed = true })
+                }
+                if let release = firmwareUpdate.availableRelease {
+                    StudioNoticeCard(title: "固件更新", message: String(format: NSLocalizedString("发现新版固件：%@", comment: ""), release.displayName), actionTitle: "查看更新", action: {
+                        firmwareUpdate.dismiss()
+                        showsFirmwareFlasher = true
+                    }, dismiss: { firmwareUpdate.dismiss() })
+                }
+                AppUpdateCard(manager: updateManager)
+            }
+            .padding(18)
+        }
+        .task {
+            _ = await SystemPermissionProbe.shared.refresh(force: true)
+            bleManager.refreshBluetoothAuthorization()
+            voiceRelay.refreshPermissions(onlyIfChanged: true)
+            nativeSpeech.refreshPermissions(onlyIfChanged: true)
+            permissionNoticeReady = true
+        }
+        .task(id: bleManager.firmwareCatalogKeyForDisplay) {
+            await firmwareUpdate.check(catalogKey: bleManager.firmwareCatalogKeyForDisplay)
+        }
         .onAppear { screenPreview.initialize(mode: selectedMode.rawValue) }
         .onChange(of: deviceThemeModel.selected) { theme in
             if let theme { screenPreview.send(.theme(theme)) }
@@ -303,7 +333,8 @@ struct AhaKeyStudioView: View {
                 NotificationCenter.default.post(name: .ahaKeyKeyboardWorkModeChanged, object: nil, userInfo: ["workMode": newValue])
             }
         }
-        .onChange(of: bleManager.bluetoothPermissionGranted) { _ in
+        .onChange(of: bleManager.bluetoothPermissionGranted) { granted in
+            if granted { agentManager.resumeBluetoothAfterAuthorization(bleManager: bleManager) }
             refreshStartupPermissionOnboarding()
         }
         .onChange(of: bleManager.bluetoothPoweredOn) { _ in
@@ -1138,6 +1169,12 @@ struct AhaKeyStudioView: View {
                         .buttonStyle(.bordered)
                 }
 
+                GroupBox(NSLocalizedString("键盘连接", comment: "")) {
+                    permissionBadge(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted, kind: .bluetooth)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, 4)
+                }
+
                 GroupBox(NSLocalizedString("后台语音桥", comment: "")) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
@@ -1149,33 +1186,13 @@ struct AhaKeyStudioView: View {
                             Spacer()
                         }
                         HStack(spacing: 10) {
-                            permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted)
-                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted)
+                            permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, kind: .inputMonitoring)
+                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility)
                         }
-                        HStack(spacing: 12) {
-                            Button(NSLocalizedString("辅助功能设置", comment: "")) { PermissionSetupGuideController.shared.open(.accessibility) }
-                            Button(NSLocalizedString("输入监控设置", comment: "")) { PermissionSetupGuideController.shared.open(.inputMonitoring) }
-                        }
-                        .buttonStyle(.link)
-                        .font(.caption)
-                        Text(voiceRelay.statusMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(voiceRelay.lastPermissionCheckSummary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         Text(voiceRelay.activeRouteSummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 10) {
-                            Button(NSLocalizedString("再次申请权限", comment: "")) {
-                                requestPermissionsThenOpenPrivacySettingsIfNeeded(
-                                    bleManager: bleManager,
-                                    voiceRelay: voiceRelay,
-                                    nativeSpeech: nativeSpeech
-                                )
-                            }
-                            .buttonStyle(.borderedProminent)
                             Button(NSLocalizedString("重新检查权限", comment: "")) {
                                 PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
                             }
@@ -1196,15 +1213,14 @@ struct AhaKeyStudioView: View {
                             Spacer()
                         }
                         HStack(spacing: 10) {
-                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted)
-                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted)
-                            permissionBadge(title: "Siri", granted: nativeSpeech.siriEnabled)
-                            permissionBadge(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled)
+                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, kind: .microphone)
+                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, kind: .speechRecognition)
+                        }
+                        HStack(spacing: 10) {
+                            permissionBadge(title: "Siri", granted: nativeSpeech.siriEnabled, kind: .siri)
+                            permissionBadge(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled, kind: .dictation)
                         }
                         Text(nativeSpeech.statusMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text(nativeSpeech.lastPermissionCheckSummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Divider()
@@ -1237,10 +1253,6 @@ struct AhaKeyStudioView: View {
                                 PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
                             }
                             .buttonStyle(.bordered)
-                            if !nativeSpeechPermissionsReady {
-                                Button(NSLocalizedString("打开系统设置", comment: "")) { openNativeSpeechPrivacySettings() }
-                                    .buttonStyle(.bordered)
-                            }
                         }
                     }
                     .padding(.top, 4)
@@ -2299,16 +2311,22 @@ struct AhaKeyStudioView: View {
         return preset.detail
     }
 
-    private func permissionBadge(title: String, granted: Bool) -> some View {
+    private func permissionBadge(title: String, granted: Bool, kind: AhaKeyOnboardingPermissionKind) -> some View {
         HStack(spacing: 6) {
             Circle()
                 .fill(granted ? Color.green : Color.orange)
                 .frame(width: 8, height: 8)
             Text(title)
                 .font(.caption.weight(.semibold))
-            Text(granted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""))
+            if granted {
+                Text(NSLocalizedString("已开启", comment: "")).font(.caption).foregroundStyle(.secondary)
+            } else {
+                Button(NSLocalizedString("去开启", comment: "")) {
+                    requestSingleSystemPermission(kind, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
+                }
+                .buttonStyle(.link)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -3009,11 +3027,15 @@ struct AhaKeyStudioView: View {
             nativeSpeech.dictationEnabled
     }
 
+    private var hasMissingPermissions: Bool {
+        !bleManager.bluetoothPermissionGranted || !voiceRelay.inputMonitoringGranted ||
+        !voiceRelay.accessibilityGranted || !nativeSpeech.microphoneGranted ||
+        !nativeSpeech.speechRecognitionGranted || !nativeSpeech.siriEnabled || !nativeSpeech.dictationEnabled
+    }
+
     private func scheduleStartupPermissionOnboarding() {
         voiceRelay.showsPermissionOnboarding = false
-        bleManager.refreshBluetoothAuthorization()
-        voiceRelay.refreshPermissions(deferredTCCRequery: true)
-        nativeSpeech.refreshPermissions(deferredTCCRequery: true)
+        PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
     }
 
     private func refreshStartupPermissionOnboarding() {

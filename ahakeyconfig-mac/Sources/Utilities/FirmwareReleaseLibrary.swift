@@ -40,6 +40,10 @@ final class FirmwareReleaseLibrary: ObservableObject {
     var canRefresh: Bool { hasTrustKeys && refreshURL?.scheme == "https" }
     var decision: FirmwareCatalogDecision { .evaluate(identity: identity, catalog: catalog, context: context) }
 
+    var newerRelease: FirmwareReleaseCatalog.Entry? {
+        FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: identity, context: context)
+    }
+
     func matchingCandidate(sha256: String, byteCount: Int) -> FirmwareInstallCandidate? {
         guard let entry = FirmwareCandidateSelection.trustedLocalMatch(sha256: sha256, catalog: catalog, context: context),
               entry.artifact?.byteCount == byteCount else { return nil }
