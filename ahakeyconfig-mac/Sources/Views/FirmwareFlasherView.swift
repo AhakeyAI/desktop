@@ -102,7 +102,14 @@ struct FirmwareFlasherView: View {
 
     private var identityDescription: String {
         switch releases.decision.state {
-        case .ready: return NSLocalizedString("已读取当前设置：键盘版本标识。", comment: "")
+        case .ready:
+            guard case .key(let key) = releases.identity,
+                  let hardware = FirmwareIdentityDisplay.hardwareRevision(catalogKey: key),
+                  let firmware = FirmwareIdentityDisplay.label(catalogKey: key, statusVersion: nil) else {
+                return NSLocalizedString("尚未读取当前设置", comment: "")
+            }
+            return String(format: NSLocalizedString("已读取当前设置：硬件 %@ · 固件 %@。", comment: ""),
+                          hardware + ".0", firmware)
         case .legacy: return NSLocalizedString("当前为旧版固件。", comment: "")
         case .keyReadFailed: return NSLocalizedString("尚未读取到键盘版本，普通版本安装暂不可用。", comment: "")
         case .unknownKey: return NSLocalizedString("键盘版本尚未收录；可主动刷新版本列表。", comment: "")
@@ -232,10 +239,8 @@ struct FirmwareFlasherView: View {
             Text(flashPolicy.explanation).font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 10) {
                 if let hardware = bleManager.firmwarePreparation.hardware {
-                    Text(String(format: NSLocalizedString("已按连接缓存的 %@ 显示烧录步骤。", comment: ""), hardware.rawValue))
-                        .font(.callout.weight(.medium))
                     instructionRow(1, "拔掉键盘 USB，并关闭键盘电源。")
-                    instructionRow(2, hardware.holdInstruction)
+                    instructionRow(2, hardware.holdInstruction, tip: hardware.preparationTip)
                     instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
                     instructionRow(4, "App 检测到 CH582 并开始擦除后，即可松开按键。")
                 } else {
@@ -356,7 +361,7 @@ struct FirmwareFlasherView: View {
         }
     }
 
-    private func instructionRow(_ number: Int, _ text: String) -> some View {
+    private func instructionRow(_ number: Int, _ text: String, tip: String? = nil) -> some View {
         HStack(alignment: .top, spacing: 10) {
             Text("\(number)")
                 .font(.caption.bold())
@@ -364,6 +369,13 @@ struct FirmwareFlasherView: View {
                 .background(Circle().fill(Color.accentColor.opacity(0.15)))
             Text(NSLocalizedString(text, comment: ""))
                 .font(.callout)
+            if let tip {
+                Image(systemName: "info.circle")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .help(tip)
+                    .accessibilityLabel(Text(tip))
+            }
         }
     }
 
