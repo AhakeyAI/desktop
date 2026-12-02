@@ -1652,7 +1652,6 @@ TRANSLATIONS.update({
     "180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。": "No CH582 ISP detected within 180 seconds. Check the USB data cable and repeat this device's flashing preparation steps.",
     "等待 USB ISP（%@）：%@": "Waiting for USB ISP (%@): %@",
     "等待 USB ISP：请按此设备的烧录准备步骤接入 USB。": "Waiting for USB ISP: connect USB according to this device's flashing preparation steps.",
-    'HW2 为解决电池过充卡死问题，已拆分为两条供电链路，因此烧录供电时需要同时按住电源键。': 'HW2 uses two separate power paths to address freezes caused by battery overcharging. Hold the power key as well when supplying power for flashing.',
     "进入 USB ISP": "Enter USB ISP",
     "最长等待 180 秒；在检测和确认 CH582 之前不会擦除任何数据。": "Wait up to 180 seconds. No data is erased before CH582 is detected and confirmed.",
     '180 秒内未检测到 CH582 ISP。请检查 USB 数据线及按键供电顺序：HW1 按住语音键后接入 USB；HW2 同时按住语音键和电源键后接入 USB。': 'No CH582 ISP detected within 180 seconds. Check the USB data cable and power-on sequence: for HW1, hold the voice key before connecting USB; for HW2, hold both the voice and power keys before connecting USB.',

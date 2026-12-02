@@ -13,14 +13,19 @@ final class FirmwareReleaseLibrary: ObservableObject {
     @Published private(set) var downloadProgress: Double?
     @Published private(set) var catalog: VerifiedFirmwareCatalog?
     private let store: FirmwareCatalogStore
-    private let context: FirmwareDesktopContext
+    private let desktopContext: FirmwareDesktopContext
+    private var context: FirmwareDesktopContext {
+        guard case .key(let key) = identity else { return desktopContext }
+        return desktopContext.forConnectedDevice(catalogKey: key)
+    }
     private let bundle: Bundle
     private let refreshURL: URL?
     private let hasTrustKeys: Bool
     private var preparedURL: URL?
 
-    init(bundle: Bundle = .main) {
+    init(bundle: Bundle = .main, identity: FirmwareCatalogIdentity = .readFailed) {
         self.bundle = bundle
+        self.identity = identity
         let trustURL = bundle.url(forResource: "FirmwareCatalogTrust", withExtension: "json", subdirectory: "FirmwareFlasher")
         let keys = trustURL.flatMap { try? Data(contentsOf: $0) }
             .flatMap { try? JSONDecoder().decode([String: Data].self, from: $0) } ?? [:]
@@ -28,7 +33,7 @@ final class FirmwareReleaseLibrary: ObservableObject {
         let runtime = bundle.bundleURL == FirmwareRuntimeCatalog.applicationBundle().bundleURL
             ? FirmwareRuntimeCatalog.shared : FirmwareRuntimeCatalog(bundle: bundle)
         store = runtime.store
-        context = runtime.context
+        desktopContext = runtime.context
         refreshURL = (bundle.object(forInfoDictionaryKey: "AhaKeyFirmwareCatalogURL") as? String).flatMap(URL.init(string:))
     }
     deinit { if let preparedURL { try? FileManager.default.removeItem(at: preparedURL) } }

@@ -238,16 +238,6 @@ struct FirmwareFlasherView: View {
                     instructionRow(2, hardware.holdInstruction)
                     instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
                     instructionRow(4, "App 检测到 CH582 并开始擦除后，即可松开按键。")
-
-                    if hardware == .hw2 {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "info.circle")
-                                .foregroundStyle(.secondary)
-                            Text("HW2 为解决电池过充卡死问题，已拆分为两条供电链路，因此烧录供电时需要同时按住电源键。")
-                                .font(.callout)
-                        }
-                        .padding(.top, 4)
-                    }
                 } else {
                     Label(NSLocalizedString("尚未读取到此设备的硬件版本。请先正常开机并连接键盘，点击“重新读取键盘”，读取后再按提示进入烧录模式。", comment: ""), systemImage: "info.circle")
                         .font(.callout)

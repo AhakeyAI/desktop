@@ -15,6 +15,14 @@ public struct FirmwareDesktopContext: Equatable, Sendable {
         allowedChannels: Set<FirmwareReleaseCatalog.Channel> = [.stable]) {
         self.version = version; self.variant = variant; self.hardware = hardware; self.allowedChannels = allowedChannels
     }
+
+    /// Use the same narrowly accepted device identity for runtime checks and
+    /// release selection. Catalog trust, protocol, version and channel checks
+    /// still apply; an arbitrary HW2-looking key does not extend support.
+    public func forConnectedDevice(catalogKey: String?) -> Self {
+        guard catalogKey == FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey else { return self }
+        return Self(version: version, variant: variant, hardware: "x1-c582-hw2", allowedChannels: allowedChannels)
+    }
 }
 
 public enum FirmwareCatalogState: Equatable, Sendable {

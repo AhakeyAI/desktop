@@ -10,22 +10,14 @@ public final class FirmwareRuntimeCatalog: Sendable {
         public let catalog: VerifiedFirmwareCatalog?
         public let context: FirmwareDesktopContext
         public func permitsPresentation(key: String) -> Bool {
-            let decision = FirmwareCatalogDecision.evaluate(identity: .key(key), catalog: catalog, context: deviceContext(for: key))
+            let decision = FirmwareCatalogDecision.evaluate(identity: .key(key), catalog: catalog, context: context.forConnectedDevice(catalogKey: key))
             return decision.permitsAdvancedOperations && decision.capabilities.contains(.ws3Display) &&
                 decision.capabilities.contains(.ws3Presentation) &&
                 catalog?.value.entries.first(where: { $0.key == key })?.visibility != .factory
         }
         public func profile(_ frame: Data, hasValidStatus: Bool) -> FirmwareCapabilityProfile {
             FirmwareCapabilityProfile.probeResponse(frame, hasValidStatusReadback: hasValidStatus,
-                catalog: catalog, context: deviceContext(for: FirmwareIdentityDisplay.catalogKey(from: frame)))
-        }
-
-        // Apply the exact HW2 identity to runtime operations without changing
-        // the desktop context used for firmware image selection.
-        private func deviceContext(for key: String?) -> FirmwareDesktopContext {
-            guard key == FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey else { return context }
-            return .init(version: context.version, variant: context.variant, hardware: "x1-c582-hw2",
-                         allowedChannels: context.allowedChannels)
+                catalog: catalog, context: context.forConnectedDevice(catalogKey: FirmwareIdentityDisplay.catalogKey(from: frame)))
         }
     }
     public init(bundle: Bundle = FirmwareRuntimeCatalog.applicationBundle(), cacheURL: URL? = FirmwareRuntimeCatalog.defaultCacheURL) {

@@ -217,6 +217,14 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
         let hw2Options = FirmwareCandidateSelection.candidates(catalog: catalog, identity: .key(hw2Key), context: hw2Context)
         XCTAssertEqual(hw2Options.map(\.entry.key), [hw2Key])
         XCTAssertTrue(try XCTUnwrap(hw2Options.first).canInstall)
+        let selectedContext = context.forConnectedDevice(catalogKey: hw2Key)
+        let selectedOptions = FirmwareCandidateSelection.candidates(catalog: catalog, identity: .key(hw2Key), context: selectedContext)
+        XCTAssertEqual(selectedOptions.map(\.entry.key), [hw2Key], "HW2 cannot select an HW1 artifact")
+        XCTAssertTrue(try XCTUnwrap(selectedOptions.first).canInstall)
+        XCTAssertEqual(context.forConnectedDevice(catalogKey: "x1-c582-hw2-p1-1.0.1-r002"), context)
+        XCTAssertEqual(selectedContext.version, context.version)
+        XCTAssertEqual(selectedContext.variant, context.variant)
+        XCTAssertEqual(selectedContext.allowedChannels, context.allowedChannels)
     }
     func testLocalImageNeedsUniqueCompatibleTrustedMatch() throws {
         let hash = String(repeating: "a", count: 64)
