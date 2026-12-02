@@ -41,6 +41,8 @@ final class VoiceRelayService: ObservableObject {
     /// 我们用 CGEventTap（不是 NSEvent.addGlobalMonitor），因为只有 CGEventTap 能真正
     /// "吞掉"键盘事件，防止硬件语音键漏到前台 App（比如 Claude Code CLI / iTerm 等终端
     /// 会把 F17/F18 翻译成 xterm CSI 转义序列，用户看起来就是"乱码")。
+    private var lastMonitorAttempt = -Double.infinity
+    private var reportedMonitorCreationFailure = false
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
 
@@ -148,9 +150,14 @@ final class VoiceRelayService: ObservableObject {
 
         let granted = inputMonitoring && accessibility && postEventAccess
         if onlyIfChanged, inputMonitoringGranted == inputMonitoring,
-           accessibilityGranted == accessibility, postEventAccessGranted == postEventAccess,
-           isListening == granted,
-           (!granted || eventTap.map { CGEvent.tapIsEnabled(tap: $0) } == true) { return }
+           accessibilityGranted == accessibility, postEventAccessGranted == postEventAccess {
+            if granted, !isListening || eventTap.map({ CGEvent.tapIsEnabled(tap: $0) }) != true {
+                DispatchQueue.main.async { self.ensureMonitorsIfPossible() }
+            } else if !granted, isListening {
+                DispatchQueue.main.async { self.stopMonitors() }
+            }
+            return
+        }
 
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         let lastCheckSummary =
@@ -319,16 +326,18 @@ final class VoiceRelayService: ObservableObject {
             if let eventTap, !CGEvent.tapIsEnabled(tap: eventTap) {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }
-            isListening = eventTap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false
-            refreshStatusMessage()
+            let listening = eventTap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false
+            if isListening != listening { isListening = listening; refreshStatusMessage() }
             return
         }
 
         guard inputMonitoringGranted, accessibilityGranted, postEventAccessGranted else {
-            isListening = false
-            refreshStatusMessage()
+            if isListening { isListening = false; refreshStatusMessage() }
             return
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastMonitorAttempt >= 2 else { return }
+        lastMonitorAttempt = now
 
         // 关注 keyDown / keyUp。flagsChanged 不需要，因为 voice key 都映射为非 modifier 键。
         let mask: CGEventMask =
@@ -350,9 +359,11 @@ final class VoiceRelayService: ObservableObject {
             callback: callback,
             userInfo: refcon
         ) else {
-            appendDiagnostic(NSLocalizedString("event tap create failed (缺辅助功能或输入监控权限?)", comment: ""))
-            isListening = false
-            refreshStatusMessage()
+            if !reportedMonitorCreationFailure {
+                appendDiagnostic(NSLocalizedString("event tap create failed (缺辅助功能或输入监控权限?)", comment: ""))
+                reportedMonitorCreationFailure = true
+            }
+            if isListening { isListening = false; refreshStatusMessage() }
             return
         }
 
@@ -360,6 +371,7 @@ final class VoiceRelayService: ObservableObject {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
+        reportedMonitorCreationFailure = false
         self.eventTap = tap
         self.runLoopSource = source
         isListening = true

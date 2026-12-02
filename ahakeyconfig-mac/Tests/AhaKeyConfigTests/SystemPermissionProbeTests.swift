@@ -1,4 +1,5 @@
 import XCTest
+import Combine
 @testable import AhaKeyConfig
 
 private actor PermissionProbeReadFixture {
@@ -16,7 +17,45 @@ private actor PermissionProbeReadFixture {
     func complete(_ value: SystemPermissionSnapshot?) { pending?.resume(returning: value); pending = nil }
 }
 
+private actor RepeatedPermissionReadFixture {
+    var calls = 0
+    let values: [SystemPermissionSnapshot]
+    init(_ values: [SystemPermissionSnapshot]) { self.values = values }
+    func read() -> SystemPermissionSnapshot? {
+        let value = values[min(calls, values.count - 1)]
+        calls += 1
+        return value
+    }
+}
+
 final class SystemPermissionProbeTests: XCTestCase {
+    @MainActor
+    func testBackgroundChecksIgnoreNonceChangesAndDoNotRedrawUnchangedPermissions() async {
+        let initial = snapshot()
+        let next = SystemPermissionSnapshot(nonce: "new request", executablePath: initial.executablePath,
+            bundleIdentifier: initial.bundleIdentifier, microphone: initial.microphone, bluetooth: initial.bluetooth,
+            speech: initial.speech, inputMonitoring: initial.inputMonitoring,
+            accessibility: initial.accessibility, postEvents: initial.postEvents)
+        let revoked = SystemPermissionSnapshot(nonce: "revoked request", executablePath: initial.executablePath,
+            bundleIdentifier: initial.bundleIdentifier, microphone: .denied, bluetooth: initial.bluetooth,
+            speech: initial.speech, inputMonitoring: initial.inputMonitoring,
+            accessibility: initial.accessibility, postEvents: initial.postEvents)
+        let reader = RepeatedPermissionReadFixture([initial, next, revoked])
+        var now = Date(timeIntervalSince1970: 100), publications = 0, stores = 0
+        let probe = SystemPermissionProbe(read: { await reader.read() }, store: { _ in stores += 1 }, now: { now })
+        let subscription = probe.objectWillChange.sink { publications += 1 }
+        await probe.refresh()
+        publications = 0
+        now.addTimeInterval(3)
+        await probe.refresh()
+        XCTAssertEqual(stores, 2, "New responses are checked and stored even when UI values match")
+        XCTAssertEqual(publications, 0, "Silent refresh must not flash a spinner or redraw for a new nonce")
+        now.addTimeInterval(3)
+        await probe.refresh()
+        XCTAssertEqual(probe.latest?.microphone, .denied)
+        XCTAssertEqual(publications, 1, "A real permission change is published once")
+        withExtendedLifetime(subscription) {}
+    }
     private func snapshot() -> SystemPermissionSnapshot {
         .init(nonce: "request", executablePath: "/Applications/Current.app/Contents/MacOS/AhaKeyConfig",
               bundleIdentifier: "test.current", microphone: .authorized, bluetooth: .authorized,

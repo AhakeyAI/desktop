@@ -101,7 +101,7 @@ struct ContentView: View {
             },
             recheckPermissions: {
                 voiceRelay.suppressPermissionOnboarding()
-                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
+                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
             },
             openSystemSettings: {
                 voiceRelay.suppressPermissionOnboarding()

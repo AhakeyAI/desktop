@@ -53,6 +53,12 @@ struct SystemPermissionSnapshot: Codable, Equatable, Sendable {
                 == executable.standardizedFileURL.resolvingSymlinksInPath() else { return nil }
         return value
     }
+
+    func hasSamePermissions(as other: Self) -> Bool {
+        executablePath == other.executablePath && bundleIdentifier == other.bundleIdentifier &&
+        microphone == other.microphone && bluetooth == other.bluetooth && speech == other.speech &&
+        inputMonitoring == other.inputMonitoring && accessibility == other.accessibility && postEvents == other.postEvents
+    }
 }
 
 enum SystemPermissionStatusCache {
@@ -78,31 +84,35 @@ final class SystemPermissionProbe: ObservableObject {
     private var lastRead: Date?
     private let read: @Sendable () async -> SystemPermissionSnapshot?
     private let store: (SystemPermissionSnapshot) -> Void
+    private let now: () -> Date
 
     init(read: @escaping @Sendable () async -> SystemPermissionSnapshot? = {
         await Task.detached(priority: .utility) { SystemPermissionProbe.readCurrentApplication() }.value
-    }, store: @escaping (SystemPermissionSnapshot) -> Void = SystemPermissionStatusCache.store) {
+    }, store: @escaping (SystemPermissionSnapshot) -> Void = SystemPermissionStatusCache.store,
+         now: @escaping () -> Date = Date.init) {
         self.read = read
         self.store = store
+        self.now = now
     }
 
     @discardableResult
     func refresh(force: Bool = false) async -> SystemPermissionSnapshot? {
         if let inFlight { return await inFlight.value }
-        if !force, let lastRead, Date().timeIntervalSince(lastRead) < 2 { return latest }
+        if !force, let lastRead, now().timeIntervalSince(lastRead) < 2 { return latest }
         let task = Task { await read() }
         inFlight = task
-        isChecking = true
+        if force { isChecking = true }
         let snapshot = await task.value
         inFlight = nil
-        isChecking = false
-        lastRead = Date()
+        if isChecking { isChecking = false }
+        lastRead = now()
         if let snapshot {
             store(snapshot)
-            if latest != snapshot { latest = snapshot }
-            lastFailure = nil
+            if latest?.hasSamePermissions(as: snapshot) != true { latest = snapshot }
+            if lastFailure != nil { lastFailure = nil }
         } else {
-            lastFailure = NSLocalizedString("暂未取得最新系统状态，请重新检查。", comment: "")
+            let message = NSLocalizedString("暂未取得最新系统状态，请重新检查。", comment: "")
+            if lastFailure != message { lastFailure = message }
         }
         // A failed check is never evidence of a new grant or revocation.
         return snapshot
@@ -132,12 +142,13 @@ final class SystemPermissionProbe: ObservableObject {
 @MainActor
 enum PermissionPanelRefresh {
     static func refresh(ble: AhaKeyBLEManager, voice: VoiceRelayService,
-                        speech: NativeSpeechTranscriptionService, force: Bool = true) {
+                        speech: NativeSpeechTranscriptionService, force: Bool = true,
+                        userInitiated: Bool = false) {
         Task { @MainActor in
             await SystemPermissionProbe.shared.refresh(force: force)
             ble.refreshBluetoothAuthorization()
-            voice.refreshPermissions(onlyIfChanged: !force)
-            speech.refreshPermissions(onlyIfChanged: !force)
+            voice.refreshPermissions(onlyIfChanged: !userInitiated)
+            speech.refreshPermissions(onlyIfChanged: !userInitiated)
         }
     }
 }

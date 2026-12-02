@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 enum GuidedSystemPermission: String, CaseIterable, Identifiable {
@@ -10,11 +11,6 @@ enum GuidedSystemPermission: String, CaseIterable, Identifiable {
     var settingsURL: URL {
         URL(string: "x-apple.systempreferences:com.apple.preference.security?" +
             (self == .accessibility ? "Privacy_Accessibility" : "Privacy_ListenEvent"))!
-    }
-    var purpose: String {
-        self == .accessibility
-            ? NSLocalizedString("用于将语音键转换为 Fn/Globe，并把转写文字写入当前应用。", comment: "")
-            : NSLocalizedString("用于在后台识别键盘的实体语音键。", comment: "")
     }
     func granted(in snapshot: SystemPermissionSnapshot?) -> Bool {
         self == .accessibility ? snapshot?.accessibility == true : snapshot?.inputMonitoring == true
@@ -38,102 +34,125 @@ private enum CurrentPermissionApplication {
     }
 }
 
-struct PermissionApplicationIdentityCard: View {
-    @ObservedObject private var probe = SystemPermissionProbe.shared
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Label(NSLocalizedString("正在为这份应用检查权限", comment: ""), systemImage: "app.badge.checkmark")
-                .font(.callout.weight(.semibold))
-            Text(CurrentPermissionApplication.name + " · " + CurrentPermissionApplication.version)
-                .font(.callout).textSelection(.enabled)
-            Text(Bundle.main.bundlePath).font(.caption2).foregroundStyle(.secondary)
-                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            Text(NSLocalizedString("系统设置中的应用名称、图标与这份应用保持一致；请勿开启旧副本的开关。", comment: ""))
-                .font(.caption).foregroundStyle(.secondary)
-            if probe.isChecking {
-                HStack { ProgressView().controlSize(.small); Text(NSLocalizedString("正在检查这份应用的系统权限…", comment: "")) }
-                    .font(.caption)
-            } else if let failure = probe.lastFailure {
-                Label(failure, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
-    }
-}
-
-struct PermissionSetupGuideCard: View {
-    let kind: GuidedSystemPermission
-    let granted: Bool
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(kind.title, systemImage: kind == .accessibility ? "hand.raised" : "keyboard")
-                    .font(.callout.weight(.semibold))
-                Spacer()
-                Label(NSLocalizedString(granted ? "已开启" : "待开启", comment: ""),
-                      systemImage: granted ? "checkmark.circle.fill" : "circle")
-                    .font(.caption).foregroundStyle(granted ? Color.green : Color.orange)
-            }
-            Text(kind.purpose).font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 12) {
-                Image(nsImage: CurrentPermissionApplication.icon).resizable().frame(width: 52, height: 52)
-                    .padding(6)
-                    .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [4])))
-                    .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
-                    .accessibilityLabel(Text(NSLocalizedString("拖动当前应用图标添加权限", comment: "")))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(NSLocalizedString("打开设置 → 拖入应用 → 开启开关", comment: ""))
-                        .font(.callout.weight(.medium))
-                    Text(NSLocalizedString("已有这份应用时，直接开启对应开关；没有时，拖入左侧图标或点系统列表的“+”。", comment: ""))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            HStack {
-                Button(NSLocalizedString("打开设置并显示引导", comment: "")) {
-                    PermissionSetupGuideController.shared.open(kind)
-                }.buttonStyle(.borderedProminent)
-                Button(NSLocalizedString("在 Finder 中显示", comment: "")) {
-                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-                }.buttonStyle(.bordered)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-    }
+@MainActor
+private final class PermissionGuideVisibility: ObservableObject {
+    @Published var active = false
 }
 
 @MainActor
 final class PermissionSetupGuideController {
     static let shared = PermissionSetupGuideController()
     private var panel: NSPanel?
+    private var positionTimer: Timer?
+    private var openedAt = Date.distantPast
+    private var settingsWasVisible = false
+    private let visibility = PermissionGuideVisibility()
 
     func open(_ kind: GuidedSystemPermission) {
         close()
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 236),
-            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel], backing: .buffered, defer: false)
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 112),
+            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.isMovableByWindowBackground = false
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = NSHostingView(rootView: FloatingPermissionSetupGuide(kind: kind) { [weak self] in self?.close() })
-        if let screen = NSScreen.main ?? NSScreen.screens.first {
-            let frame = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: frame.midX - 240, y: frame.minY + 32))
-        }
+        panel.contentView = NSHostingView(rootView: FloatingPermissionSetupGuide(kind: kind, visibility: visibility) { [weak self] in self?.close() })
         self.panel = panel
+        openedAt = Date()
+        settingsWasVisible = false
         if !NSWorkspace.shared.open(kind.settingsURL) {
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
         }
-        panel.orderFrontRegardless()
+        // Wait for the actual Settings window instead of placing over our app.
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updatePlacement() }
+        }
+        positionTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        updatePlacement()
+    }
+
+    private func updatePlacement() {
+        guard let panel else { return }
+        let settingsApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
+        guard let settings = settingsApps.first(where: { $0.isActive }) ?? settingsApps.first else {
+            if visibility.active { visibility.active = false }
+            if panel.isVisible { panel.orderOut(nil) }
+            if settingsWasVisible || Date().timeIntervalSince(openedAt) > 5 { close() }
+            return
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == settings.processIdentifier,
+              !settings.isHidden else {
+            if visibility.active { visibility.active = false }
+            if panel.isVisible { panel.orderOut(nil) }
+            if settingsWasVisible,
+               NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+                close()
+            }
+            return
+        }
+        guard let window = settingsWindowFrame(pid: settings.processIdentifier),
+              let screen = NSScreen.screens.max(by: {
+                  let left = $0.frame.intersection(window), right = $1.frame.intersection(window)
+                  return (left.isNull ? 0 : left.width * left.height) < (right.isNull ? 0 : right.width * right.height)
+              }) else {
+            if visibility.active { visibility.active = false }
+            if panel.isVisible { panel.orderOut(nil) }
+            return
+        }
+        settingsWasVisible = true
+        if !visibility.active { visibility.active = true }
+        let frame = PermissionGuidePlacement.frame(settingsWindow: window,
+            panelSize: CGSize(width: 480, height: 112), visibleScreen: screen.visibleFrame)
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    private func settingsWindowFrame(pid: pid_t) -> CGRect? {
+        // Window metadata provides geometry only; never request screen capture.
+        if let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+            let frames = rows.compactMap { row -> CGRect? in
+                guard (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+                      (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0,
+                      let dictionary = row[kCGWindowBounds as String] as? [String: Any],
+                      let frame = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
+                      frame.width > 350, frame.height > 250 else { return nil }
+                return PermissionGuidePlacement.appKitFrame(fromQuartz: frame,
+                    primaryScreenTop: NSScreen.screens.first?.frame.maxY ?? 0)
+            }
+            if let frame = frames.max(by: { $0.width * $0.height < $1.width * $1.height }) { return frame }
+        }
+        // Use AX only if already authorized, without displaying a permission prompt.
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        var rawWindows: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+              let windows = rawWindows as? [AXUIElement] else { return nil }
+        return windows.compactMap { window -> CGRect? in
+            var position: CFTypeRef?, size: CFTypeRef?, minimized: CFTypeRef?
+            AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized)
+            guard (minimized as? NSNumber)?.boolValue != true,
+                  AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,
+                  AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &size) == .success,
+                  let position, let size,
+                  CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
+            var point = CGPoint.zero, dimensions = CGSize.zero
+            guard AXValueGetValue(position as! AXValue, .cgPoint, &point),
+                  AXValueGetValue(size as! AXValue, .cgSize, &dimensions),
+                  dimensions.width > 350, dimensions.height > 250 else { return nil }
+            return PermissionGuidePlacement.appKitFrame(fromQuartz: CGRect(origin: point, size: dimensions),
+                primaryScreenTop: NSScreen.screens.first?.frame.maxY ?? 0)
+        }.max(by: { $0.width * $0.height < $1.width * $1.height })
     }
 
     func close() {
+        if visibility.active { visibility.active = false }
+        positionTimer?.invalidate()
+        positionTimer = nil
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel = nil
@@ -142,49 +161,51 @@ final class PermissionSetupGuideController {
 
 private struct FloatingPermissionSetupGuide: View {
     let kind: GuidedSystemPermission
+    @ObservedObject var visibility: PermissionGuideVisibility
     let close: () -> Void
     @ObservedObject private var probe = SystemPermissionProbe.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(kind.title).font(.headline)
-                Spacer()
-                Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                    .buttonStyle(.plain).accessibilityLabel(Text(NSLocalizedString("关闭", comment: "")))
-            }
-            HStack(spacing: 14) {
-                Image(nsImage: CurrentPermissionApplication.icon).resizable().frame(width: 64, height: 64)
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [5])))
-                    .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(NSLocalizedString("将图标拖到系统设置的应用列表", comment: "")).font(.callout.weight(.semibold))
-                    Text(CurrentPermissionApplication.name + " · " + CurrentPermissionApplication.version).font(.caption)
-                    Text(NSLocalizedString("然后开启右侧开关；如果已经存在，核对这份应用后直接开启。", comment: ""))
-                        .font(.caption).foregroundStyle(.secondary)
+        HStack(spacing: 12) {
+            Image(nsImage: CurrentPermissionApplication.icon).resizable().frame(width: 58, height: 58)
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor,
+                    style: StrokeStyle(lineWidth: 1.5, dash: [4])))
+                .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
+                .accessibilityLabel(Text(NSLocalizedString("拖动当前应用图标添加权限", comment: "")))
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(String(format: NSLocalizedString("拖入“%@”应用列表", comment: ""), kind.title))
+                        .font(.callout.weight(.semibold)).lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain).accessibilityLabel(Text(NSLocalizedString("关闭", comment: "")))
                 }
-            }
-            HStack {
-                Label(NSLocalizedString(kind.granted(in: probe.latest) ? "已开启" : "等待系统确认", comment: ""),
-                    systemImage: kind.granted(in: probe.latest) ? "checkmark.circle.fill" : "clock")
-                    .foregroundStyle(kind.granted(in: probe.latest) ? Color.green : Color.secondary)
-                Spacer()
-                Button(NSLocalizedString("重新检查", comment: "")) {
-                    Task { await probe.refresh(force: true) }
-                }.disabled(probe.isChecking)
-                Button(NSLocalizedString("在 Finder 中显示", comment: "")) {
-                    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-                }
-            }.font(.caption)
-            if let failure = probe.lastFailure {
-                Text(failure).font(.caption2).foregroundStyle(.orange)
+                Text(CurrentPermissionApplication.name + " · " + CurrentPermissionApplication.version)
+                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    .help(Bundle.main.bundlePath)
+                HStack(spacing: 10) {
+                    Label(NSLocalizedString(kind.granted(in: probe.latest) ? "已开启" : "已有应用时，开启对应开关", comment: ""),
+                        systemImage: kind.granted(in: probe.latest) ? "checkmark.circle.fill" : "arrow.up")
+                        .foregroundStyle(kind.granted(in: probe.latest) ? Color.green : Color.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button(NSLocalizedString("重新检查", comment: "")) {
+                        Task { await probe.refresh(force: true) }
+                    }.buttonStyle(.borderedProminent).controlSize(.mini).disabled(probe.isChecking)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    } label: { Image(systemName: "folder") }
+                        .buttonStyle(.plain).help(NSLocalizedString("在 Finder 中显示", comment: ""))
+                }.font(.caption2)
             }
         }
-        .padding(18)
-        .frame(width: 480)
-        .fixedSize(horizontal: false, vertical: true)
-        .task {
+        .padding(14)
+        .frame(width: 480, height: 112)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.secondary.opacity(0.2)))
+        .task(id: visibility.active) {
+            guard visibility.active else { return }
             while !Task.isCancelled {
                 await probe.refresh()
                 do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
@@ -196,15 +217,8 @@ private struct FloatingPermissionSetupGuide: View {
 #if DEBUG
 @MainActor
 func renderPermissionGuidePreview(to url: URL) throws {
-    let content = VStack(alignment: .leading, spacing: 16) {
-        PermissionApplicationIdentityCard()
-        PermissionSetupGuideCard(kind: .accessibility, granted: false)
-        PermissionSetupGuideCard(kind: .inputMonitoring, granted: false)
-    }
-    .padding(20)
-    .frame(width: 560)
-    .background(Color(nsColor: .windowBackgroundColor))
-    let renderer = ImageRenderer(content: content)
+    let renderer = ImageRenderer(content: FloatingPermissionSetupGuide(kind: .accessibility,
+        visibility: PermissionGuideVisibility(), close: {}))
     renderer.scale = 2
     guard let image = renderer.cgImage,
           let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {

@@ -1152,6 +1152,12 @@ struct AhaKeyStudioView: View {
                             permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted)
                             permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted)
                         }
+                        HStack(spacing: 12) {
+                            Button(NSLocalizedString("辅助功能设置", comment: "")) { PermissionSetupGuideController.shared.open(.accessibility) }
+                            Button(NSLocalizedString("输入监控设置", comment: "")) { PermissionSetupGuideController.shared.open(.inputMonitoring) }
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
                         Text(voiceRelay.statusMessage)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1171,17 +1177,13 @@ struct AhaKeyStudioView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             Button(NSLocalizedString("重新检查权限", comment: "")) {
-                                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
+                                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
                             }
                             .buttonStyle(.bordered)
                         }
                     }
                     .padding(.top, 4)
                 }
-
-                PermissionApplicationIdentityCard()
-                PermissionSetupGuideCard(kind: .accessibility, granted: voiceRelay.accessibilityGranted)
-                PermissionSetupGuideCard(kind: .inputMonitoring, granted: voiceRelay.inputMonitoringGranted)
 
                 GroupBox(NSLocalizedString("苹果原生转写", comment: "")) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -1232,7 +1234,7 @@ struct AhaKeyStudioView: View {
                             }
                             .buttonStyle(.borderedProminent)
                             Button(NSLocalizedString("重新检查权限", comment: "")) {
-                                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
+                                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
                             }
                             .buttonStyle(.bordered)
                             if !nativeSpeechPermissionsReady {

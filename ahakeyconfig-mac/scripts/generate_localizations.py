@@ -2473,6 +2473,13 @@ TRANSLATIONS.update({
     "请开启 Siri、听写，并把当前应用加入辅助功能和输入监控列表。授权后会自动检查，也可手动重新检查。": "Enable Siri and Dictation, then add the current app to Accessibility and Input Monitoring. Permissions are checked automatically and can also be rechecked manually."
 })
 
+TRANSLATIONS.update({
+    "辅助功能设置": "Accessibility Settings",
+    "输入监控设置": "Input Monitoring Settings",
+    "拖入“%@”应用列表": "Drag into the %@ app list",
+    "已有应用时，开启对应开关": "If already listed, enable its switch"
+})
+
 def escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 

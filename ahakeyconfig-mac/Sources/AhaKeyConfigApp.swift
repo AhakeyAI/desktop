@@ -159,8 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        VoiceRelayService.shared.refreshPermissions()
-        NativeSpeechTranscriptionService.shared.refreshPermissions()
+        VoiceRelayService.shared.refreshPermissions(onlyIfChanged: true)
+        NativeSpeechTranscriptionService.shared.refreshPermissions(onlyIfChanged: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

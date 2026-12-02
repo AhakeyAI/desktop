@@ -259,8 +259,6 @@ struct UnifiedAhaKeyOnboardingView: View {
                 )
             }
 
-            PermissionApplicationIdentityCard()
-
             HStack(spacing: 10) {
                 Button(NSLocalizedString("重新检查", comment: "")) {
                     actions.recheckPermissions()
@@ -293,8 +291,20 @@ struct UnifiedAhaKeyOnboardingView: View {
                     actionTitle: permissionState.dictationEnabled ? nil : NSLocalizedString("打开设置", comment: ""),
                     action: { actions.requestPermission(.dictation) }
                 )
-                PermissionSetupGuideCard(kind: .accessibility, granted: permissionState.accessibilityGranted)
-                PermissionSetupGuideCard(kind: .inputMonitoring, granted: permissionState.inputMonitoringGranted)
+                PermissionStatusRow(
+                    title: NSLocalizedString("辅助功能", comment: ""),
+                    detail: NSLocalizedString("允许 AhaKey Studio 把语音键转换成 macOS 原生转写或 Fn/Globe。", comment: ""),
+                    granted: permissionState.accessibilityGranted,
+                    actionTitle: NSLocalizedString("打开设置", comment: ""),
+                    action: { PermissionSetupGuideController.shared.open(.accessibility) }
+                )
+                PermissionStatusRow(
+                    title: NSLocalizedString("输入监控", comment: ""),
+                    detail: NSLocalizedString("用于在后台识别键盘的实体语音键。", comment: ""),
+                    granted: permissionState.inputMonitoringGranted,
+                    actionTitle: NSLocalizedString("打开设置", comment: ""),
+                    action: { PermissionSetupGuideController.shared.open(.inputMonitoring) }
+                )
             }
 
             HStack(spacing: 10) {
