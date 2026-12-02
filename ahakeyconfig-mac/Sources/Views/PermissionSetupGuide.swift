@@ -50,7 +50,7 @@ final class PermissionSetupGuideController {
 
     func open(_ kind: GuidedSystemPermission) {
         close()
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 112),
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 82),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating
         panel.hidesOnDeactivate = false
@@ -104,10 +104,15 @@ final class PermissionSetupGuideController {
             if panel.isVisible { panel.orderOut(nil) }
             return
         }
+        let frame = PermissionGuidePlacement.frame(settingsWindow: window,
+            panelSize: CGSize(width: 320, height: 82), visibleScreen: screen.visibleFrame)
+        guard PermissionGuidePlacement.isInsideApplicationPane(frame, settingsWindow: window) else {
+            if visibility.active { visibility.active = false }
+            if panel.isVisible { panel.orderOut(nil) }
+            return
+        }
         settingsWasVisible = true
         if !visibility.active { visibility.active = true }
-        let frame = PermissionGuidePlacement.frame(settingsWindow: window,
-            panelSize: CGSize(width: 480, height: 112), visibleScreen: screen.visibleFrame)
         if panel.frame != frame { panel.setFrame(frame, display: true) }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
@@ -166,33 +171,35 @@ private struct FloatingPermissionSetupGuide: View {
     @ObservedObject private var probe = SystemPermissionProbe.shared
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(nsImage: CurrentPermissionApplication.icon).resizable().frame(width: 58, height: 58)
-                .padding(6)
+        HStack(spacing: 10) {
+            Image(nsImage: CurrentPermissionApplication.icon).resizable().frame(width: 38, height: 38)
+                .padding(5)
                 .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor,
                     style: StrokeStyle(lineWidth: 1.5, dash: [4])))
                 .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
                 .accessibilityLabel(Text(NSLocalizedString("拖动当前应用图标添加权限", comment: "")))
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(String(format: NSLocalizedString("拖入“%@”应用列表", comment: ""), kind.title))
-                        .font(.callout.weight(.semibold)).lineLimit(1)
+                        .font(.caption.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 4)
                     Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                         .buttonStyle(.plain).accessibilityLabel(Text(NSLocalizedString("关闭", comment: "")))
                 }
-                Text(CurrentPermissionApplication.name + " · " + CurrentPermissionApplication.version)
+                Text(CurrentPermissionApplication.name)
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     .help(Bundle.main.bundlePath)
                 HStack(spacing: 10) {
-                    Label(NSLocalizedString(kind.granted(in: probe.latest) ? "已开启" : "已有应用时，开启对应开关", comment: ""),
+                    Label(NSLocalizedString(kind.granted(in: probe.latest) ? "已开启" : "开启对应开关", comment: ""),
                         systemImage: kind.granted(in: probe.latest) ? "checkmark.circle.fill" : "arrow.up")
                         .foregroundStyle(kind.granted(in: probe.latest) ? Color.green : Color.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
-                    Button(NSLocalizedString("重新检查", comment: "")) {
-                        Task { await probe.refresh(force: true) }
-                    }.buttonStyle(.borderedProminent).controlSize(.mini).disabled(probe.isChecking)
+                    Button {
+                        Task { await probe.refresh(force: true, afterPendingRead: true) }
+                    } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(.borderedProminent).controlSize(.mini).disabled(probe.isChecking)
+                        .help(NSLocalizedString("重新检查", comment: ""))
                     Button {
                         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                     } label: { Image(systemName: "folder") }
@@ -200,8 +207,8 @@ private struct FloatingPermissionSetupGuide: View {
                 }.font(.caption2)
             }
         }
-        .padding(14)
-        .frame(width: 480, height: 112)
+        .padding(10)
+        .frame(width: 320, height: 82)
         .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.secondary.opacity(0.2)))
         .task(id: visibility.active) {

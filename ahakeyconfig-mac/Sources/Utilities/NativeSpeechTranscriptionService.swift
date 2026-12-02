@@ -84,7 +84,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
          diagnosticSink: ((String) -> Void)? = nil,
          textInjector: ((String) -> Bool)? = nil,
          permissionStatusRefresh: @escaping @MainActor () async -> Void = {
-             _ = await SystemPermissionProbe.shared.refresh(force: true)
+             _ = await SystemPermissionProbe.shared.refresh(force: true, afterPendingRead: true)
          }) {
         self.permissionStatusRefresh = permissionStatusRefresh
         self.captureFactory = captureFactory

@@ -28,7 +28,46 @@ private actor RepeatedPermissionReadFixture {
     }
 }
 
+private actor ManualPermissionReadFixture {
+    let started: XCTestExpectation
+    let next: SystemPermissionSnapshot
+    var calls = 0
+    var pending: CheckedContinuation<SystemPermissionSnapshot?, Never>?
+    init(started: XCTestExpectation, next: SystemPermissionSnapshot) { self.started = started; self.next = next }
+    func read() async -> SystemPermissionSnapshot? {
+        calls += 1
+        guard calls == 1 else { return next }
+        return await withCheckedContinuation { pending = $0; started.fulfill() }
+    }
+    func finish(_ value: SystemPermissionSnapshot) { pending?.resume(returning: value); pending = nil }
+}
+
 final class SystemPermissionProbeTests: XCTestCase {
+    @MainActor
+    func testManualCheckReadsAgainAfterAnOlderBackgroundRead() async {
+        let granted = snapshot()
+        let denied = SystemPermissionSnapshot(nonce: "old", executablePath: granted.executablePath,
+            bundleIdentifier: granted.bundleIdentifier, microphone: .denied, bluetooth: granted.bluetooth,
+            speech: granted.speech, inputMonitoring: granted.inputMonitoring,
+            accessibility: granted.accessibility, postEvents: granted.postEvents)
+        let started = expectation(description: "background started")
+        let reader = ManualPermissionReadFixture(started: started, next: granted)
+        var stored: SystemPermissionSnapshot?
+        let probe = SystemPermissionProbe(read: { await reader.read() }, store: { stored = $0 })
+        let background = Task { await probe.refresh() }
+        await fulfillment(of: [started], timeout: 2)
+        let manual = Task { await probe.refresh(force: true, afterPendingRead: true) }
+        await Task.yield()
+        await reader.finish(denied)
+        _ = await background.value
+        let result = await manual.value
+        let calls = await reader.calls
+        XCTAssertEqual(calls, 2, "Manual checks cannot reuse an authorization sample begun before the click")
+        XCTAssertEqual(result?.microphone, .authorized)
+        XCTAssertEqual(probe.latest?.microphone, .authorized)
+        XCTAssertEqual(stored?.microphone, .authorized)
+    }
+
     @MainActor
     func testBackgroundChecksIgnoreNonceChangesAndDoNotRedrawUnchangedPermissions() async {
         let initial = snapshot()

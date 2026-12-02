@@ -81,6 +81,7 @@ final class SystemPermissionProbe: ObservableObject {
     @Published private(set) var isChecking = false
     @Published private(set) var lastFailure: String?
     private var inFlight: Task<SystemPermissionSnapshot?, Never>?
+    private var inFlightID: UUID?
     private var lastRead: Date?
     private let read: @Sendable () async -> SystemPermissionSnapshot?
     private let store: (SystemPermissionSnapshot) -> Void
@@ -96,14 +97,30 @@ final class SystemPermissionProbe: ObservableObject {
     }
 
     @discardableResult
-    func refresh(force: Bool = false) async -> SystemPermissionSnapshot? {
-        if let inFlight { return await inFlight.value }
+    func refresh(force: Bool = false, afterPendingRead: Bool = false) async -> SystemPermissionSnapshot? {
+        if let pending = inFlight {
+            let pendingID = inFlightID
+            let result = await pending.value
+            guard afterPendingRead else { return result }
+            // A request or manual check must not reuse a sample started before
+            // the user changed authorization. Superseded reads cannot publish.
+            if inFlightID == pendingID {
+                inFlight = nil
+                inFlightID = nil
+            } else if inFlight != nil {
+                return await refresh(force: true)
+            }
+        }
         if !force, let lastRead, now().timeIntervalSince(lastRead) < 2 { return latest }
+        let ticket = UUID()
         let task = Task { await read() }
         inFlight = task
+        inFlightID = ticket
         if force { isChecking = true }
         let snapshot = await task.value
+        guard inFlightID == ticket else { return snapshot }
         inFlight = nil
+        inFlightID = nil
         if isChecking { isChecking = false }
         lastRead = now()
         if let snapshot {
@@ -145,10 +162,18 @@ enum PermissionPanelRefresh {
                         speech: NativeSpeechTranscriptionService, force: Bool = true,
                         userInitiated: Bool = false) {
         Task { @MainActor in
-            await SystemPermissionProbe.shared.refresh(force: force)
-            ble.refreshBluetoothAuthorization()
-            voice.refreshPermissions(onlyIfChanged: !userInitiated)
-            speech.refreshPermissions(onlyIfChanged: !userInitiated)
+            await perform(ble: ble, voice: voice, speech: speech, force: force, userInitiated: userInitiated)
         }
+    }
+
+    @discardableResult
+    static func perform(ble: AhaKeyBLEManager, voice: VoiceRelayService,
+                        speech: NativeSpeechTranscriptionService, force: Bool = true,
+                        userInitiated: Bool = false) async -> Bool {
+        let snapshot = await SystemPermissionProbe.shared.refresh(force: force, afterPendingRead: userInitiated)
+        ble.refreshBluetoothAuthorization()
+        voice.refreshPermissions(onlyIfChanged: !userInitiated)
+        speech.refreshPermissions(onlyIfChanged: !userInitiated)
+        return snapshot != nil
     }
 }

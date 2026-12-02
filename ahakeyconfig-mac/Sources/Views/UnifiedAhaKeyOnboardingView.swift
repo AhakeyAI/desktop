@@ -48,7 +48,7 @@ struct AhaKeyOnboardingPermissionState: Equatable {
 struct AhaKeyOnboardingActions {
     var requestPermissions: () -> Void
     var requestPermission: (AhaKeyOnboardingPermissionKind) -> Void
-    var recheckPermissions: () -> Void
+    var recheckPermissions: () async -> Bool
     var openSystemSettings: () -> Void
     var toggleTryExperience: () -> Void
 }
@@ -69,6 +69,7 @@ struct UnifiedAhaKeyOnboardingView: View {
     var onCompleted: (_ micGranted: Bool, _ pasteGranted: Bool) -> Void
 
     @State private var step: AhaKeyOnboardingStep = .restoredProgress
+    @StateObject private var recheckStatus = PermissionRecheckStatus()
     @State private var didRunTryExperience = false
     @State private var tryInputFieldText = ""
     @FocusState private var tryInputFieldFocused: Bool
@@ -260,13 +261,21 @@ struct UnifiedAhaKeyOnboardingView: View {
             }
 
             HStack(spacing: 10) {
-                Button(NSLocalizedString("重新检查", comment: "")) {
-                    actions.recheckPermissions()
-                }
-                .buttonStyle(OnboardingSecondaryButtonStyle())
+                recheckButton
             }
 
         }
+    }
+
+    private var recheckButton: some View {
+        Button {
+            Task { await recheckStatus.run(actions.recheckPermissions) }
+        } label: {
+            Label(NSLocalizedString(recheckStatus.title, comment: ""), systemImage: recheckStatus.symbol)
+                .frame(minWidth: 92)
+        }
+        .buttonStyle(OnboardingSecondaryButtonStyle())
+        .disabled(recheckStatus.isChecking)
     }
 
     private var settingsPermissionsPanel: some View {
@@ -308,10 +317,7 @@ struct UnifiedAhaKeyOnboardingView: View {
             }
 
             HStack(spacing: 10) {
-                Button(NSLocalizedString("重新检查", comment: "")) {
-                    actions.recheckPermissions()
-                }
-                .buttonStyle(OnboardingSecondaryButtonStyle())
+                recheckButton
             }
 
         }
@@ -365,10 +371,7 @@ struct UnifiedAhaKeyOnboardingView: View {
                 .buttonStyle(OnboardingPrimaryButtonStyle())
                 .disabled(!permissionState.canTrySpeechInput)
 
-                Button(NSLocalizedString("重新检查", comment: "")) {
-                    actions.recheckPermissions()
-                }
-                .buttonStyle(OnboardingSecondaryButtonStyle())
+                recheckButton
             }
 
         }

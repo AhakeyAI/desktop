@@ -101,7 +101,7 @@ struct ContentView: View {
             },
             recheckPermissions: {
                 voiceRelay.suppressPermissionOnboarding()
-                PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
+                return await PermissionPanelRefresh.perform(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
             },
             openSystemSettings: {
                 voiceRelay.suppressPermissionOnboarding()
@@ -136,10 +136,8 @@ func requestSingleSystemPermission(
             bleManager.userInitiatedConnect()
         }
     case .inputMonitoring:
-        voiceRelay.requestInputMonitoringPermission()
         PermissionSetupGuideController.shared.open(.inputMonitoring)
     case .accessibility:
-        voiceRelay.requestAccessibilityPermission()
         PermissionSetupGuideController.shared.open(.accessibility)
     case .microphone:
         nativeSpeech.requestMicrophonePermission()
