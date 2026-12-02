@@ -29,6 +29,9 @@ final class FirmwareFlashingPreparationTests: XCTestCase {
         cache.record(deviceUUID: uuid, catalogKey: FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
         XCTAssertEqual(cache.hardware, .hw2)
         XCTAssertTrue(cache.hardware!.holdInstruction.contains("电源键"))
+        cache.record(deviceUUID: uuid, catalogKey: nil)
+        XCTAssertNil(cache.hardware)
+        XCTAssertEqual(cache.hardwareForFlashing, .hw1)
     }
 
     func testSameDeviceReconnectAndPersistenceRetainReadbackButNewDeviceClearsIt() throws {
