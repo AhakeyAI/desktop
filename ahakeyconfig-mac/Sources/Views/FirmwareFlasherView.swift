@@ -49,7 +49,8 @@ struct FirmwareFlasherView: View {
         .alert(flashPolicy.title, isPresented: $showsFlashConfirmation) {
             Button("取消", role: .cancel) {}
             Button(NSLocalizedString(flashPolicy == .eraseDataFlash ? "清空并开始烧录" : "开始烧录", comment: ""), role: flashPolicy == .eraseDataFlash ? .destructive : nil) {
-                guard canStartSelectedFirmware, let hardware = bleManager.firmwarePreparation.hardware else { return }
+                guard canStartSelectedFirmware else { return }
+                let hardware = bleManager.firmwarePreparation.hardwareForFlashing
                 bleManager.disconnect()
                 flasher.startFlashing(policy: flashPolicy, hardware: hardware)
             }
@@ -139,7 +140,6 @@ struct FirmwareFlasherView: View {
 
     private var canStartSelectedFirmware: Bool {
         guard !releases.isBusy, !session.isBusy, flasher.canStartFlashing,
-              bleManager.firmwarePreparation.hardware != nil,
               acknowledgesPreparation else { return false }
         guard let candidate = flasher.selectedCatalogCandidate else { return true }
         return FirmwareCandidateSelection.isCurrent(candidate, in: releases.candidates)
@@ -238,20 +238,15 @@ struct FirmwareFlasherView: View {
             .onChange(of: flashPolicy) { _ in acknowledgesPreparation = false }
             Text(flashPolicy.explanation).font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 10) {
-                if let hardware = bleManager.firmwarePreparation.hardware {
-                    instructionRow(1, "拔掉键盘 USB，并关闭键盘电源。")
-                    instructionRow(2, hardware.holdInstruction, tip: hardware.preparationTip)
-                    instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
-                    instructionRow(4, "App 检测到 CH582 并开始擦除后，即可松开按键。")
-                } else {
-                    Label(NSLocalizedString("尚未读取到此设备的硬件版本。请先正常开机并连接键盘，点击“重新读取键盘”，读取后再按提示进入烧录模式。", comment: ""), systemImage: "info.circle")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
+                let hardware = bleManager.firmwarePreparation.hardwareForFlashing
+                instructionRow(1, "拔掉键盘 USB，并关闭键盘电源。")
+                instructionRow(2, hardware.holdInstruction, tip: hardware.preparationTip)
+                instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
+                instructionRow(4, "App 检测到 CH582 并开始擦除后，即可松开按键。")
 
                 Toggle(NSLocalizedString(flashPolicy == .eraseDataFlash ? "我已确认目标、固件及备份，允许清空键盘配置和蓝牙绑定。" : "我已确认目标、固件及备份，并核对目标固件的升级说明。", comment: ""), isOn: $acknowledgesPreparation)
                     .toggleStyle(.checkbox)
-                    .disabled(flasher.phase.isBusy || bleManager.firmwarePreparation.hardware == nil)
+                    .disabled(flasher.phase.isBusy)
                     .padding(.top, 6)
             }
             .padding(4)

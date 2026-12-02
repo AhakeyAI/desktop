@@ -2,6 +2,22 @@ import XCTest
 @testable import AhaKeyConfigShared
 
 final class FirmwareFlashingPreparationTests: XCTestCase {
+    func testFactoryLegacyAndUnrecognizedVersionsDefaultToHW1FlashingSteps() {
+        var cache = FirmwareFlashingPreparation()
+        XCTAssertEqual(cache.hardwareForFlashing, .hw1)
+        let uuid = UUID()
+        for key in [nil, "legacy-factory", "x1-c582-hw3-p1-1.0.1-r001"] {
+            cache.record(deviceUUID: uuid, catalogKey: key)
+            XCTAssertEqual(cache.hardwareForFlashing, .hw1)
+            XCTAssertEqual(cache.hardwareForFlashing.holdInstruction, "按住语音键。")
+            XCTAssertNil(cache.hardware, "The default procedure does not verify an unknown firmware identity")
+        }
+        cache.record(deviceUUID: uuid, catalogKey: FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
+        XCTAssertEqual(cache.hardwareForFlashing, .hw2)
+        cache.selectDevice(UUID())
+        XCTAssertEqual(cache.hardwareForFlashing, .hw1, "A different unknown keyboard must not inherit HW2 steps")
+    }
+
     func testDeviceReadbackSelectsOnlyItsOwnInstructions() {
         var cache = FirmwareFlashingPreparation()
         let uuid = UUID()

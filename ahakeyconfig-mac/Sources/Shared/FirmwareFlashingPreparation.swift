@@ -13,6 +13,10 @@ public struct FirmwareFlashingPreparation: Codable, Equatable, Sendable {
         return Hardware(rawValue: revision)
     }
 
+    /// Old factory firmware cannot report a catalog key. Use its HW1 ISP
+    /// procedure as the default, without inventing a verified device identity.
+    public var hardwareForFlashing: Hardware { hardware ?? .hw1 }
+
     /// Selecting a different device immediately discards the previous instructions.
     /// Reconnecting the same device keeps its last readback until a new one arrives.
     public mutating func selectDevice(_ uuid: UUID?) {
