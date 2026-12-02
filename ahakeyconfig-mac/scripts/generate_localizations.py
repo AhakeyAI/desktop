@@ -2434,10 +2434,17 @@ TRANSLATIONS.update({
 # Model-specific USB ISP entry instructions.
 TRANSLATIONS.update({
     '拔掉键盘 USB，并关闭键盘电源。': 'Unplug the keyboard USB cable and turn the keyboard off.',
-    'HW1：仅按住语音键。\nHW2：同时按住语音键和电源键。': 'HW1: hold only the voice key.\nHW2: hold both the voice key and the power key.',
+    '烧录步骤 · %@（上次读取）': 'Flashing steps · %@ (last read)',
+    '按住语音键。': 'Hold the voice key.',
+    '同时按住语音键和电源键。': 'Hold both the voice key and the power key.',
+    '按住语音键后，接入支持数据传输的 USB 线供电。': 'Hold the voice key, then connect a data-capable USB cable to supply power.',
+    '同时按住语音键和电源键后，接入支持数据传输的 USB 线供电。': 'Hold both the voice key and the power key, then connect a data-capable USB cable to supply power.',
+    '尚未读取到此设备的硬件版本。请先正常开机并连接键盘，点击“重新读取键盘”，读取后再按提示进入烧录模式。': 'The hardware revision is unknown. Power on and connect the keyboard, then click Read Keyboard Again and follow the flashing steps.',
     '点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。': 'After clicking Start, keep holding the key or keys and connect a data-capable USB cable to supply power.',
     'App 检测到 CH582 并开始擦除后，即可松开按键。': 'Release the key or keys once the app detects CH582 and starts erasing.',
-    '等待 USB ISP：HW1 按住语音键；HW2 同时按住语音键和电源键；保持按键按下后接入 USB 供电。': 'Waiting for USB ISP: for HW1, hold the voice key; for HW2, hold both the voice and power keys. Keep holding the key or keys while connecting USB power.',
+    '等待 USB ISP（%@）：%@': 'Waiting for USB ISP (%@): %@',
+    '等待 USB ISP：请按此设备的烧录准备步骤接入 USB。': 'Waiting for USB ISP. Follow the flashing preparation steps to connect USB.',
+    '180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。': 'No CH582 ISP detected within 180 seconds. Check the USB data cable and repeat the flashing preparation steps.',
 })
 
 def escape(s: str) -> str:

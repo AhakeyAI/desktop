@@ -263,7 +263,7 @@ enum FirmwareFlasherError: LocalizedError, Equatable {
         case .bundledFirmwareIntegrity(let expected, let actual):
             return "内置固件校验失败。期望 \(expected)，实际 \(actual)。"
         case .deviceTimeout:
-            return NSLocalizedString("180 秒内未检测到 CH582 ISP。请检查 USB 数据线及按键供电顺序：HW1 按住语音键后接入 USB；HW2 同时按住语音键和电源键后接入 USB。", comment: "")
+            return NSLocalizedString("180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。", comment: "")
         case .wrongChip(let output):
             return "检测到的目标不是 CH582，已在擦除前停止。\n\(output)"
         case .commandFailed(let step, let status, let output):
@@ -385,7 +385,8 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         !isAttemptRunning && flashTask == nil && selectedFirmware != nil && phase.canStartAttempt
     }
 
-    func startFlashing(policy: FirmwareFlashPolicy = .preserveDataFlash) {
+    func startFlashing(policy: FirmwareFlashPolicy = .preserveDataFlash,
+                       hardware: FirmwareFlashingPreparation.Hardware? = nil) {
         guard canStartFlashing, let firmware = selectedFirmware else { return }
         chipInfo = ""
         hasStartedDestructiveOperation = false
@@ -399,7 +400,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         transition(to: .validating)
 
         flashTask = Task { [weak self] in
-            await self?.performFlash(firmware: firmware, policy: policy)
+            await self?.performFlash(firmware: firmware, policy: policy, hardware: hardware)
         }
     }
 
@@ -468,7 +469,8 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         }
     }
 
-    private func performFlash(firmware: FirmwareImageDescriptor, policy: FirmwareFlashPolicy) async {
+    private func performFlash(firmware: FirmwareImageDescriptor, policy: FirmwareFlashPolicy,
+                              hardware: FirmwareFlashingPreparation.Hardware?) async {
         var stagedFirmwareURL: URL?
         systemActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled],
@@ -497,7 +499,11 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
 
             let toolURL = try resolveToolURL()
             transition(to: .waitingForDevice)
-            appendLog(NSLocalizedString("等待 USB ISP：HW1 按住语音键；HW2 同时按住语音键和电源键；保持按键按下后接入 USB 供电。", comment: ""))
+            if let hardware {
+                appendLog(String(format: NSLocalizedString("等待 USB ISP（%@）：%@", comment: ""), hardware.rawValue, hardware.usbInstruction))
+            } else {
+                appendLog(NSLocalizedString("等待 USB ISP：请按此设备的烧录准备步骤接入 USB。", comment: ""))
+            }
 
             let info = try await waitForCH582(toolURL: toolURL)
             chipInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -183,6 +183,29 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         isManagingDeviceTheme || isChangingDeviceName || isChangingPresentation || isUploadingOLED || isReadingWS3Display || isUpdatingWS3Display || isReadingConfigurationSnapshot || isChangingWorkMode || isReadingStandby || isSettingStandby || isReadingSideSwitch || isSettingSideSwitch || isEditingOrdinaryKey || isManagingVoiceHandoff || isManagingK1Route || isRestoringInitialization
     }
     @Published private(set) var firmwareCapabilityProfile: FirmwareCapabilityProfile?
+    @Published private(set) var firmwarePreparation = FirmwareFlashingPreparation()
+    private var firmwarePreparationDefaults: UserDefaults?
+    private static let firmwarePreparationDefaultsKey = "lab.jawa.ahakeyconfig.firmwarePreparation"
+
+    func selectFirmwarePreparationDevice(_ uuid: UUID?) {
+        var next = firmwarePreparation
+        next.selectDevice(uuid)
+        saveFirmwarePreparation(next)
+    }
+
+    func recordFirmwarePreparationIdentity(uuid: UUID, catalogKey: String?) {
+        var next = firmwarePreparation
+        next.record(deviceUUID: uuid, catalogKey: catalogKey)
+        saveFirmwarePreparation(next)
+    }
+
+    private func saveFirmwarePreparation(_ next: FirmwareFlashingPreparation) {
+        guard next != firmwarePreparation else { return }
+        firmwarePreparation = next
+        if let data = try? JSONEncoder().encode(next) {
+            firmwarePreparationDefaults?.set(data, forKey: Self.firmwarePreparationDefaultsKey)
+        }
+    }
     @Published private(set) var bluetoothPermissionGranted = true
     @Published private(set) var bluetoothPoweredOn = false
     /// 细分的「卡在哪条链路」诊断，把笼统的「等待设备」拆成可操作提示（Issue #34）。
@@ -388,16 +411,22 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     // MARK: - Init
 
     override convenience init() {
-        self.init(startServices: true, logStore: BLELogStore(), connectionLock: BLEConnectionLock())
+        self.init(startServices: true, logStore: BLELogStore(), connectionLock: BLEConnectionLock(),
+                  firmwarePreparationDefaults: .standard)
     }
 
     /// Dependencies and service startup are explicit so tests never access user files or Bluetooth.
     init(startServices: Bool, logStore: BLELogStore, connectionLock: BLEConnectionLock,
-         ideStateDirectoryURL: URL? = nil) {
+         ideStateDirectoryURL: URL? = nil, firmwarePreparationDefaults: UserDefaults? = nil) {
         self.ideStateDirectoryURL = ideStateDirectoryURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AhaKeyConfig", isDirectory: true)
         self.logStore = logStore
         self.connectionLock = connectionLock
+        self.firmwarePreparationDefaults = firmwarePreparationDefaults
+        if let data = firmwarePreparationDefaults?.data(forKey: Self.firmwarePreparationDefaultsKey),
+           let cached = try? JSONDecoder().decode(FirmwareFlashingPreparation.self, from: data) {
+            firmwarePreparation = cached
+        }
         super.init()
         guard startServices else { return }
         let storedOwner = UserDefaults.standard.string(forKey: "lab.jawa.ahakeyconfig.bluetoothConnectionOwner")
@@ -600,6 +629,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
               let ticket = connectionAttempt.begin(target: target.identifier,
                   retryAutomatically: lastPeripheralUUID == target.identifier) else { return }
         peripheral = target
+        selectFirmwarePreparationDevice(target.identifier)
         target.delegate = self
         central?.connect(target, options: nil)
         connectionDeadlineTask?.cancel()
@@ -1059,6 +1089,9 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         guard profile.identity != .unknown(nil) else { throw OLEDUploadError.invalidReadback }
         if profile != previousProfile { configurationSnapshot.reset(generation: generation) }
         firmwareCapabilityProfile = profile
+        if let uuid = peripheral?.identifier {
+            recordFirmwarePreparationIdentity(uuid: uuid, catalogKey: profile.catalogKey)
+        }
         accepted = true
         return profile
     }
@@ -2489,6 +2522,13 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             if agentFirmwareVersion != version { agentFirmwareVersion = version }
             let key = version == nil ? nil : FirmwareIdentityDisplay.validKey(obj["firmwareCatalogKey"])
             if agentFirmwareCatalogKey != key { agentFirmwareCatalogKey = key }
+            if !isConnected, agentBLEConnectedProvider() {
+                if let identity {
+                    recordFirmwarePreparationIdentity(uuid: identity.uuid, catalogKey: key)
+                } else {
+                    selectFirmwarePreparationDevice(nil)
+                }
+            }
         } else {
             if agentBatteryLevel != nil { agentBatteryLevel = nil }
             if agentLightMode != nil { agentLightMode = nil }
