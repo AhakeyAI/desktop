@@ -452,12 +452,18 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     // MARK: - Public API
 
     func refreshBluetoothAuthorization() {
-        bluetoothPermissionGranted = Self.currentBluetoothAuthorizationGranted()
-        bluetoothPoweredOn = central?.state == .poweredOn
+        let granted = Self.currentBluetoothAuthorizationGranted()
+        if granted, !bluetoothPermissionGranted, central == nil,
+           CBCentralManager.authorization == .allowedAlways {
+            ensureCentralManager()
+        }
+        let poweredOn = central?.state == .poweredOn
+        if bluetoothPermissionGranted != granted { bluetoothPermissionGranted = granted }
+        if bluetoothPoweredOn != poweredOn { bluetoothPoweredOn = poweredOn }
         if !bluetoothPermissionGranted {
-            bleConnectionStatus = "蓝牙权限未开启"
+            if bleConnectionStatus != "蓝牙权限未开启" { bleConnectionStatus = "蓝牙权限未开启" }
         } else if central?.state == .poweredOff {
-            bleConnectionStatus = "蓝牙关闭"
+            if bleConnectionStatus != "蓝牙关闭" { bleConnectionStatus = "蓝牙关闭" }
         }
     }
 

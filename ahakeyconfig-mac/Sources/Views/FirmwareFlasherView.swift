@@ -370,11 +370,7 @@ struct FirmwareFlasherView: View {
             Text(NSLocalizedString(text, comment: ""))
                 .font(.callout)
             if let tip {
-                Image(systemName: "info.circle")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .help(tip)
-                    .accessibilityLabel(Text(tip))
+                FirmwarePreparationTip(text: tip)
             }
         }
     }
@@ -391,6 +387,62 @@ struct FirmwareFlasherView: View {
         acknowledgesPreparation = false
         flasher.selectCustomFirmware(at: url) { descriptor in
             releases.matchingCandidate(sha256: descriptor.sha256, byteCount: descriptor.byteCount)
+        }
+    }
+}
+
+private struct FirmwarePreparationTip: View {
+    let text: String
+    @State private var presented = false
+    @State private var iconHovered = false
+    @State private var tipHovered = false
+    @State private var dismissal: Task<Void, Never>?
+
+    var body: some View {
+        Button { presented.toggle() } label: {
+            Image(systemName: "info.circle")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(text))
+        .onHover { hovered in
+            iconHovered = hovered
+            updatePresentation()
+        }
+        .popover(isPresented: $presented, arrowEdge: .bottom) {
+            Text(text)
+                .font(.callout)
+                .padding(14)
+                .frame(width: 320, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .onHover { hovered in
+                    tipHovered = hovered
+                    updatePresentation()
+                }
+        }
+        .onChange(of: text) { _ in
+            dismissal?.cancel()
+            presented = false
+            iconHovered = false
+            tipHovered = false
+        }
+        .onDisappear { dismissal?.cancel() }
+    }
+
+    private func updatePresentation() {
+        dismissal?.cancel()
+        if iconHovered || tipHovered {
+            presented = true
+        } else {
+            // Allow the pointer to cross the gap between the icon and popover.
+            dismissal = Task { @MainActor in
+                do { try await Task.sleep(nanoseconds: 200_000_000) }
+                catch { return }
+                if !iconHovered && !tipHovered { presented = false }
+            }
         }
     }
 }

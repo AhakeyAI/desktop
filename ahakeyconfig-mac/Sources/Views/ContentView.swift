@@ -17,6 +17,7 @@ struct ContentView: View {
                     unifiedOnboardingCompleted = true
                     voiceRelay.suppressPermissionOnboarding(for: 60)
                 }
+                .modifier(LivePermissionRefresh(bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech))
                 .transition(.opacity)
                 .zIndex(20)
             } else {

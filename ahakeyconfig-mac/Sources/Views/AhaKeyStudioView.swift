@@ -1174,7 +1174,6 @@ struct AhaKeyStudioView: View {
                                 voiceRelay.refreshPermissions(deferredTCCRequery: true)
                             }
                             .buttonStyle(.bordered)
-                            RestartToApplyPermissionsButton()
                         }
                     }
                     .padding(.top, 4)
@@ -1232,7 +1231,6 @@ struct AhaKeyStudioView: View {
                                 nativeSpeech.refreshPermissions(deferredTCCRequery: true)
                             }
                             .buttonStyle(.bordered)
-                            RestartToApplyPermissionsButton()
                             if !nativeSpeechPermissionsReady {
                                 Button(NSLocalizedString("打开系统设置", comment: "")) { openNativeSpeechPrivacySettings() }
                                     .buttonStyle(.bordered)
@@ -2165,6 +2163,7 @@ struct AhaKeyStudioView: View {
             .help(NSLocalizedString("查看语音权限状态与诊断日志", comment: ""))
             .sheet(isPresented: $showsDiagnostics) {
                 diagnosticsSheet
+                    .modifier(LivePermissionRefresh(bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech))
             }
 
             Button(NSLocalizedString("新手引导", comment: "")) {
@@ -4360,12 +4359,12 @@ private struct RestartToApplyPermissionsButton: View {
     var body: some View {
         Button(title) { showConfirm = true }
             .buttonStyle(.bordered)
-            .help(NSLocalizedString("在系统设置中修改权限后，需重启本应用，检测才会与系统一致。", comment: ""))
-            .alert(NSLocalizedString("需要重启以刷新权限", comment: ""), isPresented: $showConfirm) {
+            .help(NSLocalizedString("权限状态会自动刷新；仍无法使用时，可尝试重启应用。", comment: ""))
+            .alert(NSLocalizedString("重新启动应用", comment: ""), isPresented: $showConfirm) {
                 Button(NSLocalizedString("取消", comment: ""), role: .cancel) {}
                 Button(NSLocalizedString("立即重启", comment: "")) { relaunchApplicationForPermissionRefresh() }
             } message: {
-                Text(NSLocalizedString("将先退出本应用，再自动重新打开。重新打开后「重新检查权限」会读取最新系统状态。", comment: ""))
+                Text(NSLocalizedString("将先退出本应用，再自动重新打开。权限状态也可自动刷新或手动重新检查。", comment: ""))
             }
     }
 }

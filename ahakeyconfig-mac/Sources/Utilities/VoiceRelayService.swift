@@ -89,7 +89,7 @@ final class VoiceRelayService: ObservableObject {
     }
 
     /// - Parameter deferredTCCRequery: 用户点「重新检查」时置 true。仅 Preflight 在刚改完系统设置、仍停留本 App 时可能仍读到旧值；改为稍后使用 Request API 再读一次，并略延长等待。
-    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false) {
+    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false, onlyIfChanged: Bool = false) {
         if requestIfNeeded {
             if Thread.isMainThread {
                 performPermissionRead(requestIfNeeded: true)
@@ -119,10 +119,10 @@ final class VoiceRelayService: ObservableObject {
             }
             return
         }
-        performPermissionRead(requestIfNeeded: false)
+        performPermissionRead(requestIfNeeded: false, onlyIfChanged: onlyIfChanged)
     }
 
-    private func performPermissionRead(requestIfNeeded: Bool, preferRequestAPI: Bool = false) {
+    private func performPermissionRead(requestIfNeeded: Bool, preferRequestAPI: Bool = false, onlyIfChanged: Bool = false) {
         let inputMonitoring: Bool
         let postEventAccess: Bool
         if requestIfNeeded || preferRequestAPI {
@@ -141,6 +141,12 @@ final class VoiceRelayService: ObservableObject {
         } else {
             accessibility = AXIsProcessTrusted()
         }
+
+        let granted = inputMonitoring && accessibility && postEventAccess
+        if onlyIfChanged, inputMonitoringGranted == inputMonitoring,
+           accessibilityGranted == (accessibility && postEventAccess),
+           isListening == granted,
+           (!granted || eventTap.map { CGEvent.tapIsEnabled(tap: $0) } == true) { return }
 
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         let lastCheckSummary =
@@ -305,7 +311,10 @@ final class VoiceRelayService: ObservableObject {
 
     private func ensureMonitorsIfPossible() {
         guard eventTap == nil else {
-            isListening = true
+            if let eventTap, !CGEvent.tapIsEnabled(tap: eventTap) {
+                CGEvent.tapEnable(tap: eventTap, enable: true)
+            }
+            isListening = eventTap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false
             refreshStatusMessage()
             return
         }
@@ -664,7 +673,7 @@ final class VoiceRelayService: ObservableObject {
 
     private func refreshStatusMessage() {
         if !inputMonitoringGranted || !accessibilityGranted {
-            statusMessage = NSLocalizedString("还缺系统权限：请为 AhaKey Studio 打开“输入监控”和“辅助功能”，授权后回到软件点“重新检查权限”。", comment: "")
+            statusMessage = NSLocalizedString("还缺系统权限：请为 AhaKey Studio 打开“输入监控”和“辅助功能”。授权状态会自动更新，也可点“重新检查权限”。", comment: "")
             return
         }
 

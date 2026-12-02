@@ -103,7 +103,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     }
 
     /// - Parameter deferredTCCRequery: 与 `VoiceRelayService` 一致：用户点「重新检查」时延后一拍再读，避免 TCC 状态未刷新时界面像「没反应」。
-    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false) {
+    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false, onlyIfChanged: Bool = false) {
         if requestIfNeeded {
             performPermissionRead(requestIfNeeded: true)
             return
@@ -120,10 +120,14 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             }
             return
         }
-        performPermissionRead(requestIfNeeded: false)
+        performPermissionRead(requestIfNeeded: false, onlyIfChanged: onlyIfChanged)
     }
 
-    private func performPermissionRead(requestIfNeeded: Bool) {
+    private func performPermissionRead(requestIfNeeded: Bool, onlyIfChanged: Bool = false) {
+        // System Settings writes these domains in another process. Invalidate
+        // the preference cache before reading, including while the app is inactive.
+        CFPreferencesAppSynchronize("com.apple.assistant.support" as CFString)
+        CFPreferencesAppSynchronize("com.apple.HIToolbox" as CFString)
         let currentMicGranted = Self.isMicrophoneGranted()
 
         let currentSpeechStatus = SFSpeechRecognizer.authorizationStatus()
@@ -139,6 +143,10 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             domain: "com.apple.HIToolbox",
             key: "AppleDictationAutoEnable"
         ) ?? false
+
+        if !requestIfNeeded, onlyIfChanged,
+           microphoneGranted == currentMicGranted, speechRecognitionGranted == currentSpeechGranted,
+           siriEnabled == currentSiriEnabled, dictationEnabled == currentDictationEnabled { return }
 
         if requestIfNeeded {
             if Self.isMicrophoneUndetermined() {
@@ -675,32 +683,19 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         return "还缺\(missing.joined(separator: "、"))权限。请先在系统设置里打开后，再按一次语音键。"
     }
 
-    // MARK: - 麦克风权限辅助（macOS 14+ 用 AVAudioApplication，旧系统回退 AVCaptureDevice）
+    // MARK: - Microphone authorization (query status instead of retaining an audio application snapshot)
 
     private static func isMicrophoneGranted() -> Bool {
-        if #available(macOS 14.0, *) {
-            return AVAudioApplication.shared.recordPermission == .granted
-        } else {
-            return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        }
+        AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     }
 
     private static func isMicrophoneUndetermined() -> Bool {
-        if #available(macOS 14.0, *) {
-            return AVAudioApplication.shared.recordPermission == .undetermined
-        } else {
-            return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
-        }
+        AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
     }
 
     private static func isMicrophoneDenied() -> Bool {
-        if #available(macOS 14.0, *) {
-            let p = AVAudioApplication.shared.recordPermission
-            return p == .denied
-        } else {
-            let s = AVCaptureDevice.authorizationStatus(for: .audio)
-            return s == .denied || s == .restricted
-        }
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        return status == .denied || status == .restricted
     }
 
     private static func requestMicrophoneAccess(completion: @escaping () -> Void) {
