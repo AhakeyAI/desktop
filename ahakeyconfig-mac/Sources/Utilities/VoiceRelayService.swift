@@ -149,9 +149,10 @@ final class VoiceRelayService: ObservableObject {
             accessibility = SystemPermissionStatusCache.latest?.accessibility ?? AXIsProcessTrusted()
         }
 
-        let granted = inputMonitoring && accessibility && postEventAccess
+        let accessibilityReady = accessibility && postEventAccess
+        let granted = inputMonitoring && accessibilityReady
         if onlyIfChanged, inputMonitoringGranted == inputMonitoring,
-           accessibilityGranted == accessibility, postEventAccessGranted == postEventAccess {
+           accessibilityGranted == accessibilityReady, postEventAccessGranted == postEventAccess {
             if granted, !isListening || eventTap.map({ CGEvent.tapIsEnabled(tap: $0) }) != true {
                 DispatchQueue.main.async { self.ensureMonitorsIfPossible() }
             } else if !granted, isListening {
@@ -162,14 +163,14 @@ final class VoiceRelayService: ObservableObject {
 
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         let lastCheckSummary =
-            "输入监控 \(inputMonitoring ? "已开启" : "未开启") · 辅助功能 \(accessibility ? "已开启" : "未开启") · 检查于 \(timeLabel)"
+            "输入监控 \(inputMonitoring ? "已开启" : "未开启") · 辅助功能 \(accessibilityReady ? "已开启" : "未开启") · 检查于 \(timeLabel)"
 
         DispatchQueue.main.async {
             self.inputMonitoringGranted = inputMonitoring
-            self.accessibilityGranted = accessibility
+            self.accessibilityGranted = accessibilityReady
             self.postEventAccessGranted = postEventAccess
             self.lastPermissionCheckSummary = lastCheckSummary
-            self.showsPermissionOnboarding = !(inputMonitoring && accessibility) && !self.isPermissionOnboardingSuppressed
+            self.showsPermissionOnboarding = !granted && !self.isPermissionOnboardingSuppressed
             self.refreshStatusMessage()
         }
 

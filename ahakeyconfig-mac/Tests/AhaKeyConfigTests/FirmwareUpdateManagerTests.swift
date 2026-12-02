@@ -30,6 +30,20 @@ final class FirmwareUpdateManagerTests: XCTestCase {
     }
 
     @MainActor
+    func testUndismissedUpdateReturnsWhenSameDeviceFirmwareReconnects() async {
+        var calls = 0
+        let next = release
+        let manager = FirmwareUpdateManager { _ in calls += 1; return next }
+        await manager.check(catalogKey: "current")
+        XCTAssertEqual(manager.availableRelease?.key, next.key)
+        await manager.check(catalogKey: nil)
+        XCTAssertNil(manager.availableRelease)
+        await manager.check(catalogKey: "current")
+        XCTAssertEqual(manager.availableRelease?.key, next.key)
+        XCTAssertEqual(calls, 1)
+    }
+
+    @MainActor
     func testLateResultFromDisconnectedKeyboardCannotShowNotification() async {
         var continuation: CheckedContinuation<FirmwareReleaseCatalog.Entry?, Never>?
         let manager = FirmwareUpdateManager { _ in

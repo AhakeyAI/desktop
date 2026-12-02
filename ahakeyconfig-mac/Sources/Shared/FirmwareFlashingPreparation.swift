@@ -17,6 +17,15 @@ public struct FirmwareFlashingPreparation: Codable, Equatable, Sendable {
     /// procedure as the default, without inventing a verified device identity.
     public var hardwareForFlashing: Hardware { hardware ?? .hw1 }
 
+    public func matchesCatalogReadback(deviceUUID: UUID, identity: FirmwareCatalogIdentity) -> Bool {
+        guard self.deviceUUID == deviceUUID else { return false }
+        switch identity {
+        case .key(let key): return catalogKey == key
+        case .legacy: return catalogKey == nil
+        case .readFailed: return false
+        }
+    }
+
     /// Selecting a different device immediately discards the previous instructions.
     /// Reconnecting the same device keeps its last readback until a new one arrives.
     public mutating func selectDevice(_ uuid: UUID?) {
@@ -39,7 +48,7 @@ public struct FirmwareFlashingPreparation: Codable, Equatable, Sendable {
             case .hw1:
                 return NSLocalizedString("当前为HW1.0烧录步骤。HW2.0同时按下语音键+电源键即可", comment: "")
             case .hw2:
-                return NSLocalizedString("当前为HW2.0烧录步骤。HW1.0按下语音键即可", comment: "")
+                return NSLocalizedString("HW2 为解决电池过充卡死问题，已拆分为两条供电链路，因此烧录供电时需要同时按住电源键。", comment: "")
             }
         }
 

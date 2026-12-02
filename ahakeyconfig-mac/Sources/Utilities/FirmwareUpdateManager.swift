@@ -7,7 +7,7 @@ import Foundation
 final class FirmwareUpdateManager: ObservableObject {
     @Published private(set) var availableRelease: FirmwareReleaseCatalog.Entry?
     private var dismissedKeys: Set<String> = []
-    private var checkedKeys: Set<String> = []
+    private var checkedReleases: [String: FirmwareReleaseCatalog.Entry?] = [:]
     private var activeKey: String?
     private let lookup: (String) async -> FirmwareReleaseCatalog.Entry?
 
@@ -23,10 +23,14 @@ final class FirmwareUpdateManager: ObservableObject {
     func check(catalogKey: String?) async {
         activeKey = catalogKey
         availableRelease = nil
-        guard let catalogKey, !checkedKeys.contains(catalogKey) else { return }
+        guard let catalogKey else { return }
+        if let cached = checkedReleases[catalogKey] {
+            if let cached, !dismissedKeys.contains(cached.key) { availableRelease = cached }
+            return
+        }
         let release = await lookup(catalogKey)
         guard !Task.isCancelled, activeKey == catalogKey else { return }
-        checkedKeys.insert(catalogKey)
+        checkedReleases.updateValue(release, forKey: catalogKey)
         if let release, !dismissedKeys.contains(release.key) { availableRelease = release }
     }
 

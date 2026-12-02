@@ -2442,6 +2442,7 @@ TRANSLATIONS.update({
 
 # Model-specific USB ISP entry instructions.
 TRANSLATIONS.update({
+    '硬件版本尚未确认，默认显示 HW1 步骤。HW2 请同时按住语音键和电源键。': 'Hardware revision is unconfirmed. The HW1 steps are shown by default. For HW2, hold both the voice and power keys.',
     '拔掉键盘 USB，并关闭键盘电源。': 'Unplug the keyboard USB cable and turn the keyboard off.',
     '烧录步骤 · %@（上次读取）': 'Flashing steps · %@ (last read)',
     '按住语音键。': 'Hold the voice key.',

@@ -2,6 +2,18 @@ import XCTest
 @testable import AhaKeyConfigShared
 
 final class FirmwareFlashingPreparationTests: XCTestCase {
+    func testCatalogReadbackRequiresSameKeyboardAndFirmwareKey() {
+        let first = UUID()
+        let second = UUID()
+        let key = "x1-c582-hw1-p1-1.0.1-r001"
+        var preparation = FirmwareFlashingPreparation()
+        preparation.record(deviceUUID: first, catalogKey: key)
+        XCTAssertTrue(preparation.matchesCatalogReadback(deviceUUID: first, identity: .key(key)))
+        XCTAssertFalse(preparation.matchesCatalogReadback(deviceUUID: first, identity: .key("x1-c582-hw1-p1-1.0.1-r002")))
+        preparation.record(deviceUUID: second, catalogKey: key)
+        XCTAssertFalse(preparation.matchesCatalogReadback(deviceUUID: first, identity: .key(key)))
+    }
+
     func testFactoryLegacyAndUnrecognizedVersionsDefaultToHW1FlashingSteps() {
         var cache = FirmwareFlashingPreparation()
         XCTAssertEqual(cache.hardwareForFlashing, .hw1)

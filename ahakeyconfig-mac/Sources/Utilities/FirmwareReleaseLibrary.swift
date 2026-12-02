@@ -8,6 +8,7 @@ import AhaKeyConfigShared
 final class FirmwareReleaseLibrary: ObservableObject {
     @Published private(set) var candidates: [FirmwareInstallCandidate] = []
     @Published private(set) var identity: FirmwareCatalogIdentity = .readFailed
+    @Published private(set) var readDeviceUUID: UUID?
     @Published private(set) var message: String?
     @Published private(set) var isBusy = false
     @Published private(set) var downloadProgress: Double?
@@ -44,6 +45,11 @@ final class FirmwareReleaseLibrary: ObservableObject {
         FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: identity, context: context)
     }
 
+    func hasCurrentReadback(for preparation: FirmwareFlashingPreparation) -> Bool {
+        guard let readDeviceUUID else { return false }
+        return preparation.matchesCatalogReadback(deviceUUID: readDeviceUUID, identity: identity)
+    }
+
     func matchingCandidate(sha256: String, byteCount: Int) -> FirmwareInstallCandidate? {
         guard let entry = FirmwareCandidateSelection.trustedLocalMatch(sha256: sha256, catalog: catalog, context: context),
               entry.artifact?.byteCount == byteCount else { return nil }
@@ -59,18 +65,24 @@ final class FirmwareReleaseLibrary: ObservableObject {
         isBusy = true
         defer { isBusy = false }
         do {
-            identity = try await session.withConnection { _ in
+            let (deviceUUID, readIdentity) = try await session.withConnection { context -> (UUID, FirmwareCatalogIdentity) in
+                guard let deviceUUID = UUID(uuidString: context.deviceID) else {
+                    throw StudioInspectorSession.Failure.deviceChanged
+                }
                 let profile = try await ble.readFirmwareCapabilityProfile(forceStatusReadback: true)
                 switch profile.identity {
-                case .knownWS2Catalog: return .key(FirmwareCapabilityProfile.ws2CatalogKey)
-                case .verifiedCatalog(let key, _): return .key(key)
-                case .legacy: return .legacy
-                case .unknown(let key): return key.map(FirmwareCatalogIdentity.key) ?? .readFailed
+                case .knownWS2Catalog: return (deviceUUID, .key(FirmwareCapabilityProfile.ws2CatalogKey))
+                case .verifiedCatalog(let key, _): return (deviceUUID, .key(key))
+                case .legacy: return (deviceUUID, .legacy)
+                case .unknown(let key): return (deviceUUID, key.map(FirmwareCatalogIdentity.key) ?? .readFailed)
                 }
             }
+            identity = readIdentity
+            readDeviceUUID = deviceUUID
             message = nil
         } catch {
             identity = .readFailed
+            readDeviceUUID = nil
             message = KeyboardSettingsFeedback.message(for: error)
         }
         rebuild()

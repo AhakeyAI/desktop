@@ -74,6 +74,10 @@ struct FirmwareFlasherView: View {
                 Text("暂无经过验证的公开固件版本。可保留当前固件；手动 HEX 仅用于已确认的测试或恢复。")
                     .font(.callout).foregroundStyle(.secondary)
             }
+            if !releases.candidates.isEmpty && !hasCurrentCatalogReadback {
+                Text("连接的键盘已改变，请重新读取后操作。")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             ForEach(releases.candidates, id: \.entry.key) { candidate in
                 VStack(alignment: .leading, spacing: 6) {
                     HStack {
@@ -84,7 +88,7 @@ struct FirmwareFlasherView: View {
                         }
                         Spacer()
                         Button("选择此版本") { prepare(candidate) }
-                            .disabled(!candidate.canInstall || releases.isBusy || flasher.phase.isBusy || session.isBusy)
+                            .disabled(!hasCurrentCatalogReadback || !candidate.canInstall || releases.isBusy || flasher.phase.isBusy || session.isBusy)
                     }
                     if case .desktopTooOld(let required) = candidate.compatibility {
                         Text(String(format: NSLocalizedString("需要客户端 %@ 或更新版本", comment: ""), required)).font(.caption).foregroundStyle(.orange)
@@ -129,6 +133,7 @@ struct FirmwareFlasherView: View {
         }
     }
     private func prepare(_ candidate: FirmwareInstallCandidate) {
+        guard hasCurrentCatalogReadback else { return }
         acknowledgesPreparation = false; preparationError = nil
         Task {
             do {
@@ -138,11 +143,15 @@ struct FirmwareFlasherView: View {
         }
     }
 
+    private var hasCurrentCatalogReadback: Bool {
+        releases.hasCurrentReadback(for: bleManager.firmwarePreparation)
+    }
+
     private var canStartSelectedFirmware: Bool {
         guard !releases.isBusy, !session.isBusy, flasher.canStartFlashing,
               acknowledgesPreparation else { return false }
         guard let candidate = flasher.selectedCatalogCandidate else { return true }
-        return FirmwareCandidateSelection.isCurrent(candidate, in: releases.candidates)
+        return hasCurrentCatalogReadback && FirmwareCandidateSelection.isCurrent(candidate, in: releases.candidates)
     }
 
     private var header: some View {
@@ -239,6 +248,10 @@ struct FirmwareFlasherView: View {
             Text(flashPolicy.explanation).font(.callout).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 10) {
                 let hardware = bleManager.firmwarePreparation.hardwareForFlashing
+                if bleManager.firmwarePreparation.hardware == nil {
+                    Text("硬件版本尚未确认，默认显示 HW1 步骤。HW2 请同时按住语音键和电源键。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 instructionRow(1, "拔掉键盘 USB，并关闭键盘电源。")
                 instructionRow(2, hardware.holdInstruction, tip: hardware.preparationTip)
                 instructionRow(3, "点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。")
