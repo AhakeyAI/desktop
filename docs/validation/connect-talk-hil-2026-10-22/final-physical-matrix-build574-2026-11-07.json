@@ -1,0 +1,89 @@
+{
+  "clientDate": "2026-11-07",
+  "build": 574,
+  "status": "Owner completed consolidated steps and reported no issues",
+  "hardwareConfigurationWrites": 0,
+  "newSessionGrants": 0,
+  "modelRequests": 0,
+  "observer": {
+    "readOnlyIOHID": true,
+    "productFilter": "AhaKey 505C",
+    "usageFilter": [
+      "Keyboard F18",
+      "Keyboard RightAlt",
+      "Keyboard LeftCommand",
+      "Keyboard RightCommand",
+      "Consumer Voice"
+    ],
+    "openResult": 0,
+    "matchingHIDCollections": 18,
+    "recordsTypedText": false,
+    "durationLimitSeconds": 1800,
+    "stoppedAfterCapture": true
+  },
+  "requestedSteps": [
+    "Cursor Consumer short start/stop",
+    "DIY Consumer short start/stop",
+    "Codex existing Right Alt tap and release without Studio capture",
+    "Claude App short recording; four physical mode changes back to Claude; finish same recording and preserve both phrases"
+  ],
+  "alreadyPassedNotRepeated": [
+    "Normal reboot configuration retention",
+    "Basic App short/long voice",
+    "Controlled Codex manual/automatic policy exact readback"
+  ],
+  "excluded": [
+    "Known stuck-Enter macro without firmware fix",
+    "Actual60min sleep not replaced by power cycle",
+    "New destructive firmware or resource writes without appropriate preparation",
+    "Kimi unsupported-version original-session permission acceptance"
+  ],
+  "fullWbsPassed": false,
+  "ownerResults": {
+    "cursorSystemDictation": "reported normal",
+    "diySystemDictation": "reported normal",
+    "codexCustomShortcut": "reported normal; no Studio recording or Dock abnormality",
+    "claudeRecordingAcrossFourPhysicalModeChanges": "reported complete single paste, no review warning"
+  },
+  "speechDiagnostic": {
+    "startupMilliseconds": 1020,
+    "completedRecordings": 1,
+    "pastePosts": 1,
+    "requiresReview": false,
+    "unresolvedRanges": 0,
+    "pendingCharacters": 0,
+    "confirmedAudioRangesSeconds": [
+      [
+        0,
+        5.7
+      ],
+      [
+        11.7,
+        24.72
+      ],
+      [
+        24.72,
+        29.4
+      ]
+    ],
+    "ownerTranscriptIncluded": false
+  },
+  "hidDiagnostic": {
+    "consumerVoicePairs": 2,
+    "rightAltPairs": 7,
+    "f18Pairs": 2,
+    "allObservedFilteredPressesReleased": true,
+    "deviceReturnCodes": 0,
+    "exactPerModeAssociationProven": false,
+    "note": "Filtered trace verifies observed paired events; it does not independently identify physical mode for every event or prove two distinct Consumer-mode start/stop sequences."
+  },
+  "finalState": {
+    "physicalSwitchState": 0,
+    "freshAutoApprovalVerified": true,
+    "codexAgentPhase": "synchronized",
+    "codexManagedSessions": 1,
+    "pendingRecovery": 0
+  },
+  "currentOwnerBatchComplete": true,
+  "priorIntermittentSpeechAndExternalChangeBugsClosed": false
+}

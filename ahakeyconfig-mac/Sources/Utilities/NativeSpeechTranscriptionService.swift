@@ -13,9 +13,11 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     @Published private(set) var siriEnabled = false
     @Published private(set) var dictationEnabled = false
     @Published private(set) var isRecording = false
+    @Published private(set) var isStartingRecording = false
     @Published private(set) var statusMessage = NSLocalizedString("等待苹果原生转写就绪。", comment: "")
     @Published private(set) var transcriptPreview = ""
     @Published private(set) var lastCommittedText = ""
+    @Published private(set) var deferredTranscripts: [DeferredVoiceTranscript] = []
     @Published private(set) var lastPermissionCheckSummary = NSLocalizedString("尚未检查麦克风、语音转写与 Siri 权限。", comment: "")
 
     // MARK: 录音触发方式配置
@@ -38,26 +40,77 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     @Published private(set) var isLongPressRecording = false
 
     private var longPressTimerWork: DispatchWorkItem?
-    private var audioEngine: AVAudioEngine?
-    private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
-    private var recognitionTask: SFSpeechRecognitionTask?
-    private var finalizeWorkItem: DispatchWorkItem?
-    private var currentTranscript = ""
-    /// 防止 `isFinal`、1s 超时、`error` 回调各触发一次，导致同一段被 ⌘V 多遍
-    private var hasCommittedThisRecording = false
+    private var voicePressGate = NativeVoicePressGate()
+    private var pressedPolicy: VoiceProcessingPolicy?
+    @MainActor
+    private final class Recording {
+        let id: UUID
+        let capture: NativeSpeechCapturing
+        let policy: VoiceRecordingPolicySnapshot
+        var accumulator = SpeechTranscriptAccumulator()
+        var text = ""
+        var requiresReview = false
+        var finishing = false
+        var pasteTarget: VoicePasteTarget?
+        var closed = false
+        var finalizeWorkItem: DispatchWorkItem?
+        init(id: UUID, capture: NativeSpeechCapturing, policy: VoiceRecordingPolicySnapshot) {
+            self.id = id; self.capture = capture; self.policy = policy
+        }
+    }
+    private var currentCapture: Recording?
+    private var finishingCaptures: [UUID: Recording] = [:]
+    private var recordingPolicy: VoiceRecordingPolicySnapshot? { currentCapture?.policy }
+    private var recordingGeneration = UUID()
+
+    var legacyProcessingPolicy: VoiceProcessingPolicy {
+        .init(shortPressAhaType: shortPressAhaTypeEnabled, longPressAhaType: longPressAhaTypeEnabled,
+              longPressThresholdMs: longPressThresholdMs)
+    }
+    private var startupTask: Task<Void, Never>?
+    private let permissionStatusRefresh: @MainActor () async -> Void
+    private let captureFactory: () -> NativeSpeechCapturing
+    private let authorizationCheck: (() -> Bool)?
+    private let hudHandler: ((VoiceStatusHUDState, TimeInterval?) -> Void)?
+    private let diagnosticSink: ((String) -> Void)?
+    private let textInjector: ((String) -> Bool)?
+    private var hasActiveCapture: Bool { isRecording || isStartingRecording }
 
 
     private let syntheticEventUserData: Int64 = 0x4148414B
 
-    private init() { }
+    init(captureFactory: @escaping () -> NativeSpeechCapturing = { AdaptiveNativeSpeechCaptureSession() },
+         authorizationCheck: (() -> Bool)? = nil,
+         hud: ((VoiceStatusHUDState, TimeInterval?) -> Void)? = nil,
+         diagnosticSink: ((String) -> Void)? = nil,
+         textInjector: ((String) -> Bool)? = nil,
+         permissionStatusRefresh: @escaping @MainActor () async -> Void = {
+             _ = await SystemPermissionProbe.shared.refresh(force: true, afterPendingRead: true)
+         }) {
+        self.permissionStatusRefresh = permissionStatusRefresh
+        self.captureFactory = captureFactory
+        self.authorizationCheck = authorizationCheck
+        self.hudHandler = hud
+        self.diagnosticSink = diagnosticSink
+        self.textInjector = textInjector
+    }
+
+    private func presentHUD(_ state: VoiceStatusHUDState, autoHideAfter delay: TimeInterval? = nil,
+                            copyTranscript: (() -> Bool)? = nil) {
+        let state = (state.kind == .recording || state.kind == .processing)
+            ? state.showingTranscript(transcriptPreview) : state
+        if let hudHandler { hudHandler(state, delay) }
+        else { VoiceStatusHUDController.shared.show(state, autoHideAfter: delay, copyTranscript: copyTranscript) }
+    }
 
     func start() {
+        if hudHandler == nil { VoiceStatusHUDController.shared.prepare() }
         AhaTypeTextOptimizer.shared.refreshFromDisk()
         refreshPermissions(requestIfNeeded: false)
     }
 
     /// - Parameter deferredTCCRequery: 与 `VoiceRelayService` 一致：用户点「重新检查」时延后一拍再读，避免 TCC 状态未刷新时界面像「没反应」。
-    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false) {
+    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false, onlyIfChanged: Bool = false) {
         if requestIfNeeded {
             performPermissionRead(requestIfNeeded: true)
             return
@@ -74,14 +127,19 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             }
             return
         }
-        performPermissionRead(requestIfNeeded: false)
+        performPermissionRead(requestIfNeeded: false, onlyIfChanged: onlyIfChanged)
     }
 
-    private func performPermissionRead(requestIfNeeded: Bool) {
+    private func performPermissionRead(requestIfNeeded: Bool, onlyIfChanged: Bool = false) {
+        // System Settings writes these domains in another process. Invalidate
+        // the preference cache before reading, including while the app is inactive.
+        CFPreferencesAppSynchronize("com.apple.assistant.support" as CFString)
+        CFPreferencesAppSynchronize("com.apple.HIToolbox" as CFString)
         let currentMicGranted = Self.isMicrophoneGranted()
 
         let currentSpeechStatus = SFSpeechRecognizer.authorizationStatus()
-        let currentSpeechGranted = currentSpeechStatus == .authorized
+        let currentSpeechGranted = SystemPermissionStatusCache.latest.map { $0.speech == .authorized }
+            ?? (currentSpeechStatus == .authorized)
         let currentSiriEnabled = Self.readBooleanPreference(
             domain: "com.apple.assistant.support",
             key: "Assistant Enabled"
@@ -94,15 +152,19 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             key: "AppleDictationAutoEnable"
         ) ?? false
 
+        if !requestIfNeeded, onlyIfChanged,
+           microphoneGranted == currentMicGranted, speechRecognitionGranted == currentSpeechGranted,
+           siriEnabled == currentSiriEnabled, dictationEnabled == currentDictationEnabled { return }
+
         if requestIfNeeded {
             if Self.isMicrophoneUndetermined() {
                 // 先弹麦克风，用户响应后再检查语音识别，避免两个弹框同时排队、顺序混乱
                 Self.requestMicrophoneAccess {
                     Task { @MainActor in
-                        self.refreshPermissions()
+                        await self.refreshAfterPermissionRequest()
                         if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
                             SFSpeechRecognizer.requestAuthorization { _ in
-                                Task { @MainActor in self.refreshPermissions() }
+                                Task { @MainActor in await self.refreshAfterPermissionRequest() }
                             }
                         }
                     }
@@ -113,7 +175,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             if currentSpeechStatus == .notDetermined {
                 SFSpeechRecognizer.requestAuthorization { _ in
                     Task { @MainActor in
-                        self.refreshPermissions()
+                        await self.refreshAfterPermissionRequest()
                     }
                 }
             }
@@ -129,7 +191,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
 
         if !currentMicGranted || !currentSpeechGranted || !currentSiriEnabled || !currentDictationEnabled {
             statusMessage = NSLocalizedString("还缺苹果原生语音权限，请先打开麦克风、语音转写、Siri 与听写。", comment: "")
-        } else if !isRecording {
+        } else if !hasActiveCapture {
             statusMessage = NSLocalizedString("苹果原生转写已就绪，按一次语音键开始，再按一次结束。", comment: "")
         }
 
@@ -139,38 +201,45 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     // MARK: - 语音键事件入口（VoiceRelayService 调用）
 
     /// keyDown 时调用：若长按模式启用，开启长按计时器；否则立即开始录音或等 keyUp 切换。
-    func handleVoiceKeyDown() {
-        if longPressEnabled, !isRecording {
+    func handleVoiceKeyDown(trigger: CGKeyCode, policy: VoiceProcessingPolicy? = nil) {
+        guard let ticket = voicePressGate.begin(code: trigger) else { return }
+        let policy = policy ?? legacyProcessingPolicy
+        pressedPolicy = policy
+        if longPressEnabled, !hasActiveCapture {
             // 启动长按计时：阈值内松开 → 短按；超时后仍按着 → 进入长按录音
             let work = DispatchWorkItem { [weak self] in
-                guard let self else { return }
+                guard let self, self.voicePressGate.isCurrent(ticket) else { return }
                 self.longPressTimerWork = nil
-                if !self.isRecording {
+                if !self.hasActiveCapture {
                     self.isLongPressRecording = true
-                    self.startRecording()
+                    self.startRecording(policy: policy, gesture: .longPress)
                     self.appendDiagnostic("long press threshold reached → start long press recording")
                 }
             }
             longPressTimerWork = work
             DispatchQueue.main.asyncAfter(
-                deadline: .now() + Double(longPressThresholdMs) / 1000,
+                deadline: .now() + policy.thresholdSeconds,
                 execute: work
             )
         } else if !longPressEnabled {
             // 无长按：keyDown 直接切换（兼容旧行为）
-            toggleRecordingFromVoiceKey()
+            if hasActiveCapture { stopRecording() }
+            else { startRecording(policy: policy, gesture: .shortPress) }
         }
         // 若 longPressEnabled 且已在录音中，keyDown 不做任何事，等 keyUp 判断
     }
 
     /// keyUp 时调用：若长按模式活跃 → 结束并直接发送；否则短按切换。
-    func handleVoiceKeyUp() {
+    func handleVoiceKeyUp(trigger: CGKeyCode) {
+        guard voicePressGate.end(code: trigger) else { return }
+        let policy = pressedPolicy ?? legacyProcessingPolicy
+        pressedPolicy = nil
         if isLongPressRecording {
             // 长按录音结束：停止并按长按配置决定是否用 AhaType
             isLongPressRecording = false
             longPressTimerWork?.cancel()
             longPressTimerWork = nil
-            appendDiagnostic("long press key up → stop + \(longPressAhaTypeEnabled ? "ahatype" : "direct")")
+            appendDiagnostic("long press key up → stop + \((recordingPolicy?.usesAhaType ?? longPressAhaTypeEnabled) ? "ahatype" : "direct")")
             stopRecording(bypassAhaType: !longPressAhaTypeEnabled)
             return
         }
@@ -180,12 +249,12 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             work.cancel()
             longPressTimerWork = nil
             appendDiagnostic("short press (keyUp before threshold) → toggle")
-            if isRecording {
+            if hasActiveCapture {
                 stopRecording(bypassAhaType: !shortPressAhaTypeEnabled)
             } else {
-                startRecording()
+                startRecording(policy: policy, gesture: .shortPress)
             }
-        } else if longPressEnabled, isRecording {
+        } else if longPressEnabled, hasActiveCapture {
             // 长按模式开启时，短按第一次已进入切换式录音；第二次短按没有 timer，
             // 仍应按短按配置结束录音，保持“按一次开始，再按一次结束”的体验。
             appendDiagnostic("short press while recording → stop")
@@ -195,8 +264,21 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         }
     }
 
+    /// Listening stops must cancel a pending short-press timer without turning
+    /// its cancellation into the keyUp gesture that starts a new recording.
+    func cancelPendingVoiceKeyPress() {
+        voicePressGate.cancel()
+        pressedPolicy = nil
+        longPressTimerWork?.cancel()
+        longPressTimerWork = nil
+        if isLongPressRecording || isStartingRecording {
+            isLongPressRecording = false
+            stopRecording(bypassAhaType: !longPressAhaTypeEnabled)
+        }
+    }
+
     func toggleRecordingFromVoiceKey() {
-        if isRecording {
+        if hasActiveCapture {
             stopRecording(bypassAhaType: !shortPressAhaTypeEnabled)
         } else {
             startRecording()
@@ -207,11 +289,16 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         stopRecording(bypassAhaType: !shortPressAhaTypeEnabled)
     }
 
+    func refreshAfterPermissionRequest() async {
+        await permissionStatusRefresh()
+        refreshPermissions(onlyIfChanged: true)
+    }
+
     func requestMicrophonePermission() {
         if Self.isMicrophoneUndetermined() {
             Self.requestMicrophoneAccess {
                 Task { @MainActor in
-                    self.refreshPermissions()
+                    await self.refreshAfterPermissionRequest()
                     // macOS 26 上 requestRecordPermission 可能静默返回、不弹窗；
                     // 若 completion 回来权限仍是 undetermined，说明系统没有显示弹框，
                     // 直接引导用户去系统设置手动开启。
@@ -221,9 +308,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                 }
             }
         } else if Self.isMicrophoneDenied() {
-            Task { @MainActor in
-                self.attemptResetAndRequestMicrophonePermission()
-            }
+            openMicrophoneSystemSettings()
         } else {
             refreshPermissions()
         }
@@ -251,7 +336,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                             // 重置成功后直接重新请求，TCC 记录已清空无需重启
                             Self.requestMicrophoneAccess {
                                 Task { @MainActor in
-                                    self.refreshPermissions()
+                                    await self.refreshAfterPermissionRequest()
                                     // 若弹框未出现（macOS 26 静默返回），直接打开系统设置
                                     if !Self.isMicrophoneGranted() {
                                         self.openMicrophoneSystemSettings()
@@ -278,13 +363,11 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         case .notDetermined:
             SFSpeechRecognizer.requestAuthorization { _ in
                 Task { @MainActor in
-                    self.refreshPermissions()
+                    await self.refreshAfterPermissionRequest()
                 }
             }
         case .denied, .restricted:
-            Task { @MainActor in
-                self.attemptResetAndRequestSpeechRecognitionPermission()
-            }
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!)
         default:
             refreshPermissions()
         }
@@ -330,291 +413,275 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     }
 
     func stopRecording(bypassAhaType: Bool) {
-        guard isRecording else { return }
+        if isStartingRecording {
+            cancelRecognitionPipeline()
+            isLongPressRecording = false
+            statusMessage = NSLocalizedString("已取消启动录音。", comment: "")
+            presentHUD(.init(kind: .warning, title: NSLocalizedString("已取消录音", comment: ""),
+                subtitle: NSLocalizedString("尚未开始采集语音", comment: "")), autoHideAfter: 1.5)
+            appendDiagnostic("cancelled pending audio startup")
+            return
+        }
+        guard isRecording, let recording = currentCapture else { return }
+        let bypassAhaType = !recording.policy.usesAhaType
+        if textInjector == nil { recording.pasteTarget = VoicePasteTarget.current() }
+        recording.finishing = true
+        finishingCaptures[recording.id] = recording
         isRecording = false
         statusMessage = NSLocalizedString("正在结束录音并整理文字…", comment: "")
-        VoiceStatusHUDController.shared.show(.recognizing)
-        pendingFinalizeBypassAhaType = bypassAhaType
+        presentHUD(.recognizing)
         appendDiagnostic("stop recording requested bypassAhaType=\(bypassAhaType)")
-
-        finalizeWorkItem?.cancel()
-        let workItem = DispatchWorkItem { [weak self] in
-            Task { @MainActor in
-                self?.finalizeCurrentTranscriptIfNeeded(reason: "timeout_finalize", bypassAhaType: bypassAhaType)
+        Task { @MainActor in
+            await recording.capture.finish()
+            guard !recording.closed else { return }
+            let work = DispatchWorkItem { [weak self, weak recording] in
+                guard let self, let recording, !recording.closed else { return }
+                recording.requiresReview = recording.requiresReview || recording.capture.requiresConfirmedEnd
+                self.finalizeCurrentTranscriptIfNeeded(reason: "timeout_finalize", recording: recording)
             }
+            recording.finalizeWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + recording.capture.finalizationTimeout, execute: work)
         }
-        finalizeWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: workItem)
-
-        audioEngine?.stop()
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        recognitionRequest?.endAudio()
     }
 
-    private func startRecording() {
-        guard microphoneGranted, speechRecognitionGranted, siriEnabled, dictationEnabled else {
+    private func startRecording(policy: VoiceProcessingPolicy? = nil,
+                                gesture: VoiceRecordingPolicySnapshot.Gesture = .shortPress) {
+        guard authorizationCheck?() ?? (microphoneGranted && speechRecognitionGranted && siriEnabled && dictationEnabled) else {
             let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
             let speechStatus = SFSpeechRecognizer.authorizationStatus()
             refreshPermissions(requestIfNeeded: true)
-            statusMessage = missingPermissionMessage(
-                micStatus: micStatus,
-                speechStatus: speechStatus,
-                siriEnabled: siriEnabled,
-                dictationEnabled: dictationEnabled
-            )
-            appendDiagnostic("blocked start recording micStatus=\(micStatus.rawValue) speechStatus=\(speechStatus.rawValue) siri=\(siriEnabled) dictation=\(dictationEnabled)")
-            if !VoiceRelayService.shared.isPermissionOnboardingSuppressed {
-                VoiceRelayService.shared.showsPermissionOnboarding = true
-            }
+            statusMessage = missingPermissionMessage(micStatus: micStatus, speechStatus: speechStatus,
+                siriEnabled: siriEnabled, dictationEnabled: dictationEnabled)
+            appendDiagnostic("blocked start recording micStatus=\(micStatus.rawValue) speechStatus=\(speechStatus.rawValue)")
+            if !VoiceRelayService.shared.isPermissionOnboardingSuppressed { VoiceRelayService.shared.showsPermissionOnboarding = true }
             NSApp.activate(ignoringOtherApps: true)
             return
         }
-
-        guard let recognizer = makeSpeechRecognizer() else {
-            statusMessage = NSLocalizedString("当前系统语言暂不支持苹果原生转写。", comment: "")
-            appendDiagnostic("speech recognizer unavailable")
-            return
+        if let previous = currentCapture {
+            if previous.finishing { currentCapture = nil }
+            else { cancelRecognitionPipeline() }
         }
-
-        cancelRecognitionPipeline()
-        currentTranscript = ""
+        let generation = UUID()
+        recordingGeneration = generation
+        let snapshot = VoiceRecordingPolicySnapshot(policy: policy ?? legacyProcessingPolicy,
+            gesture: gesture, ahaTypeEnabledAtStart: AhaTypeTextOptimizer.shared.isEnabled)
         transcriptPreview = ""
         lastCommittedText = ""
-        hasCommittedThisRecording = false
-
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
-
-        let engine = AVAudioEngine()
-        let inputNode = engine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.recognitionRequest?.append(buffer)
-        }
-
-        do {
-            engine.prepare()
-            try engine.start()
-        } catch {
-            inputNode.removeTap(onBus: 0)
-            statusMessage = NSLocalizedString("无法启动麦克风录音。", comment: "")
-            appendDiagnostic("audio engine start failed: \(error.localizedDescription)")
-            return
-        }
-
-        audioEngine = engine
-        recognitionRequest = request
-        isRecording = true
-        statusMessage = NSLocalizedString("苹果原生转写录音中… 再按一次语音键结束。", comment: "")
-        VoiceStatusHUDController.shared.show(.recording)
-        appendDiagnostic("start recording locale=\(recognizer.locale.identifier)")
-
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            guard let self else { return }
-            Task { @MainActor in
-                self.handleRecognition(result: result, error: error)
+        let capture = captureFactory()
+        let startupStartedAt = ProcessInfo.processInfo.systemUptime
+        let recording = Recording(id: generation, capture: capture, policy: snapshot)
+        currentCapture = recording
+        isStartingRecording = true
+        statusMessage = NSLocalizedString("正在启动麦克风，显示录音中后开始说话。", comment: "")
+        presentHUD(.starting)
+        appendDiagnostic("audio startup requested")
+        startupTask = Task { @MainActor in
+            do {
+                let locale = try await capture.start { [weak self, weak recording] update in
+                    Task { @MainActor in
+                        guard let self, let recording, !recording.closed else { return }
+                        self.handleRecognition(update, recording: recording)
+                    }
+                }
+                guard self.recordingGeneration == generation, self.isStartingRecording, !Task.isCancelled else {
+                    capture.cancel()
+                    self.appendDiagnostic("discarded stale audio startup")
+                    return
+                }
+                self.startupTask = nil
+                self.isStartingRecording = false
+                self.isRecording = true
+                self.statusMessage = NSLocalizedString("苹果原生转写录音中… 再按一次语音键结束。", comment: "")
+                self.presentHUD(.recording)
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - startupStartedAt) * 1_000)
+                self.appendDiagnostic("start recording locale=\(locale) startupMs=\(elapsed)")
+            } catch {
+                guard self.recordingGeneration == generation else { return }
+                self.startupTask = nil
+                self.cancelRecognitionPipeline()
+                self.isLongPressRecording = false
+                self.statusMessage = error.localizedDescription
+                self.presentHUD(.init(kind: .warning, title: NSLocalizedString("无法开始录音", comment: ""),
+                    subtitle: error.localizedDescription), autoHideAfter: 3)
+                self.appendDiagnostic("audio startup failed")
             }
         }
     }
 
-    /// 流式 + 同一段录音里停顿后续说：多数帧里 `formattedString` 是「从本段开录至今的整段」；  
-    /// 若用英文空格去拼两段中文，或把「同一句的改判」与「下一段整句」都旧+新硬接，就会叠出很多遍。  
-    /// 结束提交：另见 `hasCommittedThisRecording`。
-    private func applyStreamingTranscriptionPartial(_ newRaw: String) {
-        let newT = newRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if newT.isEmpty { return }
-
-        let oldT = currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        if oldT.isEmpty {
-            currentTranscript = newT
-            return
+    private func handleRecognition(_ update: NativeSpeechRecognitionUpdate, recording: Recording) {
+        guard !recording.closed else { return }
+        if let audio = update.audioObservation {
+            appendDiagnostic("speech boundary source=SpeechTranscriber sourceFinal=\(audio.isFinal) start=\(audio.start) duration=\(audio.duration) completionValid=\(update.completion != nil) chars=\(update.text?.count ?? 0)")
         }
-        if newT == oldT { return }
-        if newT.hasPrefix(oldT) {
-            currentTranscript = newT
-            return
-        }
-        if oldT.hasPrefix(newT) {
-            return
-        }
-        if newT.contains(oldT), newT.count > oldT.count {
-            currentTranscript = newT
-            return
-        }
-        if oldT.contains(newT) {
-            return
-        }
-        if let merged = Self.mergeByTailHeadOverlap(prior: oldT, next: newT) {
-            currentTranscript = merged
-            return
-        }
-        if Self.commonPrefixLength(oldT, newT) >= 3 {
-            currentTranscript = newT
-            return
-        }
-        if newT.count <= 6, let a = oldT.last, let b = newT.first, Self.isCJK(a), Self.isCJK(b) {
-            currentTranscript = oldT + newT
-            return
-        }
-        if let last = oldT.last, last == "。" || last == "！" || last == "？" {
-            if let b = newT.first, Self.isCJK(b) {
-                currentTranscript = oldT + newT
+        recording.requiresReview = recording.requiresReview || update.requiresReview
+        if let text = update.text {
+            if !text.isEmpty {
+                recording.text = recording.accumulator.apply(text, completion: update.completion)
+                if currentCapture === recording {
+                    transcriptPreview = recording.text
+                    if isRecording { presentHUD(.recording) }
+                }
+            }
+            appendDiagnostic("partial result=\(text) isFinal=\(update.isFinal)")
+            if update.isFinal {
+                finalizeCurrentTranscriptIfNeeded(reason: "final_result", recording: recording)
                 return
             }
         }
-        // 不盲拼长串；以本次整段假设为准
-        currentTranscript = newT
-    }
-
-    private static func commonPrefixLength(_ a: String, _ b: String) -> Int {
-        var n = 0
-        for (x, y) in zip(a, b) {
-            if x == y { n += 1 } else { break }
-        }
-        return n
-    }
-
-    private static func mergeByTailHeadOverlap(prior: String, next: String) -> String? {
-        if prior.isEmpty { return next }
-        if next.isEmpty { return prior }
-        let maxK = min(prior.count, next.count)
-        guard maxK > 0 else { return nil }
-        for k in stride(from: maxK, through: 1, by: -1) {
-            if String(prior.suffix(k)) == String(next.prefix(k)) {
-                return prior + next.dropFirst(k)
-            }
-        }
-        return nil
-    }
-
-    private static func isCJK(_ ch: Character) -> Bool {
-        for s in ch.unicodeScalars {
-            let v = s.value
-            if (0x4E00 ... 0x9FFF).contains(v) { return true }
-            if (0x3400 ... 0x4DBF).contains(v) { return true }
-            if (0x3000 ... 0x303F).contains(v) { return true }
-        }
-        return false
-    }
-
-    private var pendingFinalizeBypassAhaType = false
-
-    private func handleRecognition(result: SFSpeechRecognitionResult?, error: Error?) {
-        if let result {
-            let newText = result.bestTranscription.formattedString
-            // 流式结果：同一句会以前缀方式变长，直接取 new 即可；中间停顿后系统可能只返回
-            // 新一段文字（不含前句），再整串赋值会顶掉前句——须按前缀关系合并，否则拼接。
-            if !newText.isEmpty {
-                applyStreamingTranscriptionPartial(newText)
-                transcriptPreview = currentTranscript
-            }
-            appendDiagnostic("partial result=\(newText) isFinal=\(result.isFinal)")
-            if result.isFinal {
-                finalizeCurrentTranscriptIfNeeded(reason: "final_result", bypassAhaType: pendingFinalizeBypassAhaType)
-                return
-            }
-        }
-
-        if let error {
-            appendDiagnostic("recognition error: \(error.localizedDescription)")
-            if !currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                finalizeCurrentTranscriptIfNeeded(reason: "error_with_text", bypassAhaType: pendingFinalizeBypassAhaType)
+        if let error = update.errorDescription {
+            appendDiagnostic("recognition error: \(error)")
+            if !recording.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                finalizeCurrentTranscriptIfNeeded(reason: "error_with_text", recording: recording)
             } else {
-                cancelRecognitionPipeline()
-                statusMessage = "苹果原生转写失败：\(error.localizedDescription)"
-                VoiceStatusHUDController.shared.show(
-                    VoiceStatusHUDState(kind: .warning, title: NSLocalizedString("识别失败", comment: ""), subtitle: NSLocalizedString("请重试或检查语音权限", comment: "")),
-                    autoHideAfter: 2.0
-                )
+                let isForeground = recordingGeneration == recording.id
+                closeRecording(recording)
+                if isForeground {
+                    statusMessage = "苹果原生转写失败：\(error)"
+                    presentHUD(.init(kind: .warning, title: NSLocalizedString("识别失败", comment: ""),
+                        subtitle: NSLocalizedString("请重试或检查语音权限", comment: "")), autoHideAfter: 2)
+                }
             }
         }
     }
 
-    private func finalizeCurrentTranscriptIfNeeded(reason: String, bypassAhaType: Bool = false) {
-        finalizeWorkItem?.cancel()
-        finalizeWorkItem = nil
-
-        if hasCommittedThisRecording {
+    private func finalizeCurrentTranscriptIfNeeded(reason: String, recording: Recording) {
+        guard !recording.closed else {
             appendDiagnostic("skip duplicate finalize reason=\(reason)")
             return
         }
-
-        let text = currentTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        cancelRecognitionPipeline()
+        let finalization: SpeechTranscriptAccumulator.Finalization = recording.requiresReview && !recording.text.isEmpty
+            ? .review(previous: recording.text, latest: recording.text) : recording.accumulator.finalization
+        appendDiagnostic("finalize boundary reason=\(reason) captureReview=\(recording.requiresReview) \(recording.accumulator.diagnosticSummary)")
+        let capturedPolicy = recording.policy
+        let isForeground = recordingGeneration == recording.id
+        closeRecording(recording)
+        let text: String
+        switch finalization {
+        case .ready(let value): text = value
+        case .review(let previous, let latest):
+            deferredTranscripts.append(.init(text: latest, requiresReview: true, previousText: previous))
+            if isForeground {
+                statusMessage = NSLocalizedString("转写内容尚未完整确认，已保留供核对，未自动粘贴。", comment: "")
+                presentHUD(.init(kind: .warning, title: NSLocalizedString("请核对转写内容", comment: ""),
+                    subtitle: NSLocalizedString("文字已保留在语音设置中", comment: "")), autoHideAfter: 3)
+            }
+            appendDiagnostic("finalize retained for review reason=\(reason)")
+            return
+        case .empty: text = ""
+        }
 
         guard !text.isEmpty else {
-            statusMessage = NSLocalizedString("未识别到有效语音内容。", comment: "")
-            VoiceStatusHUDController.shared.show(.empty, autoHideAfter: 1.8)
+            if isForeground {
+                statusMessage = NSLocalizedString("未识别到有效语音内容。", comment: "")
+                presentHUD(.empty, autoHideAfter: 1.8)
+            }
             appendDiagnostic("finalize empty reason=\(reason)")
             return
         }
 
-        hasCommittedThisRecording = true
-        let willUseAhaType = !bypassAhaType && AhaTypeTextOptimizer.shared.isEnabled
-        statusMessage = willUseAhaType ? NSLocalizedString("AhaType 整理中…", comment: "") : NSLocalizedString("准备粘贴…", comment: "")
-        VoiceStatusHUDController.shared.show(willUseAhaType ? .ahaType : .pasting)
-        appendDiagnostic("finalize begin reason=\(reason) bypass=\(bypassAhaType) rawText=\(text)")
-
-        Task { @MainActor in
-            let output: String
-            var ahaTypeFailure: String?
+        let willUseAhaType = capturedPolicy.usesAhaType
+        let pasteTarget = recording.finishing ? recording.pasteTarget
+            : (isForeground && textInjector == nil ? VoicePasteTarget.current() : nil)
+        if isForeground {
             if willUseAhaType {
-                let result = await AhaTypeTextOptimizer.shared.processIfEnabled(text)
-                output = result.text
-                ahaTypeFailure = result.failureReason
-            } else {
-                output = text
+                statusMessage = NSLocalizedString("AhaType 整理中…", comment: "")
+                presentHUD(.ahaType)
+            } else if pasteTarget != nil || textInjector != nil {
+                statusMessage = NSLocalizedString("准备粘贴…", comment: "")
+                presentHUD(.pasting)
             }
-            if self.injectText(output) {
-                self.lastCommittedText = output
-                if let ahaTypeFailure {
-                    self.statusMessage = ahaTypeFailure
-                    VoiceStatusHUDController.shared.show(.rawWritten, autoHideAfter: 2.4)
-                    self.appendDiagnostic("finalize success reason=\(reason) rawText=\(text) ahaTypeFailure=\(ahaTypeFailure)")
-                } else {
-                    self.statusMessage = output == text ? "已写入：\(output)" : "AhaType 已整理并写入：\(output)"
-                    VoiceStatusHUDController.shared.show(.done, autoHideAfter: 1.4)
-                    self.appendDiagnostic("finalize success reason=\(reason) rawText=\(text) outputText=\(output)")
+        }
+        appendDiagnostic("finalize begin reason=\(reason) bypass=\(!willUseAhaType) rawText=\(text)")
+
+        let completionTicket = recording.id
+        Task { @MainActor in
+            var cloudTimedOut = false
+            var cloudFailure: String?
+            let result = await VoiceTranscriptCompletion.run(text: text, ticket: completionTicket,
+                currentTicket: { self.recordingGeneration }, process: { source in
+                    if willUseAhaType {
+                        let processed = await AhaTypeTextOptimizer.shared.processResultIfEnabled(source, enabledForRecording: true, onTimeout: { cloudTimedOut = true })
+                        cloudFailure = processed.failureReason
+                        return processed.text
+                    }
+                    return source
+                })
+            let output: String
+            switch result {
+            case .ready(let value):
+                guard self.recordingGeneration == completionTicket else {
+                    self.deferredTranscripts.append(.init(text: value))
+                    return
                 }
-            } else {
-                self.statusMessage = NSLocalizedString("识别完成，但写入当前光标失败。", comment: "")
-                VoiceStatusHUDController.shared.show(.failed, autoHideAfter: 2.0)
-                self.appendDiagnostic("finalize inject failed reason=\(reason) text=\(output)")
+                output = value
+            case .deferred(let value):
+                self.deferredTranscripts.append(.init(text: value))
+                self.appendDiagnostic("late completion retained for explicit copy")
+                return
             }
+            if self.injectText(output, target: pasteTarget) {
+                self.lastCommittedText = output
+                self.statusMessage = NSLocalizedString("已发送粘贴", comment: "")
+                if cloudTimedOut {
+                    let reason = NSLocalizedString("云端整理超时，请稍后重试", comment: "")
+                    self.statusMessage = reason
+                    presentHUD(.rawWritten(reason: reason), autoHideAfter: 3)
+                } else if let cloudFailure {
+                    self.statusMessage = cloudFailure
+                    presentHUD(.rawWritten(reason: cloudFailure), autoHideAfter: 3.5)
+                } else { presentHUD(.done, autoHideAfter: 1.4) }
+                self.appendDiagnostic("finalize success reason=\(reason) rawText=\(text) outputText=\(output)")
+            } else {
+                let item = DeferredVoiceTranscript(text: output)
+                self.deferredTranscripts.append(item)
+                self.statusMessage = NSLocalizedString("转写已保留，可复制后粘贴。", comment: "")
+                let note = cloudTimedOut ? NSLocalizedString("云端整理超时，已保留原文。", comment: "") : cloudFailure
+                presentHUD(.copyable(output, note: note)) { [weak self] in
+                    self?.copyDeferredTranscript(id: item.id) == true
+                }
+                self.appendDiagnostic("finalize retained for copy reason=\(reason) chars=\(output.count)")
+            }
+        }
+    }
+
+    func editDeferredTranscript(id: UUID, text: String) {
+        guard let index = deferredTranscripts.firstIndex(where: { $0.id == id && $0.requiresReview }) else { return }
+        deferredTranscripts[index].text = text
+    }
+
+    @discardableResult
+    func copyDeferredTranscript(id: UUID, confirmedReview: Bool = false) -> Bool {
+        guard let item = deferredTranscripts.first(where: { $0.id == id }),
+              !item.requiresReview || confirmedReview,
+              !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(item.text, forType: .string) else { return false }
+        deferredTranscripts.removeAll { $0.id == id }
+        return true
+    }
+
+    private func closeRecording(_ recording: Recording) {
+        recording.closed = true
+        recording.finalizeWorkItem?.cancel()
+        recording.finalizeWorkItem = nil
+        recording.capture.cancel()
+        finishingCaptures[recording.id] = nil
+        if currentCapture === recording {
+            currentCapture = nil
+            startupTask?.cancel(); startupTask = nil
+            isStartingRecording = false
+            isRecording = false
+            isLongPressRecording = false
         }
     }
 
     private func cancelRecognitionPipeline() {
-        audioEngine?.stop()
-        audioEngine?.inputNode.removeTap(onBus: 0)
-        audioEngine = nil
-
-        recognitionRequest?.endAudio()
-        recognitionRequest = nil
-
-        recognitionTask?.cancel()
-        recognitionTask = nil
+        recordingGeneration = UUID()
+        if let recording = currentCapture { closeRecording(recording) }
+        startupTask?.cancel(); startupTask = nil
+        isStartingRecording = false
         isRecording = false
-    }
-
-    private func makeSpeechRecognizer() -> SFSpeechRecognizer? {
-        if let preferredIdentifier = Locale.preferredLanguages.first {
-            let locale = Locale(identifier: preferredIdentifier)
-            if let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable {
-                return recognizer
-            }
-        }
-
-        if let recognizer = SFSpeechRecognizer(), recognizer.isAvailable {
-            return recognizer
-        }
-
-        return nil
     }
 
     private func missingPermissionMessage(
@@ -639,32 +706,24 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         return "还缺\(missing.joined(separator: "、"))权限。请先在系统设置里打开后，再按一次语音键。"
     }
 
-    // MARK: - 麦克风权限辅助（macOS 14+ 用 AVAudioApplication，旧系统回退 AVCaptureDevice）
+    // MARK: - Microphone authorization (query status instead of retaining an audio application snapshot)
 
     private static func isMicrophoneGranted() -> Bool {
-        if #available(macOS 14.0, *) {
-            return AVAudioApplication.shared.recordPermission == .granted
-        } else {
-            return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        }
+        SystemPermissionStatusCache.latest.map { $0.microphone == .authorized }
+            ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
     }
 
     private static func isMicrophoneUndetermined() -> Bool {
-        if #available(macOS 14.0, *) {
-            return AVAudioApplication.shared.recordPermission == .undetermined
-        } else {
-            return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
-        }
+        SystemPermissionStatusCache.latest.map { $0.microphone == .notDetermined }
+            ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined)
     }
 
     private static func isMicrophoneDenied() -> Bool {
-        if #available(macOS 14.0, *) {
-            let p = AVAudioApplication.shared.recordPermission
-            return p == .denied
-        } else {
-            let s = AVCaptureDevice.authorizationStatus(for: .audio)
-            return s == .denied || s == .restricted
+        if let snapshot = SystemPermissionStatusCache.latest {
+            return snapshot.microphone == .denied || snapshot.microphone == .restricted
         }
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        return status == .denied || status == .restricted
     }
 
     private static func requestMicrophoneAccess(completion: @escaping () -> Void) {
@@ -688,9 +747,14 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         return nil
     }
 
-    private func injectText(_ text: String) -> Bool {
+    private func injectText(_ text: String, target: VoicePasteTarget?) -> Bool {
+        if let textInjector { return textInjector(text) }
         guard !text.isEmpty else { return false }
-        guard CGPreflightPostEventAccess() else {
+        guard target?.isStillFocused() == true else {
+            appendDiagnostic("inject skipped: no confirmed focused input")
+            return false
+        }
+        guard SystemPermissionStatusCache.latest?.postEvents ?? CGPreflightPostEventAccess() else {
             appendDiagnostic("inject denied: no post event access")
             return false
         }
@@ -768,7 +832,9 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         appendDiagnostic("paste inject posted ⌘V for text.count=\(text.count)")
 
         // 给目标 app 足够时间消费粘贴事件再恢复剪贴板
+        let injectedChangeCount = pasteboard.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard NSPasteboard.general.changeCount == injectedChangeCount else { return }
             self?.restorePasteboard(backup: backup)
         }
 
@@ -785,6 +851,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     }
 
     private func appendDiagnostic(_ message: String) {
+        if let diagnosticSink { diagnosticSink(message); return }
         let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
         let url = diagnosticLogURL
 

@@ -1,0 +1,178 @@
+{
+  "clientDate": "2026-11-07",
+  "build": 574,
+  "stage": "Controlled manual/auto exact readback passed; prior intermittent external-change remains open",
+  "preflight": {
+    "agentSocketInitiallyRefused": true,
+    "systemLaunchAgentExplicitlyDisabled": true,
+    "whoDisabledItKnown": false,
+    "uiStartDidNotClearDisabledOverride": true,
+    "existingServiceEnabledBootstrappedAndKickstarted": true,
+    "normalUIAppToAgentHandoffAfterRecoverySucceeded": true,
+    "hardwareConnected": true,
+    "physicalAutoVerified": true,
+    "codexStatus": "synchronized",
+    "kimiStatus": "notSynchronized"
+  },
+  "hardwareWrites": 0,
+  "newSessionGrants": 0,
+  "modelRequests": 0,
+  "voiceResult": {
+    "ownerConfirmedShortLongNormal": true,
+    "allObservedCompletedRecordings": 3,
+    "pastePosts": 3,
+    "reviewWarnings": 0,
+    "scope": "Post-offset log contains three completed captures; do not assert exact one-to-one mapping to the two instructed recordings."
+  },
+  "allWbsPassed": false,
+  "codexIndependentReadBeforePhysicalStep": {
+    "managementEnabled": true,
+    "leases": 0,
+    "approvalPolicy": "never",
+    "modifiersHeld": false,
+    "writes": 0
+  },
+  "manualLever": {
+    "ownerConfirmedPhysicalManual": true,
+    "physicalSwitchState": 1,
+    "freshAutomaticApprovalVerified": false,
+    "codexAgentPhase": "synchronized",
+    "managedSessions": 1,
+    "pendingRecovery": 0,
+    "sameOriginalCodexSessionActualPolicy": "on-request",
+    "independentReadWrites": 0,
+    "modelRequests": 0,
+    "modifiersHeld": false
+  },
+  "automaticReturn": {
+    "ownerConfirmedPhysicalAuto": true,
+    "physicalSwitchState": 0,
+    "freshAutomaticApprovalVerified": true,
+    "sameOriginalCodexSessionActualPolicy": "never",
+    "leases": 0,
+    "managedSessions": 0,
+    "pendingRecovery": 0,
+    "codexAgentPhase": "externalChange",
+    "modifiersHeld": false,
+    "causeOfExternalChangeProven": false
+  },
+  "completeCodexLeverLifecyclePassed": false,
+  "ownerDeniedConcurrentPermissionEdits": true,
+  "externalChangeDiagnosis": {
+    "priorComparedExpectedObservedValuesAvailable": false,
+    "causeProven": false,
+    "permissionOnlyReadObserverPrepared": true,
+    "observerWritesPermissions": false,
+    "newControlledCyclePending": false,
+    "previousIntermittentFailureReproduced": false,
+    "behaviorFixClaimed": false
+  },
+  "controlledDiagnosticManual": {
+    "physicalSwitchState": 1,
+    "automaticApprovalVerified": false,
+    "phase": "synchronized",
+    "managedSessions": 1,
+    "pendingRecovery": 0,
+    "actualPolicy": "on-request",
+    "actualProfile": ":workspace",
+    "acknowledged": true,
+    "intendedEqualsActual": true,
+    "baselinePolicy": "never",
+    "baselineProfile": ":danger-full-access",
+    "scope": "Direct read after owner manual response; initial600s monitor expired before this response, so continuous transition capture not claimed."
+  },
+  "controlledDiagnosticAuto": {
+    "ownerConfirmedPhysicalAuto": true,
+    "actualPolicy": "never",
+    "actualProfile": ":danger-full-access",
+    "acknowledged": true,
+    "intendedEqualsActual": true,
+    "leases": 1,
+    "noExternalChangeObservedDuringControlledCycle": true,
+    "independentProbeWrites": 0,
+    "modelRequests": 0,
+    "physicalSwitchState": 0,
+    "approvalAutoVerified": true,
+    "phase": "synchronized",
+    "managedSessions": 1,
+    "pendingRecovery": 0
+  },
+  "controlledPermissionTrace": [
+    {
+      "atUTC": "2026-11-07T07:50:34.794860+00:00",
+      "kind": "journal",
+      "acknowledged": [],
+      "intended": []
+    },
+    {
+      "atUTC": "2026-11-07T07:50:35.155166+00:00",
+      "kind": "native",
+      "actualPolicy": "never",
+      "actualProfile": ":danger-full-access",
+      "leases": 0
+    },
+    {
+      "atUTC": "2026-11-07T08:39:48.538236+00:00",
+      "kind": "journal",
+      "acknowledged": [
+        true
+      ],
+      "intended": [
+        {
+          "policy": "on-request",
+          "profile": ":workspace"
+        }
+      ]
+    },
+    {
+      "atUTC": "2026-11-07T08:39:48.871944+00:00",
+      "kind": "native",
+      "actualPolicy": "on-request",
+      "actualProfile": ":workspace",
+      "leases": 1
+    },
+    {
+      "atUTC": "2026-11-07T08:40:06.514103+00:00",
+      "kind": "journal",
+      "acknowledged": [
+        false
+      ],
+      "intended": [
+        {
+          "policy": "never",
+          "profile": ":danger-full-access"
+        }
+      ]
+    },
+    {
+      "atUTC": "2026-11-07T08:40:06.830101+00:00",
+      "kind": "journal",
+      "acknowledged": [
+        true
+      ],
+      "intended": [
+        {
+          "policy": "never",
+          "profile": ":danger-full-access"
+        }
+      ]
+    },
+    {
+      "atUTC": "2026-11-07T08:40:06.960920+00:00",
+      "kind": "native",
+      "actualPolicy": "never",
+      "actualProfile": ":danger-full-access",
+      "leases": 1
+    },
+    {
+      "atUTC": "2026-11-07T08:40:08.220172+00:00",
+      "kind": "native",
+      "actualPolicy": "never",
+      "actualProfile": ":danger-full-access",
+      "leases": 1
+    }
+  ],
+  "controlledCodexLeverCyclePassed": true,
+  "readonlyObserverStoppedAfterCapture": true,
+  "finishedOnMainUIWithAgentBLEConnected": true
+}

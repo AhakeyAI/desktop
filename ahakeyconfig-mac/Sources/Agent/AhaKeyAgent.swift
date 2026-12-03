@@ -1,5 +1,6 @@
 import AhaKeyConfigShared
 import CoreBluetooth
+import AppKit
 import Foundation
 import os.log
 
@@ -25,8 +26,15 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private var peripheral: CBPeripheral?
     private var commandChar: CBCharacteristic?
     private var notifyChar: CBCharacteristic?
+    private var commandNotificationFramer = DeviceNotificationFramer()
+    private var notifyNotificationFramer = DeviceNotificationFramer()
     private var lastUUID: UUID?
+    private var timedOutKnownUUID: UUID?
+    private var connectionAttempt = BLEConnectionAttemptGuard()
+    private var connectionDeadline: DispatchWorkItem?
     private let serviceUUID = CBUUID(string: "7340")
+    private let hidServiceUUID = CBUUID(string: "1812")
+    private let batteryServiceUUID = CBUUID(string: "180F")
     private let commandCharUUID = CBUUID(string: "7343")
     private let notifyCharUUID = CBUUID(string: "7344")
     /// 设备名前缀白名单：官方 "AhaKey" 及 vibe coding 固件的 "vibe code"（与主 App 保持一致）。
@@ -52,9 +60,84 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private var lastDeviceStatusAt: Date?
     /// 等待下一次 status 回包的回调队列（用于 querySwitchState）
     private var statusWaiters = AgentStatusQueries()
+    private var connectionGeneration: UInt64 = 0
+    private var pendingRSSIRead: (id: UUID, fd: Int32)?
+    private var presentationSession: AgentPresentationSession!
+    private var foregroundReceiver: WS3ForegroundReceiver?
+    private func receiveForeground(_ update: WS3ForegroundUpdate) -> Bool {
+        if foregroundReceiver == nil {
+            foregroundReceiver = WS3ForegroundReceiver(context: { [weak self] in self?.presentationSession.foregroundContext },
+                apply: { [weak self] in self?.presentationSession.setForegroundTerminal($0) })
+        }
+        return foregroundReceiver?.receive(update) ?? false
+    }
+    private var presentationPoisoned = false
+    private let legacyCommandDrain = AgentLegacyCommandDrain()
+    private var presentationDrainID: UUID?
+    private var presentationDraining: Bool { presentationDrainID != nil }
+    private struct PresentationRead {
+        let id: UUID
+        let generation: UInt64
+        let request: Data
+        let completion: (Result<Data, Error>) -> Void
+    }
+    private var pendingPresentationRead: PresentationRead?
+    private var presentationReplyBytes = 0
+    private var presentationReplyCommands: Set<UInt8> = []
+    private var workspaceSleepObserver: NSObjectProtocol?
+    private struct ApprovalRead {
+        let id: UUID
+        let generation: UInt64
+        let command: UInt8
+        let completion: (Data?) -> Void
+    }
+    private var pendingApprovalRead: ApprovalRead?
+    private var approvalChannelReady = true
+    private var approvalRequestID: UUID?
+    private var approvalDrainToken: UUID?
+    private var approvalWaiters: [([String: Any]) -> Void] = []
+    private var nativePermissionTerminationInProgress = false
+    static func desktopAuthority(terminating: Bool, enabled: Bool, reply: [String: Any]?) -> CodexDesktopLeverCoordinator.Authority {
+        guard !terminating, enabled else { return .unmanaged }
+        if ApprovalBindingPolicy.effectiveSwitchState(reply) == 0 { return .verifiedAutomatic }
+        if let reply, reply["leverAction"] != nil {
+            return ApprovalBindingPolicy.assignedAction(in: reply) == .manual ? .manual : .unmanaged
+        }
+        if reply?["physicalSwitchState"] as? Int == 1 { return .manual }
+        return .unmanaged
+    }
+    /// Only the weak reference crosses executors; Agent access stays on main.
+    private final class DesktopAuthorityRelay: @unchecked Sendable {
+        private weak var agent: AhaKeyAgent?
+        init(_ agent: AhaKeyAgent) { self.agent = agent }
+        func read(client: ApprovalAutomationControl.Client = .codex) async -> CodexDesktopLeverCoordinator.Authority {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    guard let agent = self.agent, !agent.nativePermissionTerminationInProgress, ApprovalAutomationControl.isEnabled(client) else { continuation.resume(returning: .unmanaged); return }
+                    agent.queryApprovalStatus { reply in
+                        continuation.resume(returning: AhaKeyAgent.desktopAuthority(
+                            terminating: agent.nativePermissionTerminationInProgress,
+                            enabled: ApprovalAutomationControl.isEnabled(client), reply: reply))
+                    }
+                }
+            }
+        }
+    }
+    private lazy var desktopAuthorityRelay = DesktopAuthorityRelay(self)
+    private lazy var codexDesktopLever = CodexDesktopLeverAgent(authority: { [relay = desktopAuthorityRelay] in
+        await relay.read()
+    })
+    private lazy var kimiDesktopLever = KimiDesktopLeverAgent(authority: { [relay = desktopAuthorityRelay] in
+        switch await relay.read(client: .kimi) {
+        case .verifiedAutomatic: return .automatic
+        case .manual: return .manual
+        case .unmanaged: return .unmanaged
+        }
+    })
     /// 工具完成 / 用户提交等短暂态的自动回落。
     private var statusPollTimer: DispatchSourceTimer?
     private var pendingStateReset: DispatchWorkItem?
+    private var hookStateDelivery = AgentHookStateDelivery()
 
     // MARK: 看门狗（Claude Code 手动停止任务时 Stop hook 不触发，超时后自动归位）
     /// 最近一次 hook 发来状态命令的时间（nil = 尚未收到）
@@ -85,7 +168,20 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         // 旧版虚拟拨杆的持久化值不得再影响实体拨杆的批准行为。
         UserDefaults.standard.removeObject(forKey: "lab.jawa.ahakeyconfig.agent.userSwitchOverride")
         super.init()
+        presentationSession = AgentPresentationSession(exchange: { [weak self] data in
+            guard let self else { throw WS3PresentationError.unavailable }
+            return try await self.exchangePresentation(data)
+        }, sendSingleDefault: { [weak self] in self?.sendPresentationDefault() ?? false }, onFault: { [weak self] in
+            self?.poisonPresentationConnection()
+        })
+        workspaceSleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in self?.poisonPresentationConnection() }
         central = CBCentralManager(delegate: self, queue: nil)
+    }
+
+    deinit {
+        if let workspaceSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceSleepObserver) }
     }
 
     // MARK: - Public
@@ -93,18 +189,28 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     func sendState(_ state: UInt8) {
         pendingStateReset?.cancel()
         pendingStateReset = nil
-        guard let commandChar, let peripheral else {
+        deliverHookState(state)
+    }
+
+    private func deliverHookState(_ state: UInt8) {
+        guard !presentationPoisoned, connectionLock.holdsLock, let commandChar, let peripheral else {
             emit("LED 状态 \(state): 未连接")
             return
         }
-        let data = Data(header + [0x90, state] + trailer)
-        let wt: CBCharacteristicWriteType =
-            commandChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
-        peripheral.writeValue(data, for: commandChar, type: wt)
+        hookStateDelivery.submit(state,
+            presentationBlocked: presentationDraining || !presentationSession.allowsLegacySingle,
+            approvalBusy: approvalRequestID != nil) { value in
+            let data = Data(header + [0x90, value] + trailer)
+            let wt: CBCharacteristicWriteType =
+                commandChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
+            writeLegacy(data, peripheral: peripheral, characteristic: commandChar, type: wt)
+            emit("→ LED 状态 \(value): \(data.map { String(format: "%02X", $0) }.joined(separator: " "))")
+        }
         lastSentState = state
-        emit("→ LED 状态 \(state): \(data.map { String(format: "%02X", $0) }.joined(separator: " "))")
         Self.writeLiveState(stateValue: state)
     }
+
+    private var displayedFirmwareCatalogKey: String?
 
     /// 把 agent 当前对键盘的认知（最近一次 hook 发送的 stateValue + BLE 上报的电量/灯效/拨杆/模式）
     /// merge-write 到共享文件，供主 App 在 agent 拥有 BLE 时读取实时状态。
@@ -113,8 +219,15 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
                                battery: UInt8? = nil,
                                lightMode: UInt8? = nil,
                                switchState: UInt8? = nil,
-                               workMode: UInt8? = nil) {
-        let dir = FileManager.default.homeDirectoryForCurrentUser
+                               workMode: UInt8? = nil,
+                               firmwareMain: UInt8? = nil,
+                               firmwareSub: UInt8? = nil,
+                               firmwareCatalogKey: String? = nil,
+                               resetFirmwareCatalogKey: Bool = false,
+                               device: ConnectedKeyboardIdentity? = nil,
+                               resetDevice: Bool = false,
+                               directoryURL: URL? = nil) {
+        let dir = directoryURL ?? FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/AhaKeyConfig", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("current-ide-state.json")
@@ -123,12 +236,29 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
            let parsed = (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any] {
             obj = parsed
         }
+        if resetDevice {
+            for key in ["deviceUUID", "deviceName", "battery", "lightMode", "lightModeTs", "switchState", "workMode",
+                        "firmwareMain", "firmwareSub", "firmwareCatalogKey"] {
+                obj.removeValue(forKey: key)
+            }
+            liveStateCoalescer = LiveStateWriteCoalescer()
+        }
+        if let device {
+            obj["deviceUUID"] = device.uuid.uuidString
+            obj["deviceName"] = device.name
+        }
+        if resetFirmwareCatalogKey { obj.removeValue(forKey: "firmwareCatalogKey") }
+        if let key = FirmwareIdentityDisplay.validKey(firmwareCatalogKey) { obj["firmwareCatalogKey"] = key }
         let now = Date().timeIntervalSince1970
         if let s = stateValue {
             obj["stateValue"] = Int(s)
             obj["stateTs"] = now
         }
         if let battery { obj["battery"] = Int(battery) }
+        if let firmwareMain, let firmwareSub {
+            obj["firmwareMain"] = Int(firmwareMain)
+            obj["firmwareSub"] = Int(firmwareSub)
+        }
         if let lm = lightMode {
             obj["lightMode"] = Int(lm)
             obj["lightModeTs"] = now
@@ -146,7 +276,8 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
                 liveStateCoalescer.noteEventWrite(.init(
                     battery: battery.map(Int.init), lightMode: lightMode.map(Int.init),
                     switchState: switchState.map(Int.init),
-                    workMode: workMode.map(Int.init)
+                    workMode: workMode.map(Int.init),
+                    firmwareMain: firmwareMain.map(Int.init), firmwareSub: firmwareSub.map(Int.init), device: device
                 ), at: now)
             } catch {
                 liveStateCoalescer = LiveStateWriteCoalescer()
@@ -154,12 +285,27 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         }
     }
 
+    private func writeLegacy(_ data: Data, peripheral: CBPeripheral, characteristic: CBCharacteristic,
+                             type: CBCharacteristicWriteType, onAbandon: @escaping () -> Void = {}, onSend: (() -> Void)? = nil) {
+        let epoch = connectionGeneration
+        legacyCommandDrain.submit(data[2], onAbandon: onAbandon) { [weak self, weak peripheral] token in
+            guard let self, let peripheral, self.connectionGeneration == epoch,
+                  self.peripheral === peripheral, self.connectionLock.holdsLock, !self.presentationPoisoned else { onAbandon(); return }
+            onSend?()
+            peripheral.writeValue(data, for: characteristic, type: type)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.connectionGeneration == epoch else { return }
+                self.legacyCommandDrain.expired(token)
+            }
+        }
+    }
+
     private func requestDeviceStatus() {
-        guard let commandChar, let peripheral else { return }
+        guard connectionLock.holdsLock, let commandChar, let peripheral else { return }
         let query = Data(header + [0x00] + trailer)
         let wt: CBCharacteristicWriteType =
             commandChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
-        peripheral.writeValue(query, for: commandChar, type: wt)
+        writeLegacy(query, peripheral: peripheral, characteristic: commandChar, type: wt)
     }
 
     private func startStatusPolling() {
@@ -167,7 +313,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + 1.0, repeating: 1.5)
         timer.setEventHandler { [weak self] in
-            guard let self, self.statusWaiters.isEmpty else { return }
+            guard let self, !self.presentationDraining, !self.presentationSession.isChangingMode, self.statusWaiters.isEmpty, self.approvalWaiters.isEmpty, self.pendingApprovalRead == nil, self.pendingPresentationRead == nil else { return }
             self.requestDeviceStatus()
         }
         statusPollTimer = timer
@@ -183,7 +329,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     /// 超时或断连返回 nil；审批不能使用上一次查询的缓存。完成回调在 main 队列。
     func querySwitchState(timeout: TimeInterval = 1.5,
                           completion: @escaping (AgentDeviceStatus?) -> Void) {
-        guard let commandChar, let peripheral else {
+        guard approvalChannelReady, statusWaiters.acceptsResponses, connectionLock.holdsLock, let commandChar, let peripheral else {
             completion(nil)
             return
         }
@@ -191,13 +337,122 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         let query = Data(header + [0x00] + trailer)
         let wt: CBCharacteristicWriteType =
             commandChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse
-        peripheral.writeValue(query, for: commandChar, type: wt)
-
-        let requestID = statusWaiters.append(completion)
-        DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
-            self?.statusWaiters.timeOut(requestID)
+        writeLegacy(query, peripheral: peripheral, characteristic: commandChar, type: wt, onAbandon: { completion(nil) }) { [weak self] in
+            guard let self else { completion(nil); return }
+            let requestID = self.statusWaiters.append(completion)
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak self] in
+                guard let self, self.statusWaiters.timeOut(requestID) else { return }
+                self.approvalChannelReady = false
+                self.central.cancelPeripheralConnection(peripheral)
+            }
         }
     }
+
+    private func readApprovalCommand(_ command: UInt8, completion: @escaping (Data?) -> Void) {
+        guard approvalChannelReady, pendingApprovalRead == nil, connectionLock.holdsLock,
+              let peripheral, let commandChar else { completion(nil); return }
+        let id = UUID(), generation = connectionGeneration
+        pendingApprovalRead = ApprovalRead(id: id, generation: generation, command: command, completion: completion)
+        peripheral.writeValue(Data(header + [command] + trailer), for: commandChar,
+                              type: commandChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, let pending = self.pendingApprovalRead,
+                  pending.id == id, self.connectionGeneration == generation else { return }
+            self.pendingApprovalRead = nil
+            self.approvalChannelReady = false
+            pending.completion(nil)
+            self.central.cancelPeripheralConnection(peripheral)
+        }
+    }
+
+    private func queryApprovalStatus(reportBinding: Bool = false, completion: @escaping ([String: Any]) -> Void) {
+        guard !nativePermissionTerminationInProgress, !presentationSession.isChangingMode, !presentationDraining,
+              pendingPresentationRead == nil, !presentationPoisoned,
+              reportBinding || ApprovalAutomationControl.isEnabled() else {
+            completion(["switchState": 1, "physicalSwitchState": NSNull(), "approvalAutoVerified": false, "approvalPolicyVersion": 1])
+            return
+        }
+        approvalWaiters.append(completion)
+        guard approvalRequestID == nil else { return }
+        let id = UUID(), generation = connectionGeneration
+        approvalRequestID = id
+        approvalDrainToken = legacyCommandDrain.reserveApproval()
+        guard approvalChannelReady, connectionLock.holdsLock else {
+            finishApproval(id: id, status: nil, profile: nil, binding: nil); return
+        }
+        Task { @MainActor in
+            let authority = await FirmwareRuntimeCatalog.shared.snapshot()
+            guard self.approvalRequestID == id else { return }
+            guard generation == self.connectionGeneration, self.approvalChannelReady, self.connectionLock.holdsLock else {
+                self.finishApproval(id: id, status: nil, profile: nil, binding: nil); return
+            }
+            querySwitchState(timeout: 1) { first in
+                guard self.approvalRequestID == id else { return }
+                guard first != nil, generation == self.connectionGeneration else {
+                    self.finishApproval(id: id, status: nil, profile: nil, binding: nil); return
+                }
+                self.readApprovalCommand(0x9F) { frame in
+                    guard self.approvalRequestID == id else { return }
+                    guard let frame, generation == self.connectionGeneration else {
+                        self.finishApproval(id: id, status: nil, profile: nil, binding: nil); return
+                    }
+                    let profile = authority.profile(frame, hasValidStatus: first != nil)
+                    if profile.mayQuerySideSwitchBindings {
+                        self.readApprovalCommand(0x97) { bindingFrame in
+                            guard self.approvalRequestID == id else { return }
+                            guard generation == self.connectionGeneration, let bindingFrame,
+                                  let binding = WS2SettingsReadback.sideSwitch(bindingFrame) else {
+                                self.finishApproval(id: id, status: nil, profile: nil, binding: nil); return
+                            }
+                            self.querySwitchState(timeout: 1) { current in
+                                self.finishApproval(id: id, status: generation == self.connectionGeneration ? current : nil, profile: profile, binding: binding)
+                            }
+                        }
+                    } else {
+                        self.querySwitchState(timeout: 1) { current in
+                            self.finishApproval(id: id, status: generation == self.connectionGeneration ? current : nil, profile: profile, binding: nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func finishApproval(id: UUID, status: AgentDeviceStatus?, profile: FirmwareCapabilityProfile?, binding: SideSwitchReadback?) {
+        guard approvalRequestID == id else { return }
+        approvalRequestID = nil
+        let drainedApproval = approvalDrainToken
+        approvalDrainToken = nil
+        if let drainedApproval { legacyCommandDrain.complete(drainedApproval) }
+        if let state = hookStateDelivery.takePending(), approvalChannelReady { deliverHookState(state) }
+        let body = Self.approvalReply(status, profile: profile, binding: binding,
+            fresh: status != nil && approvalChannelReady,
+            terminating: nativePermissionTerminationInProgress || !ApprovalAutomationControl.isEnabled())
+        let kimiState: Int? = nativePermissionTerminationInProgress ? nil :
+            (ApprovalBindingPolicy.effectiveSwitchState(body) == 0 ? 0 : (ApprovalBindingPolicy.assignedAction(in: body) == .manual ? 1 : nil))
+        KimiConfigLeverSync.synchronizeManaged(switchState: kimiState)
+        let waiters = approvalWaiters
+        approvalWaiters.removeAll()
+        for waiter in waiters { waiter(body) }
+    }
+
+    static func approvalReply(_ status: AgentDeviceStatus?, profile: FirmwareCapabilityProfile?, binding: SideSwitchReadback?, fresh: Bool, terminating: Bool = false) -> [String: Any] {
+        var body = statusReply(status, cachedSwitch: nil, cachedLight: nil)
+        let allowed = !terminating && ApprovalBindingPolicy.mayAutoApprove(physicalState: status?.switchState, fresh: fresh, profile: profile, binding: binding)
+        body["physicalSwitchState"] = status.map { $0.switchState } ?? NSNull()
+        let action = fresh ? ApprovalBindingPolicy.assignedAction(physicalState: status?.switchState, profile: profile, binding: binding) : nil
+        body["leverAction"] = action.map { $0.rawValue as Any } ?? NSNull()
+        if action == .shortcut || action == .macro,
+           let position = status?.switchState, let binding, binding.positions.indices.contains(position) {
+            body["leverActionBytes"] = Array(binding.positions[position].action)
+        }
+        // Approval endpoints fail closed even for older clients that only read switchState.
+        // The raw display endpoint remains unchanged.
+        body["switchState"] = allowed ? 0 : 1
+        body["approvalAutoVerified"] = allowed
+        return body
+    }
+
 
     @discardableResult
     func startSocketListener() -> Bool {
@@ -245,6 +500,8 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
         listen(fd, SOMAXCONN)
         emit("监听 Unix socket: \(socketPath)")
+        codexDesktopLever.start()
+        kimiDesktopLever.start()
 
         // accept 线程只负责收连接；读请求放到并发队列并设读超时，
         // 避免一个不发数据的客户端卡死 accept、塞满 backlog。
@@ -277,10 +534,12 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     private func checkWatchdog() {
-        // 断连/未知时仍重试 manual 写入，也覆盖刚安装 hooks 的用户。
+        // Defaults require the same fresh binding proof as Hook grants.
         let fresh = commandChar != nil && peripheral != nil
             && lastDeviceStatusAt.map { Date().timeIntervalSince($0) < 5 } == true
-        KimiConfigLeverSync.synchronizeManaged(switchState: fresh ? cachedSwitchState.map(Int.init) : nil)
+        if fresh, KimiConfigLeverSync.hasAhaKeyHooks(at: KimiConfigPolicySync.productionConfigURL) {
+            queryApprovalStatus { _ in }
+        } else { KimiConfigLeverSync.synchronizeManaged(switchState: nil) }
         guard let lastAt = lastHookStateAt else { return }
         let elapsed = Date().timeIntervalSince(lastAt)
         let threshold = watchdogTimeout(for: lastSentState)
@@ -363,7 +622,82 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     /// 在主队列执行的 JSON 命令分发。回包由 `replyAndClose` 负责异步写入 + 关 fd。
     private func handleJsonCommand(cmd: String, obj: [String: Any], clientFd: Int32) {
+        if cmd == "read_rssi" {
+            guard connectionLock.holdsLock, let peripheral, peripheral.state == .connected,
+                  pendingRSSIRead == nil else {
+                Self.replyAndClose(clientFd, [:]); return
+            }
+            let id = UUID()
+            pendingRSSIRead = (id, clientFd)
+            peripheral.readRSSI()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, self.pendingRSSIRead?.id == id else { return }
+                self.finishRSSIRead(nil)
+            }
+            return
+        }
+        codexDesktopLever.observe(obj)
+        if cmd == "kimi_desktop_control_changed" {
+            kimiDesktopLever.controlChanged()
+            Self.replyAndClose(clientFd, kimiDesktopLever.snapshot()); return
+        }
+        if cmd == "kimi_desktop_status" {
+            Self.replyAndClose(clientFd, kimiDesktopLever.snapshot()); return
+        }
+        if cmd == "codex_desktop_status" {
+            Self.replyAndClose(clientFd, codexDesktopLever.snapshot()); return
+        }
+        let connected = !presentationPoisoned && connectionLock.holdsLock && commandChar != nil && peripheral != nil && cachedSwitchState != nil
+        presentationSession.updateConnection(connected: connected, generation: connectionGeneration)
+        foregroundReceiver?.revalidate()
+        if connected, ["state", "state_with_reset", "permission"].contains(cmd),
+           let task = obj["task"] as? [String: String], let metadata = WS3TaskMetadata(dictionary: task),
+           let value = obj["value"] as? Int, (0...8).contains(value) {
+            presentationSession.observe(metadata, state: UInt8(value))
+        }
         switch cmd {
+        case "presentation_tasks":
+            replyWithPresentationOverview(clientFd)
+        case "presentation_foreground":
+            let accepted = WS3ForegroundUpdate(parameters: obj).map { receiveForeground($0) } ?? false
+            Self.replyAndClose(clientFd, ["ok": accepted])
+        case "presentation_mode", "presentation_mode_restore":
+            guard connected, approvalChannelReady else {
+                Self.replyAndClose(clientFd, ["error": WS3PresentationError.unavailable.rawValue]); return
+            }
+            guard let mode = Self.parsePresentationMode(obj["mode"]) else {
+                Self.replyAndClose(clientFd, ["error": WS3PresentationError.invalidReply.rawValue]); return
+            }
+            guard WS3PresentationRequestTarget.matches(obj, deviceID: peripheral?.identifier, generation: connectionGeneration) else {
+                Self.replyAndClose(clientFd, ["error": WS3PresentationError.connectionChanged.rawValue]); return
+            }
+            guard approvalRequestID == nil, pendingApprovalRead == nil else {
+                Self.replyAndClose(clientFd, ["error": WS3PresentationError.busy.rawValue]); return
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { close(clientFd); return }
+                guard WS3PresentationRequestTarget.matches(obj, deviceID: self.peripheral?.identifier, generation: self.connectionGeneration) else {
+                    Self.replyAndClose(clientFd, ["error": WS3PresentationError.connectionChanged.rawValue]); return
+                }
+                guard self.approvalRequestID == nil, self.pendingApprovalRead == nil else {
+                    Self.replyAndClose(clientFd, ["error": WS3PresentationError.busy.rawValue]); return
+                }
+                if cmd == "presentation_mode_restore", self.presentationSession.requestedMode != nil {
+                    self.replyWithPresentationOverview(clientFd); return
+                }
+                if self.presentationSession.requestedMode != mode {
+                    self.pendingStateReset?.cancel(); self.pendingStateReset = nil
+                    self.lastHookStateAt = nil
+                }
+                do {
+                    _ = try await self.presentationSession.activate(mode, onlyIfUnselected: cmd == "presentation_mode_restore")
+                    DistributedNotificationCenter.default().postNotificationName( WS3ForegroundReceiver.refreshNotification, object: nil,
+                        userInfo: nil, deliverImmediately: true)
+                    self.replyWithPresentationOverview(clientFd)
+                } catch {
+                    Self.replyAndClose(clientFd, ["error": (error as? WS3PresentationError ?? .connectionChanged).rawValue])
+                }
+            }
         case "state":
             if let v = obj["value"] as? Int {
                 lastHookStateAt = Date()
@@ -390,11 +724,10 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
             lastHookStateAt = Date()
             didLogWatchdogHold = false
             sendState(UInt8(clamping: stateValue))
-            querySwitchState(timeout: 1.5) { status in
-                let body = Self.permissionReply(status)
+            queryApprovalStatus { body in
                 self.emit("← permission 回包 switchState=\(String(describing: body["switchState"]))")
                 if let s = body["switchState"] as? Int, s != 0 {
-                    self.emit(NSLocalizedString("（拨杆非 0：PermissionRequest 将交回终端手动确认）", comment: ""))
+                    self.emit("（自动批准条件未验证：PermissionRequest 交回原生确认）")
                 } else if body["switchState"] is NSNull {
                     self.emit("（switchState 缺省：批准链可能仍交回手动；请把「蓝牙」交给 Agent 并连上键盘。）")
                 }
@@ -402,9 +735,13 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
             }
 
         case "status":
+            if presentationPoisoned {
+                Self.replyAndClose(clientFd, Self.statusReply(nil, cachedSwitch: nil, cachedLight: nil)); return
+            }
             // 只有实体键盘通过 BLE 上报过拨杆状态，才视为已连接。
             if cachedSwitchState != nil {
                 Self.replyAndClose(clientFd, [
+                    "approvalPolicyVersion": 1, "approvalAutoVerified": false,
                     "switchState": cachedSwitchState.map { Int($0) } ?? NSNull(),
                     "lightMode": cachedLightMode.map { Int($0) } ?? NSNull(),
                 ])
@@ -415,11 +752,17 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
                 }
             }
 
-        case "approval_status":
-            // 给 Kimi CLI 的实时批准判断用：每次都主动向设备要当前拨杆，避免会话内沿用旧的 yolo/state。
-            querySwitchState(timeout: 1.5) { status in
-                Self.replyAndClose(clientFd, Self.permissionReply(status))
+        case "kimi_approval_status":
+            guard ApprovalAutomationControl.isEnabled(.kimi) else {
+                Self.replyAndClose(clientFd, ["ahakeyManaged": false]); return
             }
+            queryApprovalStatus { body in Self.replyAndClose(clientFd, body) }
+
+        case "approval_status":
+            queryApprovalStatus { body in Self.replyAndClose(clientFd, body) }
+
+        case "lever_status":
+            queryApprovalStatus(reportBinding: true) { body in Self.replyAndClose(clientFd, body) }
 
         default:
             Self.replyAndClose(clientFd, ["error": "unknown cmd: \(cmd)"])
@@ -443,9 +786,10 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
                             cachedSwitch: UInt8?,
                             cachedLight: UInt8?) -> [String: Any] {
         if let s = status {
-            return ["switchState": s.switchState, "lightMode": s.lightMode]
+            return ["switchState": s.switchState, "lightMode": s.lightMode, "approvalPolicyVersion": 1, "approvalAutoVerified": false]
         }
         return [
+            "approvalPolicyVersion": 1, "approvalAutoVerified": false,
             "switchState": cachedSwitch.map { Int($0) } ?? NSNull(),
             "lightMode": cachedLight.map { Int($0) } ?? NSNull(),
         ]
@@ -464,6 +808,8 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     private static func replyAndClose(_ fd: Int32, _ dict: [String: Any]) {
         DispatchQueue.global(qos: .utility).async {
+            var noSigPipe: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
             if let data = try? JSONSerialization.data(withJSONObject: dict, options: []) {
                 var out = data
                 out.append(0x0A) // \n 作为消息边界
@@ -476,6 +822,97 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         }
     }
 
+    // MARK: - Confirmed runtime presentation (main queue)
+
+    static func parsePresentationMode(_ value: Any?) -> WS3PresentationMode? {
+        guard let value, let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]) else { return nil }
+        return try? JSONDecoder().decode(WS3PresentationMode.self, from: data)
+    }
+
+    private func replyWithPresentationOverview(_ fd: Int32) {
+        if let data = try? JSONEncoder().encode(presentationSession.overview().supportingTargetedModeWrites()),
+           let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            Self.replyAndClose(fd, body)
+        } else { Self.replyAndClose(fd, ["error": WS3PresentationError.invalidReply.rawValue]) }
+    }
+
+    @MainActor
+    func prepareForTermination() async {
+        nativePermissionTerminationInProgress = true
+        hookStateDelivery.reset()
+        if let id = approvalRequestID { finishApproval(id: id, status: nil, profile: nil, binding: nil) }
+        KimiConfigLeverSync.synchronizeManaged(switchState: nil)
+        async let codexRecovery: Void = codexDesktopLever.shutdown()
+        async let kimiRecovery: Void = kimiDesktopLever.shutdown()
+        _ = await (codexRecovery, kimiRecovery)
+        await presentationSession.quiesce()
+    }
+
+    @MainActor
+    private func exchangePresentation(_ request: Data) async throws -> Data {
+        guard !presentationDraining else {
+            throw WS3PresentationError.busy
+        }
+        let epochBeforeDrain = connectionGeneration
+        let drainID = UUID()
+        presentationDrainID = drainID
+        do { try await legacyCommandDrain.waitUntilIdle() }
+        catch {
+            if presentationDrainID == drainID { presentationDrainID = nil }
+            if epochBeforeDrain == connectionGeneration, !(error is CancellationError) { poisonPresentationConnection() }
+            throw error
+        }
+        if presentationDrainID == drainID { presentationDrainID = nil }
+        try Task.checkCancellation()
+        guard epochBeforeDrain == connectionGeneration else { throw WS3PresentationError.connectionChanged }
+        return try await withCheckedThrowingContinuation { continuation in
+            guard !presentationPoisoned, pendingPresentationRead == nil, connectionLock.holdsLock,
+                  let peripheral, let commandChar else {
+                continuation.resume(throwing: WS3PresentationError.unavailable); return
+            }
+            let id = UUID(), epoch = connectionGeneration
+            pendingPresentationRead = PresentationRead(id: id, generation: epoch, request: request) {
+                continuation.resume(with: $0)
+            }
+            presentationReplyBytes = 0; presentationReplyCommands = []
+            peripheral.writeValue(request, for: commandChar,
+                type: commandChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                guard let self, self.connectionGeneration == epoch, self.pendingPresentationRead?.id == id else { return }
+                // One bounded failure diagnostic, not a per-notification trace.
+                // Requests here contain only catalog/display selectors or states.
+                let commands = self.presentationReplyCommands.sorted().map { String(format: "%02X", $0) }.joined(separator: ",")
+                let arguments = request.dropFirst(3).dropLast(2).map { String(format: "%02X", $0) }.joined(separator: " ")
+                let message = "[ahakey-display] request timeout opcode=\(String(format: "%02X", request[2])) args=\(arguments) bytes=\(self.presentationReplyBytes) seen=\(commands)\n"
+                FileHandle.standardError.write(Data(message.utf8))
+                self.poisonPresentationConnection()
+            }
+        }
+    }
+
+    private func sendPresentationDefault() -> Bool {
+        guard !presentationPoisoned, connectionLock.holdsLock, let peripheral, let commandChar else { return false }
+        writeLegacy(WS3PresentationCommand.single(state: 8).request!, peripheral: peripheral, characteristic: commandChar,
+            type: commandChar.properties.contains(.writeWithoutResponse) ? .withoutResponse : .withResponse)
+        Self.writeLiveState(stateValue: 8)
+        return true
+    }
+
+    /// ACKs carry no transaction ID. After timeout/sleep, never reuse this
+    /// channel; late ACKs cannot authorize a new mode or snapshot.
+    private func poisonPresentationConnection() {
+        presentationPoisoned = true
+        hookStateDelivery.reset()
+        approvalChannelReady = false
+        presentationSession.updateConnection(connected: false, generation: connectionGeneration)
+        foregroundReceiver?.revalidate()
+        pendingStateReset?.cancel(); pendingStateReset = nil
+        let pending = pendingPresentationRead
+        pendingPresentationRead = nil
+        pending?.completion(.failure(WS3PresentationError.timedOut))
+        if let peripheral { central.cancelPeripheralConnection(peripheral) }
+    }
+
     // MARK: - Connection
 
     /// 跨进程 BLE 连接锁（阶段 3，flock）：发起连接前必须持有；抢不到绝对不 attach（含系统已连接外设）
@@ -485,33 +922,91 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     /// 抢锁失败后的 15s 重试项
     private var lockRetryItem: DispatchWorkItem?
 
+    private func invalidateBLEConnection() {
+        finishRSSIRead(nil)
+        resetFirmwareIdentity()
+        lastDeviceStatusAt = nil
+        KimiConfigLeverSync.synchronizeManaged(switchState: nil)
+        presentationDrainID = nil
+        hookStateDelivery.reset()
+        legacyCommandDrain.reset()
+        presentationSession.updateConnection(connected: false, generation: connectionGeneration)
+        foregroundReceiver?.revalidate()
+        let presentationRead = pendingPresentationRead
+        pendingPresentationRead = nil
+        presentationRead?.completion(.failure(WS3PresentationError.connectionChanged))
+        approvalChannelReady = false
+        connectionGeneration &+= 1
+        stopStatusPolling()
+        let pendingRead = pendingApprovalRead
+        pendingApprovalRead = nil
+        if let id = approvalRequestID { finishApproval(id: id, status: nil, profile: nil, binding: nil) }
+        pendingRead?.completion(nil)
+        Self.liveStateCoalescer = LiveStateWriteCoalescer()
+        commandChar = nil
+        notifyChar = nil
+        commandNotificationFramer.reset()
+        notifyNotificationFramer.reset()
+        self.peripheral = nil
+        cachedSwitchState = nil
+        codexDesktopLever.status(physical: nil, generation: connectionGeneration)
+        kimiDesktopLever.status(physical: nil, generation: connectionGeneration)
+        cachedLightMode = nil
+        lastLoggedStatus = nil
+        pendingStateReset?.cancel()
+        pendingStateReset = nil
+        // 把 pending 的 waiter 全部通知为 nil（避免 hook 客户端一直等）
+        statusWaiters.resolveAll(with: nil)
+    }
+
     private func connectAutomatically() {
+        guard central.state == .poweredOn, connectionAttempt.mayBegin else { return }
         guard acquireConnectionLock() else { return }
-        // 1. 用已知 UUID
-        if let uuid = lastUUID {
-            let known = central.retrievePeripherals(withIdentifiers: [uuid])
-            if let p = known.first {
-                emit("直连已知设备: \(uuid.uuidString.prefix(8))…")
-                peripheral = p
-                p.delegate = self
-                central.connect(p, options: nil)
-                return
-            }
+        // Prefer the only live HID/config device to a cached, disconnected UUID.
+        let candidates = central.retrieveConnectedPeripherals(withServices: [serviceUUID, hidServiceUUID, batteryServiceUUID])
+            .filter { matchesDeviceName($0.name) }
+        if let id = BLEConnectionAttemptGuard.preferredConnectedID(among: candidates.map(\.identifier), previous: lastUUID),
+           let p = candidates.first(where: { $0.identifier == id }) {
+            emit("系统已连接: \(p.name ?? "?")")
+            beginPeripheralConnection(p)
+            return
         }
 
-        // 2. 系统已连接
-        let connected = central.retrieveConnectedPeripherals(withServices: [serviceUUID])
-        if let p = connected.first(where: { matchesDeviceName($0.name) }) {
-            emit("系统已连接: \(p.name ?? "?")")
-            peripheral = p
-            p.delegate = self
-            central.connect(p, options: nil)
+        if let uuid = lastUUID, uuid != timedOutKnownUUID,
+           let p = central.retrievePeripherals(withIdentifiers: [uuid]).first {
+            emit("直连已知设备: \(uuid.uuidString.prefix(8))…")
+            beginPeripheralConnection(p)
             return
         }
 
         // 3. 扫描
         emit("开始扫描…")
-        central.scanForPeripherals(withServices: [serviceUUID], options: nil)
+        // Freshly paired WS3 keyboards may advertise only HID/Battery. Keep the
+        // name whitelist in didDiscover; discovering is never approval evidence.
+        central.scanForPeripherals(withServices: [serviceUUID, hidServiceUUID, batteryServiceUUID], options: nil)
+    }
+
+    private func beginPeripheralConnection(_ target: CBPeripheral) {
+        guard connectionLock.holdsLock,
+              let ticket = connectionAttempt.begin(target: target.identifier,
+                  retryAutomatically: lastUUID == target.identifier) else { return }
+        peripheral = target
+        target.delegate = self
+        central.connect(target, options: nil)
+        connectionDeadline?.cancel()
+        let deadline = DispatchWorkItem { [weak self] in
+            guard let self, self.peripheral === target, self.connectionAttempt.timeOut(ticket) else { return }
+            self.central.stopScan()
+            self.approvalChannelReady = false
+            if target.identifier == self.lastUUID { self.timedOutKnownUUID = target.identifier }
+            self.emit(NSLocalizedString("连接等待超时", comment: ""))
+            if self.connectionAttempt.requiresManualRetry {
+                self.emit(NSLocalizedString("新设备连接等待超时，已取消待连接请求并暂停自动重试；请先在 macOS 蓝牙中完成配对，再点击连接设备。", comment: ""))
+            }
+            self.central.cancelPeripheralConnection(target)
+        }
+        connectionDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + BLEConnectionAttemptGuard.deadlineSeconds, execute: deadline)
     }
 
     /// 发起连接前必须持有跨进程连接锁；被 GUI 持有时不 attach，15s 后重试（不刷日志）。
@@ -556,55 +1051,95 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         if central.state == .poweredOn {
             emit(NSLocalizedString("蓝牙就绪", comment: ""))
             connectAutomatically()
-        } else {
-            lastDeviceStatusAt = nil
-            KimiConfigLeverSync.synchronizeManaged(switchState: nil)
+        } else if central.state == .poweredOff {
+            connectionDeadline?.cancel()
+            connectionDeadline = nil
+            connectionAttempt.reset()
+            invalidateBLEConnection()
         }
     }
 
     func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral,
                         advertisementData: [String: Any], rssi RSSI: NSNumber) {
         let name = peripheral.name ?? advertisementData[CBAdvertisementDataLocalNameKey] as? String ?? ""
-        guard matchesDeviceName(name) else { return }
+        guard matchesDeviceName(name), connectionAttempt.mayBegin, connectionLock.holdsLock else { return }
         central.stopScan()
         emit("发现: \(name)")
-        self.peripheral = peripheral
-        peripheral.delegate = self
-        central.connect(peripheral, options: nil)
+        beginPeripheralConnection(peripheral)
     }
 
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        guard connectionLock.holdsLock, self.peripheral === peripheral,
+              connectionAttempt.connected(target: peripheral.identifier) else {
+            central.cancelPeripheralConnection(peripheral)
+            return
+        }
+        connectionDeadline?.cancel()
+        connectionDeadline = nil
+        connectionGeneration &+= 1
+        resetFirmwareIdentity()
+        approvalChannelReady = true
+        presentationPoisoned = false
+        hookStateDelivery.reset()
+        legacyCommandDrain.reset()
+        presentationSession.updateConnection(connected: false, generation: connectionGeneration)
+        foregroundReceiver?.revalidate()
+        statusWaiters = AgentStatusQueries()
         lastUUID = peripheral.identifier
+        timedOutKnownUUID = nil
         emit("已连接: \(peripheral.name ?? "?")")
         peripheral.discoverServices([serviceUUID])
     }
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        stopStatusPolling()
-        Self.liveStateCoalescer = LiveStateWriteCoalescer()
-        commandChar = nil
-        notifyChar = nil
-        self.peripheral = nil
-        cachedSwitchState = nil
-        cachedLightMode = nil
-        lastDeviceStatusAt = nil
-        KimiConfigLeverSync.synchronizeManaged(switchState: nil)
-        // 把 pending 的 waiter 全部通知为 nil（避免 hook 客户端一直等）
-        statusWaiters.resolveAll(with: nil)
+        guard self.peripheral === peripheral else { return }
+        connectionDeadline?.cancel()
+        connectionDeadline = nil
+        connectionAttempt.ended(target: peripheral.identifier)
+        invalidateBLEConnection()
+        guard !connectionAttempt.requiresManualRetry else {
+            emit(NSLocalizedString("等待系统配对", comment: ""))
+            return
+        }
         emit("已断开，2s 后重连")
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
             self?.connectAutomatically()
         }
     }
 
+    func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
+        guard self.peripheral === peripheral else { return }
+        connectionDeadline?.cancel()
+        connectionDeadline = nil
+        connectionAttempt.ended(target: peripheral.identifier)
+        invalidateBLEConnection()
+        emit("连接失败: \(error?.localizedDescription ?? "未知")")
+        guard !connectionAttempt.requiresManualRetry else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.connectAutomatically() }
+    }
+
     // MARK: - CBPeripheralDelegate
 
+    private func finishRSSIRead(_ value: Int?) {
+        guard let read = pendingRSSIRead else { return }
+        pendingRSSIRead = nil
+        Self.replyAndClose(read.fd, value.map { ["rssi": $0] } ?? [:])
+    }
+
+    func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
+        guard connectionLock.holdsLock, self.peripheral === peripheral, peripheral.state == .connected else { return }
+        let value = RSSI.intValue
+        finishRSSIRead(error == nil && (-127 ... -1).contains(value) ? value : nil)
+    }
+
     func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
+        guard connectionLock.holdsLock, self.peripheral === peripheral else { return }
         guard let service = peripheral.services?.first(where: { $0.uuid == serviceUUID }) else { return }
         peripheral.discoverCharacteristics([commandCharUUID, notifyCharUUID], for: service)
     }
 
     func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
+        guard connectionLock.holdsLock, self.peripheral === peripheral else { return }
         for char in service.characteristics ?? [] {
             if char.uuid == commandCharUUID {
                 commandChar = char
@@ -623,29 +1158,80 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
+        guard connectionLock.holdsLock, self.peripheral === peripheral else { return }
         guard characteristic.uuid == commandCharUUID || characteristic.uuid == notifyCharUUID,
               let data = characteristic.value else { return }
-        guard let status = Self.parseDeviceStatus(data) else { return }
+        let frames = characteristic.uuid == commandCharUUID
+            ? commandNotificationFramer.append(data)
+            : notifyNotificationFramer.append(data)
+        if pendingPresentationRead != nil { presentationReplyBytes += data.count }
+        for frame in frames {
+            if pendingPresentationRead != nil, frame.count >= 3 { presentationReplyCommands.insert(frame[2]) }
+            if let pending = pendingPresentationRead, pending.generation == connectionGeneration,
+               DeviceResponseMatcher.matches(request: pending.request, expectedCommand: pending.request[2], response: frame) {
+                if pending.request[2] == 0x9F { recordFirmwareIdentity(frame) }
+                pendingPresentationRead = nil
+                pending.completion(.success(frame))
+            }
+            if let pending = pendingApprovalRead, pending.generation == connectionGeneration,
+               DeviceResponseMatcher.matches(request: Data(header + [pending.command] + trailer), expectedCommand: pending.command, response: frame) {
+                if pending.command == 0x9F { recordFirmwareIdentity(frame) }
+                pendingApprovalRead = nil
+                pending.completion(frame)
+            }
+            if let status = Self.parseDeviceStatus(frame) { handleDeviceStatus(status) }
+            legacyCommandDrain.received(frame)
+        }
+    }
 
+    private func recordFirmwareIdentity(_ frame: Data) {
+        let key = FirmwareIdentityDisplay.catalogKey(from: frame)
+        guard key != displayedFirmwareCatalogKey else { return }
+        displayedFirmwareCatalogKey = key
+        Self.writeLiveState(firmwareCatalogKey: key, resetFirmwareCatalogKey: key == nil)
+    }
+
+    private func resetFirmwareIdentity() {
+        displayedFirmwareCatalogKey = nil
+        Self.writeLiveState(resetDevice: true)
+    }
+
+    private func handleDeviceStatus(_ status: AgentDeviceStatus) {
+        let leverChanged = cachedSwitchState != UInt8(clamping: status.switchState)
+        if let previous = lastLoggedStatus, previous.workMode != status.workMode {
+            presentationSession.keyboardWorkModeChanged()
+            foregroundReceiver?.revalidate()
+            DistributedNotificationCenter.default().postNotificationName(WS3ForegroundReceiver.refreshNotification,
+                object: nil, userInfo: nil, deliverImmediately: true)
+        }
         cachedSwitchState = UInt8(clamping: status.switchState)
+        codexDesktopLever.status(physical: status.switchState, generation: connectionGeneration)
+        kimiDesktopLever.status(physical: status.switchState, generation: connectionGeneration)
+        presentationSession.updateConnection(connected: !presentationPoisoned, generation: connectionGeneration)
+        foregroundReceiver?.revalidate()
         cachedLightMode = UInt8(clamping: status.lightMode)
         lastDeviceStatusAt = Date()
-        KimiConfigLeverSync.synchronizeManaged(switchState: status.switchState)
+        if leverChanged, KimiConfigLeverSync.hasAhaKeyHooks(at: KimiConfigPolicySync.productionConfigURL) {
+            queryApprovalStatus { _ in }
+        }
         if lastLoggedStatus != status {
             lastLoggedStatus = status
             emit("← status battery=\(status.battery) light=\(status.lightMode) switch=\(status.switchState)")
         }
         // 只发布实体拨杆状态，并避免相同状态重复写文件。
+        let device = peripheral.map { ConnectedKeyboardIdentity(uuid: $0.identifier, name: $0.name) }
         let snapshot = LiveStateWriteCoalescer.Snapshot(
             battery: status.battery, lightMode: status.lightMode, switchState: status.switchState,
-            workMode: max(0, status.workMode)
+            workMode: max(0, status.workMode), firmwareMain: status.firmwareMain, firmwareSub: status.firmwareSub, device: device
         )
         switch Self.liveStateCoalescer.decision(for: snapshot, at: Date().timeIntervalSince1970) {
         case .write:
             Self.writeLiveState(
                 battery: UInt8(clamping: status.battery),
                 lightMode: UInt8(clamping: status.lightMode), switchState: cachedSwitchState,
-                workMode: UInt8(clamping: max(0, status.workMode))
+                workMode: UInt8(clamping: max(0, status.workMode)),
+                firmwareMain: UInt8(clamping: status.firmwareMain), firmwareSub: UInt8(clamping: status.firmwareSub),
+                device: device
             )
         case .touchOnly:
             let url = FileManager.default.homeDirectoryForCurrentUser
@@ -666,7 +1252,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     /// 解析 AA BB 00 [battery][signal][fw_main][fw_sub][work][light][switch][reserve] CC DD
     /// 与 Sources/BLE/AhaKeyProtocol.swift:parseDeviceStatus 等价
-    private static func parseDeviceStatus(_ data: Data) -> AgentDeviceStatus? {
+    static func parseDeviceStatus(_ data: Data) -> AgentDeviceStatus? {
         guard data.count >= 12,
               data[0] == 0xAA, data[1] == 0xBB,
               data[data.count - 2] == 0xCC, data[data.count - 1] == 0xDD else {

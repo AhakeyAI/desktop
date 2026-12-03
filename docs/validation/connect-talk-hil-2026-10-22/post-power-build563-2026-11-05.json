@@ -1,0 +1,120 @@
+{
+  "atUTC": "2026-11-05T04:16:47.096561+00:00",
+  "ownerReportsNormalRebootAndScreenNormal": true,
+  "freshMetadataMatchesLocalArtwork": [
+    {
+      "entry": 1,
+      "frames": 1,
+      "bytes": 28672,
+      "crc32": 1849042192,
+      "matchesDevice": true
+    },
+    {
+      "entry": 3,
+      "frames": 1,
+      "bytes": 28672,
+      "crc32": 2663383340,
+      "matchesDevice": true
+    },
+    {
+      "entry": 0,
+      "frames": 1,
+      "bytes": 28672,
+      "crc32": 2663383340,
+      "matchesDevice": true
+    },
+    {
+      "entry": 2,
+      "frames": 1,
+      "bytes": 28672,
+      "crc32": 781405657,
+      "matchesDevice": true
+    }
+  ],
+  "brightness": 35,
+  "standbyMinutes": 60,
+  "platform": "Mac",
+  "mode": 3,
+  "physicalLever": "auto",
+  "keysRead": 16,
+  "hardwareWritesThisCheck": 0,
+  "strictPrePowerConfirmedBaselineAvailable": false,
+  "detailedLoggingOffAtEnd": true,
+  "candidateBuild": 563,
+  "candidateSource": "49c6089a9ef2f6a09086ecd8952613b6e5d5591e",
+  "firmwareOwnerConfirmedSHA256": "f99d3b9d505214be2082d7b696f9a4bcacbc9684ecd7e5ed7f04e631cba81142",
+  "firmwareProtocolIdentity": "1.0.1-r001",
+  "scope": "Post-owner-reboot readonly smoke; metadata comparison against current owner artwork, not historical all-default test baseline.",
+  "autoPermissionReadback": {
+    "codex": "never / danger-full-access",
+    "authorizedKimiSessions": 1,
+    "kimi": "auto",
+    "newGrants": 0,
+    "modelRequests": 0,
+    "modifierKeysHeld": false
+  },
+  "limitations": [
+    "No confirmed pre-power metadata baseline for the newer owner artwork; matching current local payload is not strict pre/post retention proof.",
+    "Full eight acceptance groups and four external development dependencies remain open.",
+    "Owner waived the supplementary four-mode ordinary-key capture and confirmed normal operation; do not label the missing event matrix as a measured PASS."
+  ],
+  "manualPermissionReadback": {
+    "codex": "on-request / workspace",
+    "sameAuthorizedKimiSession": "manual",
+    "newGrants": 0,
+    "modelRequests": 0,
+    "modifierKeysHeld": false
+  },
+  "autoReturnPermissionReadback": {
+    "codex": "never / danger-full-access",
+    "sameAuthorizedKimiSession": "auto",
+    "newGrants": 0,
+    "modelRequests": 0,
+    "modifierKeysHeld": false
+  },
+  "temporaryVoiceCleanup": {
+    "originalRightAltWrittenThroughProductUI": true,
+    "nativeSuccessDialog": true,
+    "independentFreshReadback": "Right Alt / Record",
+    "originalCodexKeyAndProcessingPolicyRestoredExactly": true,
+    "otherModesAndDraftFieldsMatchPreCleanupSnapshot": true,
+    "globalAhaTypeRemainsOff": true,
+    "appReopenedAndAgentConnected": true
+  },
+  "ordinaryPhysicalKeys": {
+    "status": "owner-confirmed-normal-supplemental-capture-waived",
+    "ownerStatement": "跳过这一项 这些功能都正常",
+    "automatedPhysicalEventMatrixPassed": false,
+    "furtherOwnerRepetitionRequested": false,
+    "targetOnlyProbeStopped": true
+  },
+  "newOpenObservation": {
+    "symptom": "Claude Key3 macro followed by persistent Enter; one ordinary Enter press/release clears it",
+    "status": "device-and-system-held-enter-captured; matching-firmware-fault-mode-reproduced; not-fixed",
+    "ownerKeyAndModePending": false,
+    "snapshotDeviceAndSystemEnterHeld": true,
+    "macroDraftHasPairedEnterDownUp": true,
+    "rawDeviceMacroPayloadReReadThisRound": false,
+    "physicalTransportErrorCodeCaptured": false,
+    "hostProductionSourceReproCases": 4,
+    "hostNormalCasesPass": 2,
+    "hostOneFailedReleaseCasesReproduce": 2,
+    "firmwareProductionSourceModified": false,
+    "hardwareWritesThisDiagnosis": 0,
+    "monitorsStopped": true,
+    "releaseHandoffOnHold": true,
+    "issue": "https://github.com/AhakeyAI/AhaKey-X1-hardware-source/issues/11",
+    "maintainerRegressionRunner": {
+      "script": "ahakeyconfig-mac/scripts/verify_firmware_enter_release.py",
+      "sourceCommit": "5fc01cf43990743051bbc68c9381c9a44441b1d8",
+      "cases": 6,
+      "normalControls": 3,
+      "injectedReleaseFailureCases": 3,
+      "verifyFixExitCode": 1,
+      "knownDefectCheckExitCode": 0,
+      "fixed": false,
+      "hardwareAccess": false,
+      "sanitizers": "ASan/UBSan"
+    }
+  }
+}

@@ -23,6 +23,7 @@ final class CursorDesktopAllowlistTests: XCTestCase {
         XCTAssertEqual(auto["otherSetting"] as? Bool, true)
 
         CursorPermissionsJsonLeverSync.apply(switchStateAuto: false, permissionsURL: url)
-        XCTAssertEqual(try String(contentsOf: url), original)
+        let restored = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? NSDictionary)
+        XCTAssertEqual(restored, try XCTUnwrap(JSONSerialization.jsonObject(with: Data(original.utf8)) as? NSDictionary))
     }
 }

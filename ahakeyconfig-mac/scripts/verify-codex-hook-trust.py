@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Check production-generated hook trust with a local Codex CLI, without user config/auth.
 
-Requires macOS, swiftc and codex. Only temporary fixture hooks execute; the local
+Full verification requires macOS, swiftc and codex. --compile-only exercises
+only the production fixture lifecycle with swiftc. Only temporary fixture hooks execute; the local
 model endpoint is intentionally unavailable and UserPromptSubmit blocks the turn.
 """
+import argparse
 import json
 import os
 from pathlib import Path
@@ -14,6 +16,7 @@ import tempfile
 import threading
 import time
 
+from hook_lifecycle_fixture import policy_swift_sources
 
 SWIFT_FIXTURE = r'''
 import Foundation
@@ -48,8 +51,9 @@ if mode == "initial" {
 if mode == "remove" {
     config = try CodexHookTrust.removingManagedHooks(in: config, configPath: configURL.path)
 } else {
+    let entry = mode == "initial" ? "test agent's hook.sh" : "bin/ahakey-hook"
     config = try CodexHookTrust.installAgentHooks(in: config, configPath: configURL.path,
-        agentBinaryPath: root.appendingPathComponent("test agent's hook.sh").path)
+        agentBinaryPath: root.appendingPathComponent(entry).path)
 }
 try config.write(to: configURL, atomically: true, encoding: .utf8)
 '''
@@ -125,17 +129,29 @@ def inspect(codex, root, execute=False):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compile-only", action="store_true",
+                        help="Compile and exercise production hook fixtures without starting Codex")
+    args = parser.parse_args()
     codex = shutil.which("codex")
-    if not codex:
+    if not args.compile_only and not codex:
         raise SystemExit("codex CLI is required")
     sources = Path(__file__).resolve().parents[1] / "Sources" / "Shared"
     with tempfile.TemporaryDirectory(prefix="ahakey-hook-smoke-") as temporary:
         root = Path(temporary).resolve()
         (root / "main.swift").write_text(SWIFT_FIXTURE)
         generate = root / "generate"
-        subprocess.run(["swiftc", str(sources / "CodexConfigLeverSync.swift"),
-                        str(sources / "CodexHookTrust.swift"), str(root / "main.swift"),
-                        "-o", str(generate)], check=True)
+        # TomlPolicyLocator shares the production policy module's source file;
+        # compile its real lifecycle dependencies rather than stubbing them.
+        fixture_sources = policy_swift_sources(sources)
+        subprocess.run(["swiftc", *map(str, fixture_sources),
+                        str(root / "main.swift"), "-o", str(generate)], check=True)
+        if args.compile_only:
+            for mode in ("initial", "reinstall", "remove"):
+                subprocess.run([str(generate), str(root), mode], check=True)
+            print(json.dumps(dict(fixture_compiled=True, fixture_lifecycle=["initial", "reinstall", "remove"],
+                                  cli_executed=False)))
+            return
         (root / "user-hook.sh").write_text(
             '#!/bin/sh\ncat >/dev/null\necho user >> "$CODEX_HOME/executed"\nprintf "{}\\n"\n')
         agent = root / "test agent's hook.sh"
@@ -150,12 +166,20 @@ fi
 ''')
         agent.chmod(0o700)
         results = {}
-        for mode in ("initial", "reinstall", "remove"):
+        (root / "bin").mkdir()
+        shutil.copy2(agent, root / "bin" / "ahakey-hook")
+        for mode in ("initial", "migrate", "reinstall", "remove"):
             subprocess.run([str(generate), str(root), mode], check=True)
-            hooks = inspect(codex, root, execute=mode == "initial")
+            if mode == "migrate":
+                agent.unlink()
+                (root / "executed").unlink()
+            hooks = inspect(codex, root, execute=mode in ("initial", "migrate"))
             assert len(hooks) == (1 if mode == "remove" else 7), hooks
             if mode != "remove":
                 assert any(h["key"].endswith(":session_start:1:0") for h in hooks)
+            if mode in ("migrate", "reinstall"):
+                config = (root / "config.toml").read_text()
+                assert "/bin/ahakey-hook" in config and "test agent" not in config
             results[mode] = dict(hooks=len(hooks), trusted=len(hooks))
         results["executed"] = sorted(set((root / "executed").read_text().splitlines()))
         results["codex"] = subprocess.check_output([codex, "--version"], text=True).strip()

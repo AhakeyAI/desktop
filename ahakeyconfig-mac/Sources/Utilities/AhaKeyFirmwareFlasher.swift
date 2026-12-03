@@ -1,185 +1,12 @@
 import CryptoKit
 import Foundation
+import AhaKeyConfigShared
 
-struct FirmwareImageDescriptor: Equatable, Sendable {
-    let url: URL
-    let fileName: String
-    let byteCount: Int
-    let sha256: String
-    let isBundled: Bool
-
-    var formattedByteCount: String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useMB, .useKB]
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: Int64(byteCount))
-    }
-}
-
-enum FirmwareImageValidationError: LocalizedError, Equatable {
-    case invalidExtension
-    case unreadable
-    case empty
-    case tooLarge(maxBytes: Int)
-    case invalidText
-    case malformedRecord(line: Int)
-    case invalidChecksum(line: Int)
-    case unsupportedRecordType(line: Int, type: UInt8)
-    case addressOutOfRange(line: Int, maximumExclusive: UInt64)
-    case missingDataRecord
-    case missingEOF
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidExtension:
-            return "请选择扩展名为 .hex 的 Intel HEX 固件。"
-        case .unreadable:
-            return "无法读取所选固件文件。"
-        case .empty:
-            return "所选固件文件为空。"
-        case .tooLarge(let maxBytes):
-            return "固件文件超过 \(maxBytes / 1024 / 1024) MB 安全上限。"
-        case .invalidText:
-            return "固件不是有效的 UTF-8 / ASCII Intel HEX 文本。"
-        case .malformedRecord(let line):
-            return "Intel HEX 第 \(line) 行格式不完整。"
-        case .invalidChecksum(let line):
-            return "Intel HEX 第 \(line) 行校验和错误。"
-        case .unsupportedRecordType(let line, let type):
-            return "Intel HEX 第 \(line) 行使用了不支持的记录类型 0x\(String(format: "%02X", type))。"
-        case .addressOutOfRange(let line, let maximumExclusive):
-            return "Intel HEX 第 \(line) 行超出 CH582 CodeFlash 地址范围（0x000000–0x\(String(format: "%06llX", maximumExclusive - 1))）。"
-        case .missingDataRecord:
-            return "Intel HEX 中没有可写入的数据记录。"
-        case .missingEOF:
-            return "Intel HEX 缺少 EOF 结束记录。"
-        }
-    }
-}
-
-enum FirmwareImageValidator {
-    static let maximumFileSize = 16 * 1024 * 1024
-    static let ch582CodeFlashSize: UInt64 = 448 * 1024
-
-    static func validate(url: URL, isBundled: Bool = false) throws -> FirmwareImageDescriptor {
-        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]) else {
-            throw FirmwareImageValidationError.unreadable
-        }
-        return try validate(data: data, sourceURL: url, isBundled: isBundled)
-    }
-
-    static func validate(
-        data: Data,
-        sourceURL url: URL,
-        isBundled: Bool = false
-    ) throws -> FirmwareImageDescriptor {
-        guard url.pathExtension.lowercased() == "hex" else {
-            throw FirmwareImageValidationError.invalidExtension
-        }
-        guard !data.isEmpty else { throw FirmwareImageValidationError.empty }
-        guard data.count <= maximumFileSize else {
-            throw FirmwareImageValidationError.tooLarge(maxBytes: maximumFileSize)
-        }
-        guard let text = String(data: data, encoding: .utf8) else {
-            throw FirmwareImageValidationError.invalidText
-        }
-
-        var hasDataRecord = false
-        var hasEOF = false
-        var baseAddress: UInt64 = 0
-        let lines = text.components(separatedBy: .newlines)
-
-        for (offset, rawLine) in lines.enumerated() {
-            let lineNumber = offset + 1
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !line.isEmpty else { continue }
-            guard line.first == ":" else {
-                throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-            }
-
-            let payload = String(line.dropFirst())
-            guard payload.count.isMultiple(of: 2), payload.count >= 10 else {
-                throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-            }
-
-            var bytes: [UInt8] = []
-            bytes.reserveCapacity(payload.count / 2)
-            var index = payload.startIndex
-            while index < payload.endIndex {
-                let next = payload.index(index, offsetBy: 2)
-                guard let byte = UInt8(payload[index..<next], radix: 16) else {
-                    throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-                }
-                bytes.append(byte)
-                index = next
-            }
-
-            let dataLength = Int(bytes[0])
-            guard bytes.count == dataLength + 5 else {
-                throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-            }
-            guard bytes.reduce(0, { ($0 + Int($1)) & 0xFF }) == 0 else {
-                throw FirmwareImageValidationError.invalidChecksum(line: lineNumber)
-            }
-            guard !hasEOF else {
-                throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-            }
-
-            switch bytes[3] {
-            case 0x00:
-                let recordAddress = UInt64(bytes[1]) << 8 | UInt64(bytes[2])
-                let startAddress = baseAddress + recordAddress
-                let endAddress = startAddress + UInt64(dataLength)
-                guard endAddress <= ch582CodeFlashSize else {
-                    throw FirmwareImageValidationError.addressOutOfRange(
-                        line: lineNumber,
-                        maximumExclusive: ch582CodeFlashSize
-                    )
-                }
-                hasDataRecord = hasDataRecord || dataLength > 0
-            case 0x01:
-                guard dataLength == 0, bytes[1] == 0, bytes[2] == 0 else {
-                    throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-                }
-                hasEOF = true
-            case 0x02:
-                guard dataLength == 2, bytes[1] == 0, bytes[2] == 0 else {
-                    throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-                }
-                baseAddress = (UInt64(bytes[4]) << 8 | UInt64(bytes[5])) << 4
-            case 0x03:
-                guard dataLength == 4, bytes[1] == 0, bytes[2] == 0 else {
-                    throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-                }
-            case 0x04:
-                guard dataLength == 2, bytes[1] == 0, bytes[2] == 0 else {
-                    throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-                }
-                baseAddress = (UInt64(bytes[4]) << 8 | UInt64(bytes[5])) << 16
-            case 0x05:
-                guard dataLength == 4, bytes[1] == 0, bytes[2] == 0 else {
-                    throw FirmwareImageValidationError.malformedRecord(line: lineNumber)
-                }
-            default:
-                throw FirmwareImageValidationError.unsupportedRecordType(
-                    line: lineNumber,
-                    type: bytes[3]
-                )
-            }
-        }
-
-        guard hasDataRecord else { throw FirmwareImageValidationError.missingDataRecord }
-        guard hasEOF else { throw FirmwareImageValidationError.missingEOF }
-
-        return FirmwareImageDescriptor(
-            url: url,
-            fileName: url.lastPathComponent,
-            byteCount: data.count,
-            sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
-            isBundled: isBundled
-        )
-    }
-}
+// Keep existing App call sites and test imports while release tooling shares
+// the identical HEX parser and CH582 address limits.
+typealias FirmwareImageDescriptor = AhaKeyConfigShared.FirmwareImageDescriptor
+typealias FirmwareImageValidationError = AhaKeyConfigShared.FirmwareImageValidationError
+typealias FirmwareImageValidator = AhaKeyConfigShared.FirmwareImageValidator
 
 enum FirmwareImageStager {
     static func stage(_ firmware: FirmwareImageDescriptor) throws -> URL {
@@ -217,6 +44,33 @@ enum AhaKeyFirmwareFlasherResources {
     static let bundledFirmwareSHA256 = "f7df11438263aadedb5ad2c05e6f7162c66afc3d36193fac87d7399a7f25976e"
 }
 
+enum FirmwareISPWait {
+    static let timeoutSeconds: TimeInterval = 180
+}
+
+/// DataFlash is separate from CH582 CodeFlash. Never fall back to clearing it
+/// after a preserve-upgrade failure; a new explicit confirmation is required.
+enum FirmwareFlashPolicy: String, CaseIterable, Identifiable {
+    case preserveDataFlash
+    case eraseDataFlash
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .preserveDataFlash: return NSLocalizedString("保留配置升级", comment: "")
+        case .eraseDataFlash: return NSLocalizedString("清空配置刷写", comment: "")
+        }
+    }
+    var explanation: String {
+        switch self {
+        case .preserveDataFlash:
+            return NSLocalizedString("仅重写程序，不主动擦除 DataFlash。配置是否兼容由目标固件决定；升级前仍请备份。", comment: "")
+        case .eraseDataFlash:
+            return NSLocalizedString("清空程序及 DataFlash，包括键盘配置与蓝牙绑定。仅在明确需要重置或固件要求时使用。", comment: "")
+        }
+    }
+}
+
 enum FirmwareFlashPhase: Equatable {
     case idle
     case validating
@@ -225,28 +79,32 @@ enum FirmwareFlashPhase: Equatable {
     case erasingDataFlash
     case erasingCodeFlash
     case flashing
+    case awaitingRuntimeVerification
+    case verifyingRuntime
     case success
     case cancelled
     case failed(String)
 
     var title: String {
         switch self {
-        case .idle: return "准备烧录器"
-        case .validating: return "正在校验固件"
-        case .ready: return "固件已校验，可以开始"
-        case .waitingForDevice: return "等待 CH582 USB ISP"
-        case .erasingDataFlash: return "正在清空 DataFlash"
-        case .erasingCodeFlash: return "正在清空 CodeFlash"
-        case .flashing: return "正在写入、校验并复位"
-        case .success: return "烧录成功"
-        case .cancelled: return "已取消，未执行擦除"
-        case .failed: return "烧录失败"
+        case .idle: return NSLocalizedString("准备烧录器", comment: "")
+        case .validating: return NSLocalizedString("正在校验固件", comment: "")
+        case .ready: return NSLocalizedString("固件已校验，可以开始", comment: "")
+        case .waitingForDevice: return NSLocalizedString("等待 CH582 USB ISP", comment: "")
+        case .erasingDataFlash: return NSLocalizedString("正在清空 DataFlash", comment: "")
+        case .erasingCodeFlash: return NSLocalizedString("正在清空 CodeFlash", comment: "")
+        case .flashing: return NSLocalizedString("正在写入、校验并复位", comment: "")
+        case .awaitingRuntimeVerification: return NSLocalizedString("写入校验通过，待重连确认", comment: "")
+        case .verifyingRuntime: return NSLocalizedString("正在核对新固件连接", comment: "")
+        case .success: return NSLocalizedString("升级验证通过", comment: "")
+        case .cancelled: return NSLocalizedString("已取消，未执行擦除", comment: "")
+        case .failed: return NSLocalizedString("烧录失败", comment: "")
         }
     }
 
     var isBusy: Bool {
         switch self {
-        case .validating, .waitingForDevice, .erasingDataFlash, .erasingCodeFlash, .flashing:
+        case .validating, .waitingForDevice, .erasingDataFlash, .erasingCodeFlash, .flashing, .verifyingRuntime:
             return true
         default:
             return false
@@ -255,6 +113,20 @@ enum FirmwareFlashPhase: Equatable {
 
     var canCancelSafely: Bool {
         self == .validating || self == .waitingForDevice
+    }
+
+    var canStartAttempt: Bool {
+        switch self {
+        case .ready, .failed, .cancelled: return true
+        default: return false
+        }
+    }
+
+    var startButtonTitle: String {
+        switch self {
+        case .failed, .cancelled: return NSLocalizedString("重试烧录", comment: "")
+        default: return NSLocalizedString("开始等待设备", comment: "")
+        }
     }
 
     var isDestructive: Bool {
@@ -270,6 +142,8 @@ enum FirmwareFlashPhase: Equatable {
         case .erasingDataFlash: return 0.2
         case .erasingCodeFlash: return 0.45
         case .flashing: return 0.7
+        case .awaitingRuntimeVerification: return 0.9
+        case .verifyingRuntime: return nil
         case .success: return 1
         case .cancelled, .failed: return 0
         }
@@ -282,7 +156,7 @@ final class FirmwareFlashActivity {
     private init() {}
 }
 
-private struct WCHISPCommandResult: Sendable {
+struct WCHISPCommandResult: Sendable {
     let status: Int32
     let output: String
 }
@@ -306,8 +180,13 @@ private final class ProcessOutputBuffer: @unchecked Sendable {
     }
 }
 
-private actor WCHISPProcessRunner {
+actor WCHISPProcessRunner {
     private var activeProcess: Process?
+    private let readOutput: @Sendable (FileHandle) -> Data
+
+    init(readOutput: @escaping @Sendable (FileHandle) -> Data = { $0.availableData }) {
+        self.readOutput = readOutput
+    }
 
     func run(executable: URL, arguments: [String]) async throws -> WCHISPCommandResult {
         try Task.checkCancellation()
@@ -319,23 +198,31 @@ private actor WCHISPProcessRunner {
         process.standardOutput = outputPipe
         process.standardError = outputPipe
         let outputBuffer = ProcessOutputBuffer()
-        outputPipe.fileHandleForReading.readabilityHandler = { handle in
-            outputBuffer.append(handle.availableData)
-        }
+        let readOutput = self.readOutput
         activeProcess = process
-        defer {
-            outputPipe.fileHandleForReading.readabilityHandler = nil
-            activeProcess = nil
-        }
+        defer { activeProcess = nil }
 
         let result = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
                         try process.run()
+                        // One reader owns the pipe. Process exit alone cannot
+                        // prove that an in-flight output read has been consumed.
+                        // Drain concurrently so output larger than the pipe
+                        // capacity cannot block the child before it exits.
+                        let drained = DispatchGroup()
+                        drained.enter()
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            defer { drained.leave() }
+                            while true {
+                                let chunk = readOutput(outputPipe.fileHandleForReading)
+                                if chunk.isEmpty { break }
+                                outputBuffer.append(chunk)
+                            }
+                        }
                         process.waitUntilExit()
-                        outputPipe.fileHandleForReading.readabilityHandler = nil
-                        outputBuffer.append(outputPipe.fileHandleForReading.readDataToEndOfFile())
+                        drained.wait()
                         continuation.resume(returning: WCHISPCommandResult(
                             status: process.terminationStatus,
                             output: outputBuffer.string()
@@ -376,7 +263,7 @@ enum FirmwareFlasherError: LocalizedError, Equatable {
         case .bundledFirmwareIntegrity(let expected, let actual):
             return "内置固件校验失败。期望 \(expected)，实际 \(actual)。"
         case .deviceTimeout:
-            return "60 秒内未检测到 CH582 ISP。请检查数据线，以及 BOOT（PB22）与 GND 的短接和上电顺序。"
+            return NSLocalizedString("180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。", comment: "")
         case .wrongChip(let output):
             return "检测到的目标不是 CH582，已在擦除前停止。\n\(output)"
         case .commandFailed(let step, let status, let output):
@@ -399,15 +286,29 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
     @Published private(set) var chipInfo = ""
     @Published private(set) var logLines: [String] = []
     @Published private(set) var hasStartedDestructiveOperation = false
+    @Published private(set) var selectedCatalogCandidate: FirmwareInstallCandidate?
+    var expectedCatalogKey: String? { selectedCatalogCandidate?.entry.key }
+    @Published private(set) var runtimeVerificationMessage: String?
 
     private let bundle: Bundle
+    private let validateImage: @Sendable (URL, Bool) async throws -> FirmwareImageDescriptor
     private let processRunner = WCHISPProcessRunner()
-    private var validationTask: Task<Void, Never>?
-    private var flashTask: Task<Void, Never>?
+    private(set) var validationTask: Task<Void, Never>?
+    private var validationID: UUID?
+    private(set) var flashTask: Task<Void, Never>?
+    @Published private(set) var isAttemptRunning = false
+    private let deviceWaitTimeout: TimeInterval
     private var systemActivity: NSObjectProtocol?
 
-    init(bundle: Bundle = .main) {
+    init(bundle: Bundle = .main,
+         validateImage: @escaping @Sendable (URL, Bool) async throws -> FirmwareImageDescriptor = { url, isBundled in
+             try await Task.detached(priority: .userInitiated) {
+                 try FirmwareImageValidator.validate(url: url, isBundled: isBundled)
+             }.value
+         }, deviceWaitTimeout: TimeInterval = FirmwareISPWait.timeoutSeconds) {
         self.bundle = bundle
+        self.validateImage = validateImage
+        self.deviceWaitTimeout = deviceWaitTimeout
     }
 
     deinit {
@@ -438,47 +339,109 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         validateFirmware(at: url, isBundled: true)
     }
 
-    func selectCustomFirmware(at url: URL) {
-        validateFirmware(at: url, isBundled: false)
+    func selectCustomFirmware(at url: URL, match: ((FirmwareImageDescriptor) -> FirmwareInstallCandidate?)? = nil) {
+        validateFirmware(at: url, isBundled: false, match: match)
     }
 
-    func startFlashing() {
-        guard flashTask == nil, let firmware = selectedFirmware, phase == .ready else { return }
+    func selectCatalogFirmware(at url: URL, candidate: FirmwareInstallCandidate) {
+        guard candidate.canInstall else { return }
+        validateFirmware(at: url, isBundled: false, candidate: candidate)
+    }
+
+    func verifyRuntime(ble: AhaKeyBLEManager, session: StudioInspectorSession) async {
+        guard phase == .awaitingRuntimeVerification else { return }
+        transition(to: .verifyingRuntime)
+        do {
+            let actualKey = try await session.withConnection { context in
+                let profile = try await ble.readFirmwareCapabilityProfile(forceStatusReadback: true)
+                try session.validate(context)
+                switch profile.identity {
+                case .knownWS2Catalog: return FirmwareCapabilityProfile.ws2CatalogKey as String?
+                case .verifiedCatalog(let key, _): return key
+                case .unknown(let key): return key
+                case .legacy: return nil
+                }
+            }
+            let result = FirmwarePostFlashVerification.evaluate(expectedKey: expectedCatalogKey, actualKey: actualKey,
+                hasValidStatus: true, sameConnection: true)
+            switch result {
+            case .verified:
+                runtimeVerificationMessage = NSLocalizedString("新固件已重新连接，设备状态及版本标识与目标一致。", comment: "")
+                transition(to: .success)
+            case .missingExpectedIdentity:
+                runtimeVerificationMessage = NSLocalizedString("已读到设备，但此 HEX 没有可信目录中的预期版本标识，无法确认完整升级结果。", comment: "")
+                transition(to: .awaitingRuntimeVerification)
+            default:
+                runtimeVerificationMessage = NSLocalizedString("设备版本与预期不一致，尚未确认升级成功。请核对所选固件和连接的键盘。", comment: "")
+                transition(to: .awaitingRuntimeVerification)
+            }
+        } catch {
+            runtimeVerificationMessage = String(format: NSLocalizedString("暂未完成新固件连接核验：%@", comment: ""), KeyboardSettingsFeedback.message(for: error))
+            transition(to: .awaitingRuntimeVerification)
+        }
+    }
+
+    var canStartFlashing: Bool {
+        !isAttemptRunning && flashTask == nil && selectedFirmware != nil && phase.canStartAttempt
+    }
+
+    func startFlashing(policy: FirmwareFlashPolicy = .preserveDataFlash,
+                       hardware: FirmwareFlashingPreparation.Hardware? = nil) {
+        guard canStartFlashing, let firmware = selectedFirmware else { return }
         chipInfo = ""
         hasStartedDestructiveOperation = false
         logLines.removeAll(keepingCapacity: true)
         appendLog("固件：\(firmware.fileName)")
         appendLog("SHA-256：\(firmware.sha256)")
         appendLog("目标芯片：CH582M")
+        appendLog("烧录方式：\(policy.title)")
+        // Lock the selected file and catalog identity before staging yields.
+        isAttemptRunning = true
+        transition(to: .validating)
 
         flashTask = Task { [weak self] in
-            await self?.performFlash(firmware: firmware)
+            await self?.performFlash(firmware: firmware, policy: policy, hardware: hardware)
         }
     }
 
     func cancelSafely() {
         guard phase.canCancelSafely else { return }
+        validationID = nil
         validationTask?.cancel()
+        validationTask = nil
         flashTask?.cancel()
-        Task { await processRunner.cancel() }
         transition(to: .cancelled)
         appendLog("用户已取消；尚未执行擦除。")
+        // Keep the attempt handle until its cancellation and process cleanup finish.
     }
 
-    private func validateFirmware(at url: URL, isBundled: Bool) {
-        guard !phase.isBusy else { return }
+    private func validateFirmware(at url: URL, isBundled: Bool, candidate: FirmwareInstallCandidate? = nil,
+        match: ((FirmwareImageDescriptor) -> FirmwareInstallCandidate?)? = nil) {
+        guard !phase.isBusy, flashTask == nil else { return }
         validationTask?.cancel()
+        let id = UUID()
+        validationID = id
         transition(to: .validating)
         selectedFirmware = nil
+        selectedCatalogCandidate = nil
+        runtimeVerificationMessage = nil
         chipInfo = ""
         hasStartedDestructiveOperation = false
 
         validationTask = Task { [weak self] in
             do {
-                let descriptor = try await Task.detached(priority: .userInitiated) {
-                    try FirmwareImageValidator.validate(url: url, isBundled: isBundled)
-                }.value
+                guard let validateImage = self?.validateImage else { return }
+                let descriptor = try await validateImage(url, isBundled)
                 try Task.checkCancellation()
+                guard let self, self.validationID == id else { return }
+
+                let candidate = candidate ?? match?(descriptor)
+                if let candidate {
+                    guard candidate.canInstall, let artifact = candidate.entry.artifact,
+                          descriptor.sha256 == artifact.sha256, descriptor.byteCount == artifact.byteCount else {
+                        throw FirmwareArtifactVerification.Failure.wrongDigest
+                    }
+                }
 
                 if isBundled, descriptor.sha256 != AhaKeyFirmwareFlasherResources.bundledFirmwareSHA256 {
                     throw FirmwareFlasherError.bundledFirmwareIntegrity(
@@ -487,22 +450,27 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
                     )
                 }
 
-                guard let self else { return }
                 _ = try self.resolveToolURL()
                 self.selectedFirmware = descriptor
+                self.selectedCatalogCandidate = candidate
                 self.transition(to: .ready)
                 self.logLines = ["固件校验通过：\(descriptor.fileName)"]
             } catch is CancellationError {
-                guard let self else { return }
+                guard let self, self.validationID == id else { return }
                 self.transition(to: .cancelled)
             } catch {
-                self?.fail(error)
+                guard let self, self.validationID == id else { return }
+                self.fail(error)
             }
-            self?.validationTask = nil
+            if self?.validationID == id {
+                self?.validationID = nil
+                self?.validationTask = nil
+            }
         }
     }
 
-    private func performFlash(firmware: FirmwareImageDescriptor) async {
+    private func performFlash(firmware: FirmwareImageDescriptor, policy: FirmwareFlashPolicy,
+                              hardware: FirmwareFlashingPreparation.Hardware?) async {
         var stagedFirmwareURL: URL?
         systemActivity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .idleSystemSleepDisabled],
@@ -516,32 +484,45 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
             if let stagedFirmwareURL {
                 try? FileManager.default.removeItem(at: stagedFirmwareURL)
             }
+            flashTask = nil
+            isAttemptRunning = false
         }
 
         do {
+            try Task.checkCancellation()
             let flashImageURL = try await Task.detached(priority: .userInitiated) {
                 try FirmwareImageStager.stage(firmware)
             }.value
             stagedFirmwareURL = flashImageURL
+            try Task.checkCancellation()
             appendLog("已创建并锁定校验后的固件临时副本。")
 
             let toolURL = try resolveToolURL()
             transition(to: .waitingForDevice)
-            appendLog("等待 USB ISP：关闭键盘电源，短接 BOOT（PB22）与 GND 后插入 USB。")
+            if let hardware {
+                appendLog(String(format: NSLocalizedString("等待 USB ISP（%@）：%@", comment: ""), hardware.rawValue, hardware.usbInstruction))
+            } else {
+                appendLog(NSLocalizedString("等待 USB ISP：请按此设备的烧录准备步骤接入 USB。", comment: ""))
+            }
 
             let info = try await waitForCH582(toolURL: toolURL)
             chipInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)
             appendLog("已检测到 CH582。")
             appendProcessOutput(info)
 
+            try Task.checkCancellation()
             hasStartedDestructiveOperation = true
-            transition(to: .erasingDataFlash)
-            appendLog("开始清空 DataFlash；从现在起请勿拔线或退出 App。")
-            try await runRequired(
-                toolURL: toolURL,
-                arguments: ["--usb", "eeprom", "erase"],
-                step: "清空 DataFlash"
-            )
+            if policy == .eraseDataFlash {
+                transition(to: .erasingDataFlash)
+                appendLog("开始清空 DataFlash；从现在起请勿拔线或退出 App。")
+                try await runRequired(
+                    toolURL: toolURL,
+                    arguments: ["--usb", "eeprom", "erase"],
+                    step: "清空 DataFlash"
+                )
+            } else {
+                appendLog("保留 DataFlash：不执行配置擦除。目标固件的兼容与迁移结果待重连核对。")
+            }
 
             transition(to: .erasingCodeFlash)
             appendLog("开始清空全部 CodeFlash。")
@@ -559,8 +540,9 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
                 step: "写入与校验"
             )
 
-            transition(to: .success)
-            appendLog("烧录成功。请拔掉 USB、移除 BOOT—GND 短接，再正常开机。")
+            transition(to: .awaitingRuntimeVerification)
+            runtimeVerificationMessage = NSLocalizedString("请拔掉 USB 并松开按键，再正常无线开机；重新连接核验后才能确认完整结果。", comment: "")
+            appendLog("写入和代码校验通过；新固件连接尚未确认。")
         } catch is CancellationError {
             if hasStartedDestructiveOperation {
                 fail(FirmwareFlasherError.interruptedAfterErase)
@@ -571,12 +553,11 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         } catch {
             fail(error)
         }
-        flashTask = nil
     }
 
     private func waitForCH582(toolURL: URL) async throws -> String {
-        let deadline = Date().addingTimeInterval(60)
-        while Date() < deadline {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(deviceWaitTimeout))
+        while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             let result = try await processRunner.run(
                 executable: toolURL,

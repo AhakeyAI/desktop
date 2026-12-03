@@ -93,6 +93,7 @@ if [[ -d "$APP_ROOT/Resources/DefaultOLED" ]]; then
   mkdir -p "$APP_BUNDLE/Contents/Resources/DefaultOLED"
   ditto "$APP_ROOT/Resources/DefaultOLED" "$APP_BUNDLE/Contents/Resources/DefaultOLED"
 fi
+ditto "$APP_ROOT/Resources/StatusHookIcons" "$APP_BUNDLE/Contents/Resources/StatusHookIcons"
 if [[ -d "$APP_ROOT/Resources/FirmwareFlasher" ]]; then
   FLASHER_RESOURCES="$APP_BUNDLE/Contents/Resources/FirmwareFlasher"
   mkdir -p "$FLASHER_RESOURCES"
@@ -105,9 +106,9 @@ if [[ -d "$APP_ROOT/Resources/FirmwareFlasher" ]]; then
 fi
 
 REPO_ROOT="$(git -C "$APP_ROOT" rev-parse --show-toplevel 2>/dev/null || echo "$APP_ROOT")"
-BUILD_NUMBER="$(git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
+BUILD_NUMBER="${APP_BUILD:-$(git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null || echo 1)}"
 GIT_COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
-# Release workflows inject APP_VERSION; preserve main's version metadata.
+# Release workflows inject APP_VERSION; APP_BUILD also preserves the CI entry's override.
 APP_VERSION_STRING="${APP_VERSION:-0.1.0}"
 
 cat > "$INFO_PLIST" <<PLIST
@@ -148,6 +149,8 @@ cat > "$INFO_PLIST" <<PLIST
   <string>AhaKey 配置需要蓝牙连接你的 AhaKey 键盘。</string>
   <key>NSMicrophoneUsageDescription</key>
   <string>AhaKey Studio 需要访问麦克风，才能使用苹果原生语音转写。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>用于识别当前终端标签对应的任务，不读取终端文字或执行命令。</string>
   <key>NSSpeechRecognitionUsageDescription</key>
   <string>AhaKey Studio 需要语音识别权限，才能把语音键转换成苹果原生转写。</string>
 </dict>
@@ -160,6 +163,8 @@ cat > "$ENTITLEMENTS" <<'ENTITLEMENTS'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>com.apple.security.automation.apple-events</key>
+  <true/>
   <key>com.apple.security.device.bluetooth</key>
   <true/>
   <key>com.apple.security.device.audio-input</key>
@@ -196,9 +201,20 @@ if [[ -z "$SIGNING_IDENTITY" && "$REQUIRE_DEVELOPER_ID" != "1" ]]; then
   SIGNING_IDENTITY="$(find_apple_development)"
 fi
 
-if [[ "$REQUIRE_DEVELOPER_ID" == "1" && -z "$SIGNING_IDENTITY" ]]; then
-  echo "❌ No Developer ID Application identity found in keychain."
-  echo "   Please install a Developer ID Application certificate first."
+IS_DEVELOPER_ID=0
+if [[ "$SIGNING_IDENTITY" == Developer\ ID\ Application:* ]]; then
+  IS_DEVELOPER_ID=1
+elif [[ -n "$SIGNING_IDENTITY" ]] && security find-identity -v -p codesigning 2>/dev/null |
+  awk -v identity="$SIGNING_IDENTITY" '
+    toupper($2) == toupper(identity) && /"Developer ID Application:/ { found = 1 }
+    END { exit !found }
+  '; then
+  # codesign also accepts a certificate fingerprint, which carries no type prefix.
+  IS_DEVELOPER_ID=1
+fi
+
+if [[ "$REQUIRE_DEVELOPER_ID" == "1" && "$IS_DEVELOPER_ID" == "0" ]]; then
+  echo "❌ Release packaging requires a Developer ID Application identity."
   exit 1
 fi
 
@@ -207,7 +223,7 @@ if [[ -n "${SIGNING_IDENTITY}" ]]; then
   SIGN_ARGS=(--force --sign "$SIGNING_IDENTITY")
   APP_SIGN_ARGS=("${SIGN_ARGS[@]}")
 
-  if [[ "$SIGNING_IDENTITY" == Developer\ ID\ Application:* ]]; then
+  if [[ "$IS_DEVELOPER_ID" == "1" ]]; then
     SIGN_ARGS+=(--timestamp --options runtime)
     APP_SIGN_ARGS=("${SIGN_ARGS[@]}" --entitlements "$ENTITLEMENTS")
   else

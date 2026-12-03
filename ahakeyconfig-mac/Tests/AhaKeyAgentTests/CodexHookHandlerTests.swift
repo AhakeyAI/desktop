@@ -8,14 +8,17 @@ final class CodexHookHandlerTests: XCTestCase {
         super.tearDown()
     }
 
-    func testOnlyIntegerZeroAutoApproves() throws {
+    func testOnlyIntegerZeroWithVerifiedProofAutoApprovesWithoutRewritingPolicy() throws {
+        let control = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: control) }
         let cases: [(String, String?, [Bool])] = [
-            ("0", "allow", [true]), ("1", nil, [false]),
+            ("0", "allow", []), ("1", nil, []),
             ("false", nil, []), ("0.5", nil, []), ("-0.9", nil, []), (#""0""#, nil, []), ("2", nil, []),
         ]
         for (raw, expectedBehavior, expectedPolicy) in cases {
             let reply = try XCTUnwrap(
-                JSONSerialization.jsonObject(with: Data(#"{"switchState":\#(raw)}"#.utf8)) as? [String: Any]
+                JSONSerialization.jsonObject(with: Data(#"{"approvalPolicyVersion":1,"physicalSwitchState":0,"switchState":\#(raw),"approvalAutoVerified":true}"#.utf8)) as? [String: Any]
             )
             var stdout: [String] = []
             var policy: [Bool] = []
@@ -27,7 +30,8 @@ final class CodexHookHandlerTests: XCTestCase {
                 emitPermissionStderr: { _, _, _, _ in },
                 appendDiagnostic: { _, _, _, _, _, _, _, _, _, _, _ in },
                 writeStdout: { stdout.append($0) },
-                policySink: { policy.append($0) }
+                preparePolicy: { policy.append(true) },
+                approvalControlDirectory: control
             )
             CodexHookHandler.handlePermissionRequest()
 

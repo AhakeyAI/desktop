@@ -1,0 +1,168 @@
+{
+  "date": "2026-11-02",
+  "studioBuild": 529,
+  "studioSource": "30693ec6fb3ac35b9a7a9f364345257720472d18",
+  "ownerAuthorizedKimiUpdateAndTest": true,
+  "kimiActualVersionBeforeReplacement": "1.1.4",
+  "kimiVersionBeforeQuitWas113": true,
+  "kimiNewVersion": "1.2.1",
+  "kimiOfficialDMG_SHA256": "92a4c243e6c266fd705bc46878308a2ea6e2ea0a5e9bd6dcb337884926c84f73",
+  "kimiExpectedTeamSignatureVerified": true,
+  "oldKimiBundleRetained": true,
+  "oldVersionDriftDetectedBeforeMutation": true,
+  "kimi121RealDirectoryRead": {
+    "credentialsOrSessionDetailsRecorded": false,
+    "modelRequests": 0,
+    "results": [
+      {
+        "directoryReadPassed": true,
+        "hasMore": true,
+        "installedVersion": "1.2.1",
+        "loadedSessionCount": 1
+      }
+    ],
+    "sessionPermissionWrites": 0,
+    "verifiedInstances": 1
+  },
+  "kimi121PermissionRoundTripPassed": true,
+  "ownerAuthorized297BClearAndFlash": true,
+  "firmwareSHA256": "297b7390362a38b04a509ebc26e8bdb7ef6ec48065e6aa66e6086129213e672a",
+  "preflashReadOnlyBackup": "k1-candidate-readonly-preflight-2026-11-02.json",
+  "ispWaitSeconds": 180,
+  "ispWaitStartedThroughNativeUI": true,
+  "flashVerifyPassed": true,
+  "voiceHILPassed": false,
+  "fullAcceptanceComplete": false,
+  "firstISPWait": {
+    "terminal": true,
+    "result": "timeout-no-CH582-detected",
+    "waitSeconds": 180,
+    "eraseOrWriteStarted": false,
+    "retryButtonVisible": true
+  },
+  "kimi121ExistingAuthorizedPermissionRead": {
+    "existingGrantCount": 1,
+    "modelRequests": 0,
+    "newSessionGrants": 0,
+    "permissionWrites": 0,
+    "results": [
+      {
+        "installedVersion": "1.2.1",
+        "mode": "auto",
+        "permissionReadPassed": true
+      }
+    ],
+    "sessionIDsOrCredentialsRecorded": false
+  },
+  "kimiAgentAfterUpdate": {
+    "phase": "synchronized",
+    "authorizedSessions": 1,
+    "managedSessions": 0,
+    "pendingRecovery": 0
+  },
+  "kimi121PermissionRoundTripStatus": "physical-manual-auto-and-native-agent-stop-recovery-passed",
+  "targetFirmwareSource": "fe2278616f69087b7f9097ae4777f7231ff39a30",
+  "flashStatus": "code-verify-reset-and-wireless-readback-passed-manual-image-no-catalog-version-attestation",
+  "voiceHILStatus": "short-press-and-normal-restart-passed-long-hold-Siri-accepted-full-four-mode-fault-matrix-pending",
+  "secondISPAttempt": {
+    "startedThroughNativeRetry": true,
+    "sameOwnerAuthorizedImage": true,
+    "deviceDetectedAfterUSBReinsert": true,
+    "codeBytesWritten": 272384,
+    "verifyOK": true,
+    "deviceReset": true,
+    "runtimeReconnectVerified": true,
+    "toolLogTimeUTC": "2026-11-02 03:46:08"
+  },
+  "postflashReadOnly": {
+    "wirelessConnected": true,
+    "actualMode": 3,
+    "platform": "Mac",
+    "standbyMinutes": 60,
+    "keysRead": 16,
+    "localDraftsPreserved": 4,
+    "deviceConfigurationWrites": 0,
+    "agentReconnected": true,
+    "catalogVersionAttestationAvailable": false
+  },
+  "voiceShortPressOwnerConfirmed": true,
+  "consumerLongHoldSiriStillPresent": true,
+  "voiceRawHIDCapture": {
+    "terminal": true,
+    "durationSeconds": 900,
+    "inputEventsRecorded": 0,
+    "pairedReleaseProven": false,
+    "ownerResultIsFunctionalObservationOnly": true
+  },
+  "physicalLeverHIL": {
+    "baselineKimi": "auto",
+    "manualKimi": "manual",
+    "manualCodex": {
+      "approvalPolicy": "on-request",
+      "permissions": ":workspace"
+    },
+    "independentReadback": true,
+    "kimiAuthorizedSessions": 1,
+    "kimiManagedSessionsInManual": 1,
+    "pendingRecovery": 0,
+    "autoReturnPending": false,
+    "modelRequests": 0,
+    "newSessionGrants": 0,
+    "autoKimi": "auto",
+    "autoCodex": {
+      "approvalPolicy": "never",
+      "permissions": ":danger-full-access"
+    }
+  },
+  "agentStopLifecycle": {
+    "nativeUIStop": true,
+    "agentProcessAbsentConfirmed": true,
+    "kimiPermission": "auto",
+    "codexPermission": {
+      "approvalPolicy": "never",
+      "permissions": ":danger-full-access"
+    },
+    "kimiLeases": 0,
+    "codexLeases": 0,
+    "kimiGrantsPreserved": 1,
+    "nativeUIRestart": true,
+    "agentConnectedAfterRestart": true,
+    "pendingRecoveryAfterRestart": 0,
+    "userConcurrentModificationCaseTested": false
+  },
+  "powerCycleHILStatus": "owner-confirmed-normal-screen-short-dictation-and-Dock-independent-agent-reconnection-passed",
+  "postRestartHID": {
+    "consumerPressReleasePairs": 3,
+    "unmatchedPresses": 0,
+    "holdMilliseconds": [
+      179.782,
+      224.823,
+      134.807
+    ],
+    "commandEvents": 0,
+    "captureStoppedAfterTest": true,
+    "longHoldCaptured": false
+  },
+  "postRestartPermissions": {
+    "kimi": "auto",
+    "codex": {
+      "approvalPolicy": "never",
+      "permissions": ":danger-full-access"
+    },
+    "kimiLeases": 0,
+    "codexLeases": 0,
+    "pendingRecovery": 0
+  },
+  "finalLocalState": {
+    "agentConnected": true,
+    "physicalLever": "automatic",
+    "localDrafts": 4,
+    "detailedLogEnabled": false,
+    "deviceConfigurationWritesAfterFlash": 0
+  },
+  "consumerLongHoldSiriIsExpected": true,
+  "ownerConfirmedConsumerInteraction": "short-press-dictation-long-hold-Siri",
+  "consumerLongHoldSiriReleaseBlocker": false,
+  "internalQAReady": true,
+  "productionReleaseReady": false
+}

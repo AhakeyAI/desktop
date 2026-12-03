@@ -14,9 +14,20 @@ final class AhaTypeTextOptimizer: ObservableObject {
     @Published private(set) var statusMessage = NSLocalizedString("AhaType 未启用。", comment: "")
     @Published private(set) var lastQuotaSummary = NSLocalizedString("尚未读取 AhaType 配置。", comment: "")
 
+    @Published private(set) var requiresLogin = false
+    private let session: URLSession
+    private let customConfigURL: URL?
+    private let onLoginRequired: ((String?) -> Void)?
+    private let processingTimeout: TimeInterval
+
     private let fallbackAPIBase = "https://956798.xyz/prod-api"
 
-    private init() {
+    init(configURL: URL? = nil, session: URLSession = .shared, onLoginRequired: ((String?) -> Void)? = nil,
+         processingTimeout: TimeInterval = 8) {
+        customConfigURL = configURL
+        self.session = session
+        self.onLoginRequired = onLoginRequired
+        self.processingTimeout = processingTimeout.isFinite && processingTimeout > 0 ? min(processingTimeout, 8) : 8
         refreshFromDisk()
     }
 
@@ -25,6 +36,8 @@ final class AhaTypeTextOptimizer: ObservableObject {
         isEnabled = boolValue(config["typeless_enabled"])
         updateStatus(from: config)
     }
+
+    var hasConfiguredCloudToken: Bool { !stringValue(loadConfig()["access_token"]).isEmpty }
 
     func setEnabled(_ enabled: Bool) {
         var config = loadConfig()
@@ -69,7 +82,13 @@ final class AhaTypeTextOptimizer: ObservableObject {
         refreshFromDisk()
     }
 
-    func processIfEnabled(_ text: String) async -> AhaTypeProcessResult {
+    func processIfEnabled(_ text: String, enabledForRecording: Bool? = nil,
+                          onTimeout: (() -> Void)? = nil) async -> String {
+        await processResultIfEnabled(text, enabledForRecording: enabledForRecording, onTimeout: onTimeout).text
+    }
+
+    func processResultIfEnabled(_ text: String, enabledForRecording: Bool? = nil,
+                                onTimeout: (() -> Void)? = nil) async -> AhaTypeProcessResult {
         let source = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !source.isEmpty else { return AhaTypeProcessResult(text: text, failureReason: nil) }
 
@@ -84,23 +103,24 @@ final class AhaTypeTextOptimizer: ObservableObject {
         var config = loadConfig()
         sanitize(&config)
         isEnabled = boolValue(config["typeless_enabled"])
-        guard isEnabled else {
+        // A recording can carry an explicit start-time decision. Authentication
+        // and token validity below are still checked against current credentials.
+        guard enabledForRecording ?? isEnabled else {
             statusMessage = NSLocalizedString("AhaType 未启用，直接写入原始转写。", comment: "")
             return AhaTypeProcessResult(text: text, failureReason: nil)
         }
 
         let token = stringValue(config["access_token"]).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else {
-            return fail(NSLocalizedString("AhaType 缺少登录令牌，直接写入原始转写。", comment: ""))
+            requestLogin(token: token)
+            return fail(NSLocalizedString("登录已失效，请重新登录。", comment: ""))
         }
-
         switch AhaTypeTokenExpiry.status(config["token_valid_until"]) {
-        case .valid:
-            break
+        case .valid: break
         case .expired:
             return fail(NSLocalizedString("AhaType 服务已到期，直接写入原始转写。", comment: ""))
         case .missing, .unreadable:
-            return fail(NSLocalizedString("AhaType 无法识别登录有效期，直接写入原始转写。请重新登录或更新客户端。", comment: ""))
+            return fail(NSLocalizedString("AhaType 权益状态尚未确认，已写入原始转写。请刷新账户信息。", comment: ""))
         }
 
         guard let url = URL(string: "\(resolveAPIBase(legacyAPIBase: stringValue(config["api_base"])))/api/v1/typeless/process") else {
@@ -109,28 +129,28 @@ final class AhaTypeTextOptimizer: ObservableObject {
 
         statusMessage = NSLocalizedString("AhaType 整理中…", comment: "")
 
-        var request = URLRequest(url: url, timeoutInterval: 120)
+        var request = URLRequest(url: url, timeoutInterval: processingTimeout)
         request.httpMethod = "POST"
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["text": source], options: [])
 
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await InteractiveCloudRequest.data(for: request, session: session, budget: processingTimeout)
             guard stringValue(loadConfig()["access_token"]).trimmingCharacters(in: .whitespacesAndNewlines) == token else {
                 return AhaTypeProcessResult(text: text, failureReason: NSLocalizedString("AhaType 登录状态已变化，已写入原始转写。", comment: ""))
             }
             let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if AhaTypeCloudSession.isExpired(httpStatus: statusCode, object: try? JSONSerialization.jsonObject(with: data) as? [String: Any]) {
-                CloudAccountManager.shared.expireSession(token: token)
-                let message = NSLocalizedString("AhaType 登录已过期，直接写入原始转写。", comment: "")
-                statusMessage = message
-                return AhaTypeProcessResult(text: text, failureReason: message)
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if CloudAuthenticationFailure.matches(status: statusCode, code: object.map { intValue($0["code"]) },
+                message: object.map { responseMessage($0) } ?? "") || AhaTypeCloudSession.isExpired(httpStatus: statusCode, object: object) {
+                requestLogin(token: token)
+                return fail(NSLocalizedString("登录已失效，请重新登录。", comment: ""))
             }
             guard statusCode == 200 else {
                 return fail(String(format: NSLocalizedString("AhaType 请求失败（HTTP %d），已写入原始转写。", comment: ""), statusCode))
             }
-            guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            guard let object else {
                 return fail(NSLocalizedString("AhaType 返回非 JSON，已写入原始转写。", comment: ""))
             }
             let code = intValue(object["code"])
@@ -142,10 +162,12 @@ final class AhaTypeTextOptimizer: ObservableObject {
             }
 
             if let quota = inner["quota"] as? [String: Any] {
-                config = loadConfig()
-                mergeQuota(quota, into: &config)
-                saveConfig(config)
-                updateStatus(from: config)
+                var latest = loadConfig()
+                guard stringValue(latest["access_token"]) == token else { return AhaTypeProcessResult(text: text, failureReason: NSLocalizedString("AhaType 登录状态已变化，已写入原始转写。", comment: "")) }
+                mergeQuota(quota, into: &latest)
+                saveConfig(latest)
+                isEnabled = boolValue(latest["typeless_enabled"])
+                updateStatus(from: latest)
             }
 
             let output = stringValue(inner["text"]).isEmpty ? stringValue(inner["result"]) : stringValue(inner["text"])
@@ -156,12 +178,31 @@ final class AhaTypeTextOptimizer: ObservableObject {
             statusMessage = NSLocalizedString("AhaType 已整理，准备粘贴。", comment: "")
             return AhaTypeProcessResult(text: polished, failureReason: nil)
         } catch {
+            guard stringValue(loadConfig()["access_token"]) == token else { return fail(NSLocalizedString("AhaType 登录状态已变化，已写入原始转写。", comment: "")) }
+            if (error as? URLError)?.code == .timedOut {
+                statusMessage = NSLocalizedString("云端整理超时，已使用原始转写。", comment: "")
+                onTimeout?()
+                return fail(NSLocalizedString("云端整理超时，已使用原始转写。", comment: ""))
+            }
+            statusMessage = NSLocalizedString("AhaType 网络错误，已写入原始转写。", comment: "")
             return fail(NSLocalizedString("AhaType 网络错误，已写入原始转写。", comment: ""))
         }
     }
 
+    private func requestLogin(token: String) {
+        // A late response for an old token must not log out a newer login.
+        guard stringValue(loadConfig()["access_token"]) == token else { return }
+        clearSessionKeepToggle()
+        statusMessage = NSLocalizedString("登录已失效，请重新登录。", comment: "")
+        if let onLoginRequired { onLoginRequired(token.isEmpty ? nil : token) }
+        else { CloudAccountManager.shared.requireLogin(ifTokenMatches: token.isEmpty ? nil : token) }
+    }
+
     /// 云端以 HTTP 200 + 业务 code 返回的失败；上游推理端点关闭时给出可读原因，而不是整段上游 JSON。
     nonisolated static func businessFailureMessage(_ message: String) -> String {
+        if message.contains("订阅已过期") || message.localizedCaseInsensitiveContains("subscription expired") {
+            return NSLocalizedString("AhaType 订阅已过期，请续费后重试。", comment: "")
+        }
         if message.contains("ClosedEndpoint") {
             return NSLocalizedString("AhaType 云端整理服务暂不可用（推理端点已关闭），已写入原始转写。", comment: "")
         }
@@ -176,6 +217,7 @@ final class AhaTypeTextOptimizer: ObservableObject {
         let token = stringValue(config["access_token"]).trimmingCharacters(in: .whitespacesAndNewlines)
         let expiry = AhaTypeTokenExpiry.status(config["token_valid_until"])
 
+        requiresLogin = enabled && token.isEmpty
         if !enabled {
             statusMessage = NSLocalizedString("AhaType 未启用。", comment: "")
         } else if token.isEmpty {
@@ -304,7 +346,8 @@ final class AhaTypeTextOptimizer: ObservableObject {
     }
 
     private var configURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        if let customConfigURL { return customConfigURL }
+        return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/VibeKeyboard", isDirectory: true)
             .appendingPathComponent("typeless_config.json")
     }

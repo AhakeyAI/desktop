@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import UniformTypeIdentifiers
 
 enum OLEDFrameEncodingError: LocalizedError {
     case cannotCreateImageSource
@@ -9,11 +10,14 @@ enum OLEDFrameEncodingError: LocalizedError {
     case cannotCreateContext
     case sourceFileTooLarge(fileSize: Int, maxBytes: Int)
     case tooManyFrames(count: Int, max: Int)
+    case invalidTargetCapacity
 
     var errorDescription: String? {
         switch self {
         case .cannotCreateImageSource:
-            return "无法读取 GIF 文件。"
+            return NSLocalizedString("无法读取图片或 GIF。", comment: "")
+        case .invalidTargetCapacity:
+            return NSLocalizedString("素材位置容量无效，请重新读取键盘。", comment: "")
         case .noFrames:
             return NSLocalizedString("没有可编码的图片帧。", comment: "")
         case .undecodableFrame(let index):
@@ -34,6 +38,98 @@ enum OLEDFrameEncodingError: LocalizedError {
 }
 
 enum OLEDFrameEncoder {
+    /// Preview the exact expanded RGB565 pixels selected by the wire encoder.
+    static func previewPNG(rgb565: Data) throws -> Data {
+        guard rgb565.count == 25600 else { throw OLEDFrameEncodingError.cannotCreateContext }
+        let pixels = [UInt8](rgb565)
+        var rgb = Data(capacity: 38400)
+        for at in stride(from: 0, to: pixels.count, by: 2) {
+            let color = Int(pixels[at]) << 8 | Int(pixels[at+1])
+            rgb.append(contentsOf: [UInt8(((color >> 11) & 31) * 255 / 31),
+                UInt8(((color >> 5) & 63) * 255 / 63), UInt8((color & 31) * 255 / 31)])
+        }
+        guard let provider = CGDataProvider(data: rgb as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let image = CGImage(width: 160, height: 80, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: 480,
+                space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
+            throw OLEDFrameEncodingError.cannotCreateContext
+        }
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+            throw OLEDFrameEncodingError.cannotCreateContext
+        }
+        CGImageDestinationAddImage(destination, image, nil)
+        guard CGImageDestinationFinalize(destination) else { throw OLEDFrameEncodingError.cannotCreateContext }
+        return data as Data
+    }
+
+    struct PreparedFrames: Sendable {
+        let frames: [Data]
+        let previewPNG: Data
+        let sourceFrameCount: Int
+        let wasResized: Bool
+    }
+
+    static func adaptedFrames(at url: URL, maximumFrames: Int = AhaKeyCommand.oledMaxFramesPerMode) throws -> PreparedFrames {
+        try Task.checkCancellation()
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw OLEDFrameEncodingError.cannotCreateImageSource
+        }
+        let count = CGImageSourceGetCount(source)
+        let indices = try frameSelection(sourceCount: count, maximumFrames: maximumFrames)
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(AhaKeyCommand.oledWidth, AhaKeyCommand.oledHeight),
+            kCGImageSourceShouldCache: false, kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        var encoded: [Data] = [], previewPNG: Data?
+        encoded.reserveCapacity(indices.count)
+        for index in indices {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                guard let image = CGImageSourceCreateThumbnailAtIndex(source, index, options),
+                      image.dataProvider?.data != nil else {
+                    throw OLEDFrameEncodingError.cannotCreateImageSource
+                }
+                encoded.append(try encodeFrame(image))
+                if previewPNG == nil {
+                    let data = NSMutableData()
+                    guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else {
+                        throw OLEDFrameEncodingError.cannotCreateContext
+                    }
+                    CGImageDestinationAddImage(destination, image, nil)
+                    guard CGImageDestinationFinalize(destination) else { throw OLEDFrameEncodingError.cannotCreateContext }
+                    previewPNG = data as Data
+                }
+            }
+        }
+        try Task.checkCancellation()
+        guard let previewPNG else { throw OLEDFrameEncodingError.noFrames }
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] ?? [:]
+        let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        let resized = width > AhaKeyCommand.oledWidth || height > AhaKeyCommand.oledHeight || orientation != 1 ||
+            (sourceFileByteCount(at: url) ?? 0) > AhaKeyCommand.oledMaxSourceFileBytes
+        return PreparedFrames(frames: encoded, previewPNG: previewPNG, sourceFrameCount: count, wasResized: resized)
+    }
+
+    /// Keep the whole animation represented, including its first and last frame.
+    static func frameSelection(sourceCount: Int, maximumFrames: Int) throws -> [Int] {
+        guard sourceCount > 0 else { throw OLEDFrameEncodingError.noFrames }
+        guard (1...AhaKeyCommand.oledMaxFramesPerMode).contains(maximumFrames) else { throw OLEDFrameEncodingError.invalidTargetCapacity }
+        if sourceCount <= maximumFrames { return Array(0..<sourceCount) }
+        if maximumFrames == 1 { return [0] }
+        let steps = maximumFrames - 1, span = sourceCount - 1
+        let quotient = span / steps, remainder = span % steps
+        return (0..<maximumFrames).map { $0 * quotient + ($0 * remainder) / steps }
+    }
+
+    static func adaptedFrameCount(at url: URL, maximumFrames: Int = AhaKeyCommand.oledMaxFramesPerMode) throws -> Int {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) else {
+            throw OLEDFrameEncodingError.cannotCreateImageSource
+        }
+        return try frameSelection(sourceCount: CGImageSourceGetCount(source), maximumFrames: maximumFrames).count
+    }
     static func frameCount(at url: URL) -> Int {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return 0 }
         return CGImageSourceGetCount(source)
@@ -83,7 +179,7 @@ enum OLEDFrameEncoder {
         }
     }
 
-    static func frames(fromGIFAt url: URL) throws -> [Data] {
+    static func frames(fromGIFAt url: URL, maximumFrames: Int = AhaKeyCommand.oledMaxFramesPerMode) throws -> [Data] {
         try validateGIFSourceFileSize(at: url)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             throw OLEDFrameEncodingError.cannotCreateImageSource
@@ -93,8 +189,8 @@ enum OLEDFrameEncoder {
         guard count > 0 else {
             throw OLEDFrameEncodingError.noFrames
         }
-        guard count <= AhaKeyCommand.oledMaxFramesPerMode else {
-            throw OLEDFrameEncodingError.tooManyFrames(count: count, max: AhaKeyCommand.oledMaxFramesPerMode)
+        guard count <= maximumFrames else {
+            throw OLEDFrameEncodingError.tooManyFrames(count: count, max: maximumFrames)
         }
 
         var frames: [Data] = []

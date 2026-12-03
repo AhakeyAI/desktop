@@ -1,12 +1,19 @@
 import Foundation
+import AhaKeyConfigShared
 
 enum CursorHookHandler {
+    static func standardOutput(for switchState: Int?) -> String? {
+        switchState == 0 ? #"{"permission":"allow"}"# : nil
+    }
+
     static func handleToolPermission(hookEvent: String) {
         let stdinData = HookSupport.readAllStdinSilently()
+        _ = CursorPermissionsJsonLeverSync.removeLegacyGeneratedPermissionsIfSafe()
         let ctx = HookSupport.parseStdinContext(stdinData, label: "Cursor")
-        let request: [String: Any] = ["cmd": "permission", "value": Int(HookSupport.permissionLedValue)]
+        let request = WS3TaskMetadata.enrich(["cmd": "permission", "value": Int(HookSupport.permissionLedValue)],
+            client: .cursor, event: hookEvent, stdin: stdinData)
         let reply = HookSupport.sendJsonRequest(request, timeout: HookSupport.permissionRequestTimeout)
-        let switchState = HookSupport.switchStateValue(reply?["switchState"])
+        let switchState = HookSupport.approvalSwitchState(reply, client: .cursor)
         let isAuto = switchState == 0
 
         let permission = permissionForEvent(hookEvent, isAuto: isAuto)
@@ -29,6 +36,7 @@ enum CursorHookHandler {
            let str = String(data: data, encoding: .utf8) {
             print(str)
         }
+        // 未验证的自动条件按手动处理，并恢复此前的 Cursor 自动权限。
 
         let cursorDebug = HookSupport.buildCursorHookDebug(
             stdinData: stdinData,

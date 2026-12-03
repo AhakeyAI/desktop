@@ -1,0 +1,388 @@
+{
+  "date": "2026-10-30",
+  "clientBuild": "525",
+  "clientSource": "9824151c74e81a7c3afe4787b70259cf6ecbe4f7",
+  "firmwareSourceRechecked": "ed426c97d4aad9a20c1585d6b15125252b6caa49",
+  "before": {
+    "all19ResourcesDefault": true,
+    "resourceDraftStoreAbsent": true,
+    "presentationDraftAbsent": true,
+    "originalDraftPreferencesBackedUpPrivately": true
+  },
+  "uiBatchTargets": [
+    12,
+    13
+  ],
+  "prepared": [
+    {
+      "entry": 0,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 2809225787,
+      "wasResized": true
+    },
+    {
+      "entry": 1,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 3003185119,
+      "wasResized": false
+    },
+    {
+      "entry": 2,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 2410572313,
+      "wasResized": false
+    },
+    {
+      "entry": 3,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 3592901654,
+      "wasResized": false
+    },
+    {
+      "entry": 4,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 2250218115,
+      "wasResized": false
+    },
+    {
+      "entry": 5,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 488506107,
+      "wasResized": false
+    },
+    {
+      "entry": 6,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 2603489503,
+      "wasResized": false
+    },
+    {
+      "entry": 7,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 2473345663,
+      "wasResized": false
+    },
+    {
+      "entry": 8,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 3358531397,
+      "wasResized": false
+    },
+    {
+      "entry": 9,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 1481451401,
+      "wasResized": false
+    },
+    {
+      "entry": 10,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 1572767833,
+      "wasResized": false
+    },
+    {
+      "entry": 11,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 3877610397,
+      "wasResized": false
+    },
+    {
+      "entry": 12,
+      "frames": 8,
+      "sourceFrames": 9,
+      "bytes": 229376,
+      "crc32": 1039904684,
+      "wasResized": false
+    },
+    {
+      "entry": 13,
+      "frames": 12,
+      "sourceFrames": 13,
+      "bytes": 344064,
+      "crc32": 2938746853,
+      "wasResized": false
+    },
+    {
+      "entry": 14,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 3976757340,
+      "wasResized": false
+    },
+    {
+      "entry": 15,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 1398080495,
+      "wasResized": false
+    },
+    {
+      "entry": 16,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 3052676821,
+      "wasResized": false
+    },
+    {
+      "entry": 17,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 1553723579,
+      "wasResized": false
+    },
+    {
+      "entry": 18,
+      "frames": 1,
+      "sourceFrames": 1,
+      "bytes": 28672,
+      "crc32": 834914627,
+      "wasResized": false
+    }
+  ],
+  "autoAdaptationThroughRealFilePicker": {
+    "source9To8": true,
+    "source13To12": true,
+    "largePNG1600x800ToDevice": true
+  },
+  "max8": {
+    "nativeTransactionAndMetadataVerified": true,
+    "freshIndependentReconnectReadVerified": true,
+    "physicalVisualVerified": true,
+    "normalPowerCycleVerified": true,
+    "ownerVisualResult": "循环正常，无异常"
+  },
+  "max12": {
+    "nativeTransactionAndMetadataVerified": true,
+    "freshIndependentReconnectReadVerified": true,
+    "physicalVisualVerified": true,
+    "normalPowerCycleVerified": true,
+    "normalPowerCycleMetadataVerified": true,
+    "ownerVisualResult": "复测持续循环，未切到数字，无异常"
+  },
+  "unconfirmedTargetAtFirstCheckpoint": [
+    13
+  ],
+  "cleanupComplete": true,
+  "hostIdleSleepPreventedForTransfer": false,
+  "sleepFaultAcceptanceClaimed": false,
+  "fullMatrixComplete": false,
+  "next": "No temporary resource cleanup remains. Cancellation recovery without reboot is still FAIL for the previously tested07A8 candidate; newerK1 follow-up source exists but upload abort logic unchanged. Full fault/old-firmware matrix remains open.",
+  "checkpointAtUTC": "2026-10-30T05:36:44.013380+00:00",
+  "committedEntries": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18
+  ],
+  "activeBatch": [],
+  "remainingEntries": [],
+  "mode1NativeSuccessPopupVerified": true,
+  "mode2PersistedTransactionConfirmed": true,
+  "mode2NativeSuccessPopupVerified": true,
+  "currentUnconfirmedEntries": [],
+  "temporaryIdleSleepAssertionReleased": true,
+  "original15PreferenceValuesSemanticallyUnchanged": true,
+  "ciCheckpoint": {
+    "commit": "085f1cb41be70cd6293b655e6c602b4eb13abb98",
+    "run": 41007904832,
+    "result": "success",
+    "jobs": [
+      "macOS build/package",
+      "TypeScript SDK test/build",
+      "Windows Java test/package"
+    ]
+  },
+  "allFiveNativeSuccessPopupsVerified": true,
+  "all19FreshIndependentRead": {
+    "passed": true,
+    "brightness": 35,
+    "rawSHA256": "1f9659bdac1160d4abff065ee343eb28fdc8376f6ccd2f9d301d1527d8be8322",
+    "allValidWriteState2": true,
+    "allFrameCountsByteLengthsCRCMatch": true,
+    "readOnlyNoUploadOrRestore": true
+  },
+  "originalUserDraftCount": 3,
+  "verboseLoggingOff": true,
+  "agentConnectedAfterRead": true,
+  "physicalModeAfterRead": "Codex Mode3",
+  "postPowerCycle": {
+    "ownerConfirmedNormalPowerCycle": true,
+    "clientBuild": "526 diagnostic (resource backend unchanged)",
+    "sourceBase": "2b242e20",
+    "all19FrameCountsByteLengthsCRCMatch": true,
+    "brightness": 35,
+    "rawSHA256": "edd9568875bf8b8fc1258d4135049ae23fb179bb216c9b0eb76d4c867d5da382",
+    "noUploadOrRestoreDuringRead": true
+  },
+  "ownerConfirmedVisualEntries": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18
+  ],
+  "otherVisualObservations": {
+    "entry14": "Owner saw14 in timed sequence, but timed14→18 sequence not accepted as complete."
+  },
+  "timedSequenceAccepted": false,
+  "individualHolds": {
+    "15": "清晰稳定",
+    "16": "清晰稳定",
+    "17": "清晰稳定",
+    "18": "清晰稳定"
+  },
+  "fixedInputIsolationEnded": true,
+  "officialSocketRestored": true,
+  "lastIsolationCleanupFailure": null,
+  "allOriginal15PreferenceValuesStillUnchangedAfterBuild527": true,
+  "installedBuildNow": "528 / c6e70ac0",
+  "defaultModeCycle": {
+    "observed": "00 → 04 → 08",
+    "ownerConfirmed": true
+  },
+  "activeVisualPhase": null,
+  "workingCycleAwaitingOwnerConfirmation": false,
+  "workingModeCycle": {
+    "ownerConfirmedFirstSequence": true,
+    "firstSequence": "绿条动画 → 01 → 05 → 09",
+    "laterSequence": "03 → 07 → 11 → 15",
+    "laterSequenceMeaning": "Each mode completed-state resource; not accepted as fixed working-state stability proof.",
+    "physicalSwitchesObservedDuringFixedWindow": false,
+    "fixedWorkingStabilityAcrossModeSwitchesProven": false
+  },
+  "waitingModeCycle": {
+    "observed": "02 → 06 → 10 → 14",
+    "ownerConfirmed": true,
+    "physicalModeChangesRecordedDuringFixedWindow": true
+  },
+  "doneCycleAwaitingOwnerConfirmation": false,
+  "doneModeCycle": {
+    "ownerResponse": "正常了",
+    "observed": "03 → 07 → 11 → 15",
+    "physicalModeChangesRecordedDuringFixedWindow": true
+  },
+  "all19OwnerVisualConfirmed": true,
+  "resourceDraftStoreAbsentAfterCleanup": true,
+  "original15PreferencesSemanticallyUnchangedAfterCleanup": true,
+  "agentConnectedAfterCleanup": true,
+  "physicalModeAfterCleanup": "Mode4 (last owner test position)",
+  "cleanupIndependentRead": {
+    "entries": 19,
+    "allDefault": true,
+    "valid": false,
+    "writeState": 0,
+    "frames": 0,
+    "bytes": 0,
+    "crc32": 0,
+    "brightness": 35,
+    "readOnlyNoUploadOrRestore": true,
+    "rawSHA256": "155374f2405774603374e3eafb9d2ed6b19e5ae2d9db3c6b7a5cc4b6658ad6e9"
+  },
+  "cleanupNativeSuccessBatches": [
+    [
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18
+    ],
+    [
+      0,
+      1,
+      2,
+      3
+    ],
+    [
+      4,
+      5,
+      6,
+      7
+    ],
+    [
+      8,
+      9,
+      10,
+      11
+    ]
+  ],
+  "interruptionRetest": {
+    "firmware": "07a8df32",
+    "target": 18,
+    "phase": "owner-normal-restart-read-and-entry18-cleanup-complete",
+    "localTemporaryDraftPending": false,
+    "uploadActuallyStarted": true,
+    "completePacketTraceAvailable": false,
+    "readRecoveryWithoutKeyboardRestartPassed": false,
+    "readAttemptsFailed": 2,
+    "recoveryRead0x00Succeeded": true,
+    "recoveryRead0x83And0x9FRejectedStatus1": true,
+    "requiresKeyboardRestart": false,
+    "cleanupPendingEntry": null,
+    "receipt": "resource-cancel-new-firmware-2026-10-30.json",
+    "issueComment": "https://github.com/AhakeyAI/AhaKey-X1-hardware-source/issues/7#issuecomment-6519589952",
+    "normalRestartWasRequired": true,
+    "postRestartReadPassed": true,
+    "cleanupComplete": true,
+    "recoveryDate": "2026-11-02",
+    "recoveryReceipt": "resource-cancel-recovery-2026-11-02.json"
+  }
+}

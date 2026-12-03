@@ -26,7 +26,7 @@ enum AhaKeyModeSlot: Int, CaseIterable, Codable, Identifiable {
     }
 
     var name: String {
-        AhaKeyModeNameStore.load()[rawValue] ?? defaultName
+        defaultName
     }
 
     var subtitle: String {
@@ -68,17 +68,17 @@ enum AhaKeyModeSlot: Int, CaseIterable, Codable, Identifiable {
 enum AhaKeyModeNameStore {
     private static let key = "ahakey.mode.customNames.v1"
 
-    static func load() -> [Int: String] {
-        guard let data = UserDefaults.standard.data(forKey: key),
+    static func load(scope: StudioDeviceScope? = nil) -> [Int: String] {
+        guard let data = UserDefaults.standard.data(forKey: scope?.key(key) ?? key),
               let dict = try? JSONDecoder().decode([Int: String].self, from: data) else {
             return [:]
         }
         return dict
     }
 
-    static func save(_ names: [Int: String]) {
+    static func save(_ names: [Int: String], scope: StudioDeviceScope? = nil) {
         guard let data = try? JSONEncoder().encode(names) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        UserDefaults.standard.set(data, forKey: scope?.key(key) ?? key)
     }
 }
 
@@ -90,6 +90,7 @@ enum AhaKeyStudioPart: String, CaseIterable, Codable, Identifiable {
     case key3
     case key4
     case toggleSwitch
+    case modeButton
 
     var id: String { rawValue }
 
@@ -98,7 +99,7 @@ enum AhaKeyStudioPart: String, CaseIterable, Codable, Identifiable {
         case .lightBar:
             NSLocalizedString("灯条", comment: "")
         case .oledDisplay:
-            NSLocalizedString("LCD 屏幕", comment: "")
+            NSLocalizedString("屏幕画面", comment: "")
         case .key1:
             "Key 1"
         case .key2:
@@ -109,6 +110,8 @@ enum AhaKeyStudioPart: String, CaseIterable, Codable, Identifiable {
             "Key 4"
         case .toggleSwitch:
             NSLocalizedString("拨杆", comment: "")
+        case .modeButton:
+            NSLocalizedString("模式与待机", comment: "")
         }
     }
 
@@ -117,7 +120,7 @@ enum AhaKeyStudioPart: String, CaseIterable, Codable, Identifiable {
         case .lightBar:
             "AI 状态反馈"
         case .oledDisplay:
-            "动图显示"
+            NSLocalizedString("键盘切换模式时，LCD会先短暂显示按键描述，然后回到模式动图。", comment: "")
         case .key1:
             NSLocalizedString("语音键", comment: "")
         case .key2:
@@ -128,6 +131,8 @@ enum AhaKeyStudioPart: String, CaseIterable, Codable, Identifiable {
             NSLocalizedString("删除键", comment: "")
         case .toggleSwitch:
             NSLocalizedString("批准方式", comment: "")
+        case .modeButton:
+            NSLocalizedString("工作模式与全局待机", comment: "")
         }
     }
 
@@ -148,6 +153,8 @@ enum AhaKeyStudioPart: String, CaseIterable, Codable, Identifiable {
             "delete.left"
         case .toggleSwitch:
             "switch.2"
+        case .modeButton:
+            "arrow.triangle.2.circlepath"
         }
     }
 
@@ -347,6 +354,8 @@ struct ShortcutBinding: Codable, Equatable {
 }
 
 enum VoicePreset: String, CaseIterable, Codable, Identifiable {
+    case systemDictation
+    case ahaTypeCloud
     case macOSNative
     case typeless
     case wechat
@@ -364,15 +373,27 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
         self == .macOSNative || self == .claudeCode || self == .kimiCode
     }
 
-    /// Picker 中实际展示的选项（微信/豆包并入 Fn/Globe；旧 case 保留用于迁移）
+    /// System Consumer, App/AhaType and custom shortcuts. Legacy raw values
+    /// keep their old meaning; Fn/Globe is now nested under custom shortcuts.
     static var visibleCases: [VoicePreset] {
-        [.macOSNative, .typeless, .custom]
+        [.systemDictation, .ahaTypeCloud, .custom]
+    }
+
+    var usesAppTranscription: Bool { isMacOSNativeFamily || self == .ahaTypeCloud }
+    var pickerCategory: VoicePreset {
+        switch self {
+        case .typeless, .wechat, .doubao: return .custom
+        case .macOSNative, .claudeCode, .kimiCode: return .ahaTypeCloud
+        default: return self
+        }
     }
 
     var title: String {
         switch self {
-        case .macOSNative, .claudeCode, .kimiCode:
+        case .systemDictation:
             NSLocalizedString("macOS 原生转写", comment: "")
+        case .ahaTypeCloud, .macOSNative, .claudeCode, .kimiCode:
+            NSLocalizedString("AhaType 转写", comment: "")
         case .typeless:
             "Fn/Globe"
         case .wechat:
@@ -388,8 +409,10 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
 
     var detail: String {
         switch self {
-        case .macOSNative, .claudeCode, .kimiCode:
-            NSLocalizedString("调用苹果原生语音转写，识别完成后以 ⌘V 写回当前光标位置。适合 Claude Code、Kimi Code、Codex 等 CLI 终端及任意输入框。按一次开始，再按一次结束。", comment: "")
+        case .systemDictation:
+            NSLocalizedString("键盘发送 Consumer Voice，由 macOS 系统听写处理。需先在系统中开启听写。", comment: "")
+        case .ahaTypeCloud, .macOSNative, .claudeCode, .kimiCode:
+            NSLocalizedString("F18 触发 Studio 本地转写。可分别为短按和长按开启云端整理。", comment: "")
         case .typeless:
             NSLocalizedString("预设对应快捷键：Typeless/微信语音/豆包输入法内仍选 Fn/Globe。本 Studio 使用 F19 作为 Fn 触发键；按下后向系统注入「按住 Fn」。旧版 F18 仍会兼容监听。请授予输入监控与辅助功能。", comment: "")
         case .wechat:
@@ -399,7 +422,7 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
         case .codex:
             NSLocalizedString("规划中，保留入口。", comment: "")
         case .custom:
-            NSLocalizedString("直接自己指定底层快捷键。", comment: "")
+            NSLocalizedString("支持 Fn/Globe（F19）和其他快捷键，可用于 Typeless、微信语音等输入法。", comment: "")
         }
     }
 
@@ -414,6 +437,8 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
 
     var defaultBinding: ShortcutBinding {
         switch self {
+        case .systemDictation, .ahaTypeCloud:
+            ShortcutBinding(keyCode: HIDUsage.f18)
         case .macOSNative:
             ShortcutBinding(keyCode: HIDUsage.f18)
         case .typeless:
@@ -503,6 +528,28 @@ enum LightEffectStyle: String, CaseIterable, Codable, Identifiable {
     case approvalWait
 
     var id: String { rawValue }
+
+    var symbolName: String {
+        switch self {
+        case .off: "power"
+        case .middleLight: "circle.fill"
+        case .singleMove: "arrow.left.and.right"
+        case .breathing: "wind"
+        case .rainbowMove: "paintpalette"
+        case .rainbowWave: "waveform"
+        case .rainbowWaveSlow: "tortoise"
+        case .typingRipple: "keyboard"
+        case .comet: "sparkle"
+        case .scanBar: "viewfinder"
+        case .pulseCenter: "dot.radiowaves.left.and.right"
+        case .warningBlink: "exclamationmark.triangle"
+        case .successSweep: "checkmark.circle"
+        case .blueThinking: "brain"
+        case .lowBattery: "battery.25"
+        case .chargingFlow: "bolt.fill"
+        case .approvalWait: "hourglass"
+        }
+    }
 
     var isAnimated: Bool {
         switch self {
@@ -798,19 +845,22 @@ struct AhaKeyKeyDraft: Codable, Equatable, Identifiable {
     var macro: [MacroStep]
     var description: String
     var voicePreset: VoicePreset?
+    var voiceProcessingPolicy: VoiceProcessingPolicy?
 
     init(
         role: AhaKeyKeyRole,
         shortcut: ShortcutBinding,
         macro: [MacroStep] = [],
         description: String,
-        voicePreset: VoicePreset? = nil
+        voicePreset: VoicePreset? = nil,
+        voiceProcessingPolicy: VoiceProcessingPolicy? = nil
     ) {
         self.role = role
         self.shortcut = shortcut
         self.macro = macro
         self.description = description
         self.voicePreset = voicePreset
+        self.voiceProcessingPolicy = voiceProcessingPolicy
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -819,6 +869,7 @@ struct AhaKeyKeyDraft: Codable, Equatable, Identifiable {
         case macro
         case description
         case voicePreset
+        case voiceProcessingPolicy
     }
 
     init(from decoder: Decoder) throws {
@@ -828,6 +879,7 @@ struct AhaKeyKeyDraft: Codable, Equatable, Identifiable {
         self.macro = try c.decodeIfPresent([MacroStep].self, forKey: .macro) ?? []
         self.description = try c.decode(String.self, forKey: .description)
         self.voicePreset = try c.decodeIfPresent(VoicePreset.self, forKey: .voicePreset)
+        self.voiceProcessingPolicy = try c.decodeIfPresent(VoiceProcessingPolicy.self, forKey: .voiceProcessingPolicy)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -839,6 +891,7 @@ struct AhaKeyKeyDraft: Codable, Equatable, Identifiable {
         }
         try c.encode(description, forKey: .description)
         try c.encodeIfPresent(voicePreset, forKey: .voicePreset)
+        try c.encodeIfPresent(voiceProcessingPolicy, forKey: .voiceProcessingPolicy)
     }
 
     var id: Int { role.rawValue }
@@ -849,8 +902,8 @@ struct AhaKeyKeyDraft: Codable, Equatable, Identifiable {
     var usesMacro: Bool { !macro.isEmpty }
 
     var displaySummary: String {
-        if role == .voice, let voicePreset {
-            return voicePreset.title
+        if role == .voice, voicePreset == .systemDictation {
+            return "Consumer Voice"
         }
         if usesMacro {
             return "宏：\(macro.displaySummary)"
@@ -985,7 +1038,7 @@ struct AhaKeyModeDraft: Codable, Equatable, Identifiable {
     ]
 
     static func `default`(for mode: AhaKeyModeSlot) -> AhaKeyModeDraft {
-        let voicePreset: VoicePreset = .macOSNative
+        let voicePreset: VoicePreset = .systemDictation
         let approveShortcut: ShortcutBinding
         let rejectShortcut: ShortcutBinding
         var rejectMacro: [MacroStep] = []
@@ -1076,37 +1129,47 @@ enum AhaKeyStudioStore {
     /// 最近一次经固件确认写入键盘的配置，作为"未同步改动"的基线；重启后据此恢复未下发计数。
     private static let syncedKey = "ahakey.studio.synced.v1"
 
-    static func load(from defaults: UserDefaults = .standard) -> AhaKeyStudioDraft? {
-        decode(forKey: key, from: defaults)
+    /// Keep `modes` at the root so existing draft decoders can still read it.
+    /// Template upgrades apply to untagged legacy data, never to a new user save.
+    private struct StoredDraft: Codable {
+        let modes: [AhaKeyModeDraft]
+        let legacyTemplateMigrationVersion: Int?
     }
 
-    static func save(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard) {
-        encode(draft, forKey: key, to: defaults)
+    static func load(from defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) -> AhaKeyStudioDraft? {
+        decode(forKey: scope?.key(key) ?? key, from: defaults)
+    }
+
+    static func save(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
+        encode(draft, forKey: scope?.key(key) ?? key, to: defaults)
     }
 
     /// 未记录过基线（首次安装或从旧版本升级）时返回 nil，由调用方决定回退值。
-    static func loadSynced(from defaults: UserDefaults = .standard) -> AhaKeyStudioDraft? {
-        decode(forKey: syncedKey, from: defaults)
+    static func loadSynced(from defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) -> AhaKeyStudioDraft? {
+        decode(forKey: scope?.key(syncedKey) ?? syncedKey, from: defaults)
     }
 
-    static func saveSynced(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard) {
-        encode(draft, forKey: syncedKey, to: defaults)
+    static func saveSynced(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
+        encode(draft, forKey: scope?.key(syncedKey) ?? syncedKey, to: defaults)
     }
 
     private static func decode(forKey key: String, from defaults: UserDefaults) -> AhaKeyStudioDraft? {
         guard let data = defaults.data(forKey: key),
-              var draft = try? JSONDecoder().decode(AhaKeyStudioDraft.self, from: data) else {
+              let stored = try? JSONDecoder().decode(StoredDraft.self, from: data) else {
             return nil
         }
+        var draft = AhaKeyStudioDraft(modes: stored.modes)
         let existingSlots = Set(draft.modes.map(\.mode))
         for slot in AhaKeyModeSlot.allCases where !existingSlots.contains(slot) {
             draft.modes.append(AhaKeyModeDraft.default(for: slot))
         }
-        return migratedDraft(from: draft)
+        return (stored.legacyTemplateMigrationVersion ?? 0) >= 1
+            ? repairedDraft(from: draft) : migratedDraft(from: draft)
     }
 
     private static func encode(_ draft: AhaKeyStudioDraft, forKey key: String, to defaults: UserDefaults) {
-        guard let data = try? JSONEncoder().encode(draft) else { return }
+        let stored = StoredDraft(modes: draft.modes, legacyTemplateMigrationVersion: 1)
+        guard let data = try? JSONEncoder().encode(stored) else { return }
         defaults.set(data, forKey: key)
     }
 
@@ -1215,25 +1278,6 @@ enum AhaKeyStudioStore {
             if legacyOLEDStatusLines.contains(modeDraft.oled.statusLine) {
                 modeDraft.oled.statusLine = AhaKeyOLEDDraft.default(for: mode).statusLine
             }
-            // 上传中途退出/崩溃（含 ≤0.2.3 卡死后重启）：状态行停在「正在上传…」，改为可执行的恢复提示并标记待重传。
-            if modeDraft.oled.statusLine.hasPrefix(AhaKeyOLEDDraft.uploadInProgressStatusPrefix) {
-                modeDraft.oled.statusLine = AhaKeyOLEDDraft.interruptedUploadStatusLine
-                modeDraft.oled.needsDeviceUpload = true
-            }
-
-            // LCD 素材路径自愈：用户没选过自定义 GIF（为 nil）或引用的是旧 bundle 路径时，
-            // 刷成当前构建下内置 GIF 的绝对路径；用户自选的外部路径原样保留。
-            if let bundled = DefaultOLEDAssets.bundledAssetPath(for: mode) {
-                if modeDraft.oled.localAssetPath == nil
-                    || (modeDraft.oled.localAssetPath.map(DefaultOLEDAssets.isBundledPath) ?? false)
-                {
-                    modeDraft.oled.localAssetPath = bundled
-                }
-            } else if let existing = modeDraft.oled.localAssetPath,
-                      DefaultOLEDAssets.isBundledPath(existing) {
-                modeDraft.oled.localAssetPath = nil
-            }
-
             var voiceKey = modeDraft.key(for: .voice)
             if voiceKey.voicePreset == .wechat || voiceKey.voicePreset == .doubao {
                 voiceKey.voicePreset = .typeless
@@ -1294,7 +1338,8 @@ enum AhaKeyStudioStore {
 
                 var rejectKey = modeDraft.key(for: .reject)
                 if rejectKey.shortcut == legacyRejectBinding,
-                   legacyRejectDescriptions.contains(rejectKey.description)
+                   legacyRejectDescriptions.contains(rejectKey.description),
+                   rejectKey.macro.isEmpty
                 {
                     let targetReject = target.key(for: .reject)
                     rejectKey.shortcut = targetReject.shortcut
@@ -1346,8 +1391,9 @@ enum AhaKeyStudioStore {
                 }
             }
 
-            // Mode 1（Cursor）取消键为「单键 Backspace」HID 快捷键。若草稿里仍残留非空 macro（例如从其它 mode 误带、或 UI 曾切宏后未清干净），
-            // `usesMacro` 会为 true，全量同步会走 0x74 覆盖 0x73，设备表现与界面上的 ⌫ 不一致（ble-comm 里可见「取消键 宏: …」）。
+            // Upgrade the recognizable plain shortcut template only. A macro
+            // may intentionally keep Backspace as its fallback shortcut; that
+            // is also what the editor creates when switching the default to Macro.
             if mode == .mode1 {
                 let oldDefaultApprove = ShortcutBinding(modifiers: [.command], keyCode: HIDUsage.enter)
                 let oldDefaultReject = ShortcutBinding(modifiers: [.command], keyCode: HIDUsage.backspace)
@@ -1368,20 +1414,40 @@ enum AhaKeyStudioStore {
                     reject1.macro = t.key(for: .reject).macro
                     modeDraft.updateKey(reject1)
                 }
-
-                reject1 = modeDraft.key(for: .reject)
-                let defaultCursorReject = AhaKeyModeDraft.default(for: .mode1).key(for: .reject)
-                if !reject1.macro.isEmpty,
-                   reject1.shortcut == defaultCursorReject.shortcut
-                {
-                    reject1.macro = []
-                    modeDraft.updateKey(reject1)
-                }
             }
 
             next.updateMode(modeDraft)
         }
 
+        return repairedDraft(from: next)
+    }
+
+    /// Runtime repairs must still run after template migration has completed.
+    private static func repairedDraft(from draft: AhaKeyStudioDraft) -> AhaKeyStudioDraft {
+        var next = draft
+        for mode in AhaKeyModeSlot.allCases {
+            var modeDraft = next.draft(for: mode)
+            // 上传中途退出/崩溃（含 ≤0.2.3 卡死后重启）：状态行停在「正在上传…」，改为可执行的恢复提示并标记待重传。
+            if modeDraft.oled.statusLine.hasPrefix(AhaKeyOLEDDraft.uploadInProgressStatusPrefix) {
+                modeDraft.oled.statusLine = AhaKeyOLEDDraft.interruptedUploadStatusLine
+                modeDraft.oled.needsDeviceUpload = true
+            }
+
+            // LCD 素材路径自愈：用户没选过自定义 GIF（为 nil）或引用的是旧 bundle 路径时，
+            // 刷成当前构建下内置 GIF 的绝对路径；用户自选的外部路径原样保留。
+            if let bundled = DefaultOLEDAssets.bundledAssetPath(for: mode) {
+                if modeDraft.oled.localAssetPath == nil
+                    || (modeDraft.oled.localAssetPath.map(DefaultOLEDAssets.isBundledPath) ?? false)
+                {
+                    modeDraft.oled.localAssetPath = bundled
+                }
+            } else if let existing = modeDraft.oled.localAssetPath,
+                      DefaultOLEDAssets.isBundledPath(existing) {
+                modeDraft.oled.localAssetPath = nil
+            }
+
+            next.updateMode(modeDraft)
+        }
         return next
     }
 }

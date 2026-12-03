@@ -4,7 +4,7 @@ import AhaKeyConfigShared
 enum CodexHookHandler {
     /// 事件级依赖（测试注入点）。生产默认全部转发 `HookSupport`；测试可替换为 fake/recording
     /// 实现，从而真实驱动 `CodexSessionStart` 与 `CodexPermissionRequest` 两条事件路径，
-    /// 而不触碰用户 socket、诊断日志或真实 `~/.codex/config.toml`。Hook 协议语义不变。
+    /// 而不触碰用户 socket、诊断日志或真实配置。PreToolUse 仅同步任务状态，不改动用户审批链路。
     struct Dependencies {
         var readStdin: () -> Data
         var parseContext: (Data, String) -> [String: Any]
@@ -15,8 +15,10 @@ enum CodexHookHandler {
             String, String, [String: Any], [String: Any]?, Int?, Bool, String?, String?, [String: Any]?, String?, [String: Any]?
         ) -> Void
         var writeStdout: (String) -> Void
-        /// 唯一 policy seam：值为「拨杆是否自动档」。
-        var policySink: (Bool) -> Void
+        /// Regression seam: Hook events must never invoke a policy writer.
+        var preparePolicy: () -> Void
+        var approvalControlDirectory: URL = ApprovalAutomationControl.productionDirectory
+        var recordFixedEntryEvent: (String, [String: Any]) -> Void = { _, _ in }
 
         static let production = Dependencies(
             readStdin: { HookSupport.readAllStdinSilently() },
@@ -41,24 +43,18 @@ enum CodexHookHandler {
                 )
             },
             writeStdout: { print($0) },
-            policySink: { CodexConfigLeverSync.apply(switchStateAuto: $0) }
+            preparePolicy: {}
         )
     }
 
     /// 测试可整体替换；生产为 `Dependencies.production`。
     static var dependencies = Dependencies.production
 
-    /// 两个 Hook 事件共用的唯一接线：把观测到的拨杆状态交给 typed policy seam。
-    /// 返回是否观测到状态（与旧语义一致：nil 时不触碰 config）。
-    @discardableResult
-    private static func syncPolicy(switchState: Int?) -> Bool {
-        guard let switchState else { return false }
-        dependencies.policySink(switchState == 0)
-        return true
-    }
     static func handleState(stateValue: UInt8) {
         let stdinData = dependencies.readStdin()
         let ctx = dependencies.parseContext(stdinData, "Codex")
+        let agentEvent = codexAgentEventName(forStateValue: stateValue)
+        dependencies.recordFixedEntryEvent(String(agentEvent.dropFirst("Codex".count)), ctx)
         let plan = CodexHookStatePlan.make(stateValue: stateValue)
         var request: [String: Any] = [
             "cmd": plan.command == .state ? "state" : "state_with_reset",
@@ -70,49 +66,44 @@ enum CodexHookHandler {
         if let delayMilliseconds = plan.delayMilliseconds {
             request["delayMs"] = delayMilliseconds
         }
+        request = WS3TaskMetadata.enrich(request, client: .codex,
+            event: agentEvent, stdin: stdinData)
         let reply = dependencies.sendRequest(request, HookSupport.stateRequestTimeout)
         let switchState = HookSupport.switchStateValue(reply?["switchState"])
 
-        // SessionStart 时把拨杆状态写入顶层 approval_policy：
-        // Codex 在会话开始即读取审批策略，之后才会决定是否触发 PermissionRequest，
-        // 必须在这里同步才能让"自动/手动"在本次会话生效。
-        // 注意：`cmd: "state"` 的回包不带 switchState（见 AhaKeyAgent.handleJsonCommand），
-        // 必须单独发 `status` 查询拨杆的真实状态。
-        if stateValue == 4 {
-            let statusReply = dependencies.sendRequest(["cmd": "status"], HookSupport.stateRequestTimeout)
-            syncPolicy(switchState: HookSupport.switchStateValue(statusReply?["switchState"]))
-        }
+        let output: [String: Any] = [:]
+        // A missing AhaKey grant is not a denial. Codex retains its original
+        // approval policy; only a real PermissionRequest can receive our grant.
 
         dependencies.appendHookLog(
             ctx["hook_event_name"] as? String,
-            codexAgentEventName(forStateValue: stateValue),
+            agentEvent,
             stateValue,
             ctx,
             reply,
             switchState,
-            nil
+            "pass_through"
         )
-        dependencies.writeStdout("{}")
+        if let data = try? JSONSerialization.data(withJSONObject: output),
+           let json = String(data: data, encoding: .utf8) {
+            dependencies.writeStdout(json)
+        }
     }
 
     static func handlePermissionRequest() {
         let stdinData = dependencies.readStdin()
         let ctx = dependencies.parseContext(stdinData, "Codex")
-        let request: [String: Any] = ["cmd": "permission", "value": Int(HookSupport.permissionLedValue)]
+        dependencies.recordFixedEntryEvent("PermissionRequest", ctx)
+        let request = WS3TaskMetadata.enrich(["cmd": "permission", "value": Int(HookSupport.permissionLedValue)],
+            client: .codex, event: "PermissionRequest", stdin: stdinData)
         let reply = dependencies.sendRequest(request, HookSupport.permissionRequestTimeout)
-        let switchState = HookSupport.switchStateValue(reply?["switchState"])
+        let switchState = HookSupport.approvalSwitchState(reply, client: .codex, controlDirectory: dependencies.approvalControlDirectory)
         let isAuto = switchState == 0
-
-        syncPolicy(switchState: switchState)
 
         if !isAuto {
             dependencies.emitPermissionStderr("Codex", "PermissionRequest", reply, switchState)
         }
 
-        var hookOut: [String: Any] = ["hookEventName": "PermissionRequest"]
-        if isAuto {
-            hookOut["decision"] = ["behavior": "allow"]
-        }
         dependencies.appendHookLog(
             "PermissionRequest",
             "CodexPermissionRequest",
@@ -122,7 +113,7 @@ enum CodexHookHandler {
             switchState,
             isAuto ? "allow" : "pass_through"
         )
-        let out: [String: Any] = ["hookSpecificOutput": hookOut]
+        let out = CodexHookApproval.permissionRequestOutput(verifiedAuto: isAuto)
         if let data = try? JSONSerialization.data(withJSONObject: out, options: []),
            let str = String(data: data, encoding: .utf8) {
             dependencies.writeStdout(str)

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Kimi 配置文件位置。
 ///
@@ -44,7 +45,7 @@ public enum KimiConfigLocation {
 }
 
 /// 将键盘拨杆与 Kimi Code CLI 顶层 **`default_permission_mode`** 对齐：
-/// **自动档 → `"yolo"`**，**手动档 → `"manual"`**。
+/// **自动档 → `"auto"`**，**手动档 → `"manual"`**。
 ///
 /// Kimi Code CLI 的事实边界（2.2.0 实测 + 源码）：
 /// - `PreToolUse` hook 只认 `permissionDecision = "deny"`，返回 allow 不会跳过审批弹窗，
@@ -60,17 +61,17 @@ public enum KimiPermissionModeSync {
 
     enum PermissionMode: String {
         case manual
-        case yolo
+        case auto
 
         static func forLever(switchStateAuto: Bool) -> PermissionMode {
-            switchStateAuto ? .yolo : .manual
+            switchStateAuto ? .auto : .manual
         }
 
         /// 已满足该档位、无需改写的现有取值。
         var satisfiedBy: Set<String> {
             switch self {
             case .manual: return ["manual"]
-            case .yolo: return ["yolo", "auto"]
+            case .auto: return ["auto"]
             }
         }
     }
@@ -84,6 +85,7 @@ public enum KimiPermissionModeSync {
         case writeFailed
         case duplicateKey
         case unsupportedSyntax(reason: String)
+        case conflict
     }
 
     @discardableResult
@@ -124,17 +126,58 @@ public enum KimiPermissionModeSync {
         return nil
     }
 
-    private static func write(_ bytes: [UInt8], to url: URL) -> Bool {
+    /// Restore only this scalar. Provider credentials and unrelated edits remain untouched.
+    static func replaceMode(_ mode: String?, expecting expected: String?, configURL: URL) -> Outcome {
+        guard mode == nil || ["manual", "yolo", "auto"].contains(mode!) else {
+            return .unsupportedSyntax(reason: "unknown permission mode")
+        }
+        guard let data = FileManager.default.contents(atPath: configURL.path),
+              let text = String(data: data, encoding: .utf8) else { return .unreadableConfig }
+        let bytes = Array(data)
+        switch TomlPolicyLocator.locate(bytes, key: key) {
+        case .duplicate: return .duplicateKey
+        case .unsupported(let reason): return .unsupportedSyntax(reason: reason)
+        case .existingScalar(let range, let decoded):
+            guard decoded == expected else { return .conflict }
+            guard decoded != mode else { return .alreadyDesired }
+            var output = bytes
+            if let mode {
+                output.replaceSubrange(range, with: Array("\"\(mode)\"".utf8))
+            } else {
+                guard let statements = try? TomlPolicyLocator.statements(in: text),
+                      let statement = statements.first(where: {
+                          if case .assignment(let path) = $0.kind {
+                              return path == [key] && $0.range.contains(range.lowerBound)
+                          }
+                          return false
+                      }) else { return .unsupportedSyntax(reason: "missing root assignment") }
+                // Keep any trailing user comment and the original newline.
+                output.removeSubrange(statement.range.lowerBound..<range.upperBound)
+            }
+            return write(output, to: configURL) ? .replaced : .writeFailed
+        case .absent(let offset, let before, let after):
+            guard expected == nil else { return .conflict }
+            guard let mode else { return .alreadyDesired }
+            var output = bytes
+            output.insert(contentsOf: before + Array("\(key) = \"\(mode)\"".utf8) + after, at: offset)
+            return write(output, to: configURL) ? .inserted : .writeFailed
+        }
+    }
+
+    static func write(_ bytes: [UInt8], to url: URL) -> Bool {
         let fm = FileManager.default
-        let permissions = (try? fm.attributesOfItem(atPath: url.path))?[.posixPermissions]
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".ahakey-policy-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: temporary) }
         do {
-            try Data(bytes).write(to: url, options: .atomic)
+            let attributes = try fm.attributesOfItem(atPath: url.path)
+            guard let permissions = attributes[.posixPermissions] as? NSNumber else { return false }
+            // The temporary file is private before any credentials are written.
+            guard fm.createFile(atPath: temporary.path, contents: Data(bytes),
+                                attributes: [.posixPermissions: 0o600]) else { return false }
+            try fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: temporary.path)
+            guard rename(temporary.path, url.path) == 0 else { return false }
         } catch {
             return false
-        }
-        // 原子写会新建文件并按 umask 赋权；恢复原权限，避免把 0600 的凭据文件放宽为 0644。
-        if let permissions {
-            try? fm.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
         }
         return true
     }

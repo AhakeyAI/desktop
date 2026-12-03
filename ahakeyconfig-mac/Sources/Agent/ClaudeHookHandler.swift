@@ -1,11 +1,13 @@
 import Foundation
+import AhaKeyConfigShared
 
 enum ClaudeHookHandler {
     static func handlePreToolUse() {
         let stdinData = HookSupport.readAllStdinSilently()
         let ctx = HookSupport.parseStdinContext(stdinData, label: "Claude")
         // Desktop hosts permission prompts through canUseTool. Decide before that callback runs.
-        let request: [String: Any] = ["cmd": "permission", "value": 3]
+        let request = WS3TaskMetadata.enrich(["cmd": "permission", "value": 3],
+            client: .claude, event: "PreToolUse", stdin: stdinData)
         let reply = HookSupport.sendJsonRequest(request, timeout: HookSupport.permissionRequestTimeout)
         let switchState = effectiveSwitchState(reply)
         let isAuto = switchState == 0
@@ -28,8 +30,8 @@ enum ClaudeHookHandler {
         )
     }
 
-    static func preToolUseOutput(reply: [String: Any]?) -> [String: Any]? {
-        guard effectiveSwitchState(reply) == 0 else { return nil }
+    static func preToolUseOutput(reply: [String: Any]?, controlDirectory: URL = ApprovalAutomationControl.productionDirectory) -> [String: Any]? {
+        guard effectiveSwitchState(reply, controlDirectory: controlDirectory) == 0 else { return nil }
         return [
             "hookSpecificOutput": [
                 "hookEventName": "PreToolUse",
@@ -38,21 +40,15 @@ enum ClaudeHookHandler {
         ]
     }
 
-    private static func effectiveSwitchState(_ reply: [String: Any]?) -> Int? {
-        guard let reply else { return nil }
-        // Older Agents may return a cached GPIO value after a failed BLE query.
-        // Only the current Agent's explicitly verified physical auto state may allow.
-        guard HookSupport.intValue(reply["approvalPolicyVersion"]) == 1,
-              let physicalSwitch = HookSupport.switchStateValue(reply["physicalSwitchState"]),
-              HookSupport.switchStateValue(reply["switchState"]) == physicalSwitch else { return nil }
-        if physicalSwitch == 0, HookSupport.boolValue(reply["approvalAutoVerified"]) != true { return nil }
-        return physicalSwitch
+    private static func effectiveSwitchState(_ reply: [String: Any]?, controlDirectory: URL = ApprovalAutomationControl.productionDirectory) -> Int? {
+        HookSupport.approvalSwitchState(reply, client: .claude, controlDirectory: controlDirectory)
     }
 
     static func handlePermissionRequest() {
         let stdinData = HookSupport.readAllStdinSilently()
         let ctx = HookSupport.parseStdinContext(stdinData, label: "Claude")
-        let request: [String: Any] = ["cmd": "permission", "value": Int(HookSupport.permissionLedValue)]
+        let request = WS3TaskMetadata.enrich(["cmd": "permission", "value": Int(HookSupport.permissionLedValue)],
+            client: .claude, event: "PermissionRequest", stdin: stdinData)
         let reply = HookSupport.sendJsonRequest(request, timeout: HookSupport.permissionRequestTimeout)
         let switchState = effectiveSwitchState(reply)
         let isAuto = switchState == 0
@@ -90,11 +86,14 @@ enum ClaudeHookHandler {
         )
     }
 
-    static func permissionRequestOutput(reply: [String: Any]?) -> [String: Any] {
-        [
+    static func permissionRequestOutput(reply: [String: Any]?, controlDirectory: URL = ApprovalAutomationControl.productionDirectory) -> [String: Any] {
+        // PermissionRequest supports allow/deny only. No decision preserves
+        // Claude's own approval flow for manual, paused or unverified states.
+        guard effectiveSwitchState(reply, controlDirectory: controlDirectory) == 0 else { return [:] }
+        return [
             "hookSpecificOutput": [
                 "hookEventName": "PermissionRequest",
-                "decision": ["behavior": effectiveSwitchState(reply) == 0 ? "allow" : "ask"],
+                "decision": ["behavior": "allow"],
             ],
         ]
     }

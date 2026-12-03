@@ -77,8 +77,8 @@ final class KimiPermissionModeSyncTests: XCTestCase {
         let url = try writeFixture(original)
 
         XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: true, configURL: url), .replaced)
-        XCTAssertEqual(try text(of: url), original.replacingOccurrences(of: "\"manual\"", with: "\"yolo\""))
-        XCTAssertEqual(KimiPermissionModeSync.configuredMode(configURL: url), "yolo")
+        XCTAssertEqual(try text(of: url), original.replacingOccurrences(of: "\"manual\"", with: "\"auto\""))
+        XCTAssertEqual(KimiPermissionModeSync.configuredMode(configURL: url), "auto")
 
         XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: false, configURL: url), .replaced)
         XCTAssertEqual(try text(of: url), original)
@@ -88,7 +88,7 @@ final class KimiPermissionModeSyncTests: XCTestCase {
     func testMissingKeyIsInsertedBeforeFirstTable() throws {
         let url = try writeFixture("telemetry = true\n\n[[hooks]]\nevent = \"Stop\"\n")
         XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: true, configURL: url), .inserted)
-        XCTAssertEqual(try text(of: url), "telemetry = true\n\ndefault_permission_mode = \"yolo\"\n[[hooks]]\nevent = \"Stop\"\n")
+        XCTAssertEqual(try text(of: url), "telemetry = true\n\ndefault_permission_mode = \"auto\"\n[[hooks]]\nevent = \"Stop\"\n")
     }
 
     func testUserChosenAutoModeSatisfiesAutoDial() throws {
@@ -114,7 +114,7 @@ final class KimiPermissionModeSyncTests: XCTestCase {
         )
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("absent.toml").path))
 
-        let duplicate = "default_permission_mode = \"manual\"\ndefault_permission_mode = \"yolo\"\n"
+        let duplicate = "default_permission_mode = \"manual\"\ndefault_permission_mode = \"auto\"\n"
         let url = try writeFixture(duplicate)
         XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: true, configURL: url), .duplicateKey)
         XCTAssertEqual(try text(of: url), duplicate)
