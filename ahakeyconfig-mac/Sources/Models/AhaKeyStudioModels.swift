@@ -26,7 +26,7 @@ enum AhaKeyModeSlot: Int, CaseIterable, Codable, Identifiable {
     }
 
     var name: String {
-        AhaKeyModeNameStore.load()[rawValue] ?? defaultName
+        defaultName
     }
 
     var subtitle: String {
@@ -68,17 +68,17 @@ enum AhaKeyModeSlot: Int, CaseIterable, Codable, Identifiable {
 enum AhaKeyModeNameStore {
     private static let key = "ahakey.mode.customNames.v1"
 
-    static func load() -> [Int: String] {
-        guard let data = UserDefaults.standard.data(forKey: key),
+    static func load(scope: StudioDeviceScope? = nil) -> [Int: String] {
+        guard let data = UserDefaults.standard.data(forKey: scope?.key(key) ?? key),
               let dict = try? JSONDecoder().decode([Int: String].self, from: data) else {
             return [:]
         }
         return dict
     }
 
-    static func save(_ names: [Int: String]) {
+    static func save(_ names: [Int: String], scope: StudioDeviceScope? = nil) {
         guard let data = try? JSONEncoder().encode(names) else { return }
-        UserDefaults.standard.set(data, forKey: key)
+        UserDefaults.standard.set(data, forKey: scope?.key(key) ?? key)
     }
 }
 
@@ -383,6 +383,7 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
     var pickerCategory: VoicePreset {
         switch self {
         case .typeless, .wechat, .doubao: return .custom
+        case .macOSNative, .claudeCode, .kimiCode: return .ahaTypeCloud
         default: return self
         }
     }
@@ -391,10 +392,8 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
         switch self {
         case .systemDictation:
             NSLocalizedString("macOS 原生转写", comment: "")
-        case .ahaTypeCloud:
-            NSLocalizedString("AhaType 云端转写", comment: "")
-        case .macOSNative, .claudeCode, .kimiCode:
-            NSLocalizedString("App 本地转写", comment: "")
+        case .ahaTypeCloud, .macOSNative, .claudeCode, .kimiCode:
+            NSLocalizedString("AhaType 转写", comment: "")
         case .typeless:
             "Fn/Globe"
         case .wechat:
@@ -411,11 +410,9 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
     var detail: String {
         switch self {
         case .systemDictation:
-            NSLocalizedString("出厂默认：键盘发送 Consumer 事件，由 macOS 系统听写处理。需在系统中启用听写。", comment: "")
-        case .ahaTypeCloud:
-            NSLocalizedString("Mac 本地识别，AhaType 云端整理后回填。需要登录、开启 AhaType，并保持客户端运行。兼容设备优先使用新版转写；旧系统或缺少模型时沿用原转写，可能将“换行”等词作为口令。", comment: "")
-        case .macOSNative, .claudeCode, .kimiCode:
-            NSLocalizedString("调用苹果原生语音转写，结束后回填当前输入框。兼容设备优先使用新版转写；旧系统或缺少模型时沿用原转写，可能将“换行”等词作为口令。", comment: "")
+            NSLocalizedString("键盘发送 Consumer Voice，由 macOS 系统听写处理。需先在系统中开启听写。", comment: "")
+        case .ahaTypeCloud, .macOSNative, .claudeCode, .kimiCode:
+            NSLocalizedString("F18 触发 Studio 本地转写。可分别为短按和长按开启云端整理。", comment: "")
         case .typeless:
             NSLocalizedString("预设对应快捷键：Typeless/微信语音/豆包输入法内仍选 Fn/Globe。本 Studio 使用 F19 作为 Fn 触发键；按下后向系统注入「按住 Fn」。旧版 F18 仍会兼容监听。请授予输入监控与辅助功能。", comment: "")
         case .wechat:
@@ -425,7 +422,7 @@ enum VoicePreset: String, CaseIterable, Codable, Identifiable {
         case .codex:
             NSLocalizedString("规划中，保留入口。", comment: "")
         case .custom:
-            NSLocalizedString("默认 Fn/Globe，可修改为其他快捷键，适用于豆包、Typeless 等输入法。", comment: "")
+            NSLocalizedString("支持 Fn/Globe（F19）和其他快捷键，可用于 Typeless、微信语音等输入法。", comment: "")
         }
     }
 
@@ -905,8 +902,8 @@ struct AhaKeyKeyDraft: Codable, Equatable, Identifiable {
     var usesMacro: Bool { !macro.isEmpty }
 
     var displaySummary: String {
-        if role == .voice, let voicePreset {
-            return voicePreset.title
+        if role == .voice, voicePreset == .systemDictation {
+            return "Consumer Voice"
         }
         if usesMacro {
             return "宏：\(macro.displaySummary)"
@@ -1139,21 +1136,21 @@ enum AhaKeyStudioStore {
         let legacyTemplateMigrationVersion: Int?
     }
 
-    static func load(from defaults: UserDefaults = .standard) -> AhaKeyStudioDraft? {
-        decode(forKey: key, from: defaults)
+    static func load(from defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) -> AhaKeyStudioDraft? {
+        decode(forKey: scope?.key(key) ?? key, from: defaults)
     }
 
-    static func save(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard) {
-        encode(draft, forKey: key, to: defaults)
+    static func save(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
+        encode(draft, forKey: scope?.key(key) ?? key, to: defaults)
     }
 
     /// 未记录过基线（首次安装或从旧版本升级）时返回 nil，由调用方决定回退值。
-    static func loadSynced(from defaults: UserDefaults = .standard) -> AhaKeyStudioDraft? {
-        decode(forKey: syncedKey, from: defaults)
+    static func loadSynced(from defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) -> AhaKeyStudioDraft? {
+        decode(forKey: scope?.key(syncedKey) ?? syncedKey, from: defaults)
     }
 
-    static func saveSynced(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard) {
-        encode(draft, forKey: syncedKey, to: defaults)
+    static func saveSynced(_ draft: AhaKeyStudioDraft, to defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
+        encode(draft, forKey: scope?.key(syncedKey) ?? syncedKey, to: defaults)
     }
 
     private static func decode(forKey key: String, from defaults: UserDefaults) -> AhaKeyStudioDraft? {

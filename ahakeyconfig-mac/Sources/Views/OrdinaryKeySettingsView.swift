@@ -135,12 +135,14 @@ struct OrdinaryKeySettingsView: View {
     }
     private func applyKey() {
         guard let baseline, let target, let generation else { return }
+        let deviceID = bleManager.bleDeviceUUID
         message = nil
         Task { @MainActor in
             do {
                 let actual = try await bleManager.setOrdinaryKeyConfirmed(baseline: baseline, target: target, expectedGeneration: generation)
                 load(actual)
-                NotificationCenter.default.post(name: .ahaKeyOrdinaryKeyConfirmed, object: actual)
+                NotificationCenter.default.post(name: .ahaKeyOrdinaryKeyConfirmed, object: actual,
+                                                userInfo: ["deviceID": deviceID])
                 message = NSLocalizedString("此键改动已保存并读回一致；断电保持性尚未验证。", comment: "")
                 writeOutcome = .init(succeeded: true, message: message ?? "")
             } catch { message = String(format: NSLocalizedString("设置未确认：%@；待应用改动已保留。", comment: ""), String(describing: KeyboardSettingsFeedback.message(for: error))) }

@@ -40,8 +40,8 @@ struct StudioKeyBaselines: Codable {
         // Bound retained history; evict oldest facts, never local drafts.
         if entries.count > 256 { entries.removeFirst(entries.count - 256) }
     }
-    static func load(from defaults: UserDefaults = .standard) -> Self {
-        guard let data = defaults.data(forKey: storageKey), data.count <= 2_000_000 else { return .init() }
+    static func load(from defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) -> Self {
+        guard let data = defaults.data(forKey: scope?.key(storageKey) ?? storageKey), data.count <= 2_000_000 else { return .init() }
         cache.lock.lock()
         if let cached = cache.value, cached.data == data {
             cache.lock.unlock()
@@ -57,9 +57,9 @@ struct StudioKeyBaselines: Codable {
         cache.lock.unlock()
         return result
     }
-    func save(to defaults: UserDefaults = .standard) {
+    func save(to defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
         if let data = try? JSONEncoder().encode(self) {
-            defaults.set(data, forKey: Self.storageKey)
+            defaults.set(data, forKey: scope?.key(Self.storageKey) ?? Self.storageKey)
             Self.cache.lock.lock()
             Self.cache.value = (data, self)
             Self.cache.lock.unlock()

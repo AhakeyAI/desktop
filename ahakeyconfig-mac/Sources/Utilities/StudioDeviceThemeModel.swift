@@ -23,7 +23,13 @@ final class StudioDeviceThemeModel: ObservableObject {
     }
 
     @Published private(set) var confirmed: AhaKeyDeviceTheme?
-    @Published private(set) var draft: AhaKeyDeviceTheme?
+    @Published private(set) var draft: AhaKeyDeviceTheme? {
+        didSet {
+            guard let storageKey else { return }
+            if let draft { defaults.set(Int(draft.rawValue), forKey: storageKey) }
+            else { defaults.removeObject(forKey: storageKey) }
+        }
+    }
     var selected: AhaKeyDeviceTheme? { draft ?? confirmed }
     var hasDraft: Bool { draft != nil }
     @Published private(set) var deviceID: String?
@@ -32,6 +38,19 @@ final class StudioDeviceThemeModel: ObservableObject {
     @Published private(set) var message = NSLocalizedString("读取键盘后选择 Dark / Light。", comment: "")
     private var operationID = UUID()
     private var task: Task<Void, Never>?
+    private let scope: StudioDeviceScope?
+    private let defaults: UserDefaults
+    private let storageKey: String?
+
+    init(scope: StudioDeviceScope? = nil, defaults: UserDefaults = .standard) {
+        self.scope = scope
+        self.defaults = defaults
+        self.storageKey = scope?.key("ahakey.studio.theme-draft.v1")
+        deviceID = scope?.deviceID
+        if let storageKey, let raw = defaults.object(forKey: storageKey) as? Int, let byte = UInt8(exactly: raw) {
+            draft = AhaKeyDeviceTheme(rawValue: byte)
+        }
+    }
 
     func read(deviceID: String?, using access: Access, completion: (() -> Void)? = nil) {
         run(selection: nil, expectedDeviceID: deviceID, using: access, completion: completion)
@@ -75,8 +94,10 @@ final class StudioDeviceThemeModel: ObservableObject {
         guard let deviceID, let previous = self.deviceID, previous != deviceID else { return }
         cancel()
         confirmed = nil
-        draft = nil
-        self.deviceID = nil
+        if scope == nil {
+            draft = nil
+            self.deviceID = nil
+        }
         showsError = true
         message = NSLocalizedString("键盘已变化，请重新读取主题。", comment: "")
     }

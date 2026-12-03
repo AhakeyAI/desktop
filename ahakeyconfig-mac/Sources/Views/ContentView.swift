@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var bleManager: AhaKeyBLEManager
+    @State private var lastIdentifiedDevice: String?
     @StateObject private var voiceRelay = VoiceRelayService.shared
     @StateObject private var nativeSpeech = NativeSpeechTranscriptionService.shared
     @AppStorage(UnifiedOnboardingStorage.completedKey) private var unifiedOnboardingCompleted = false
@@ -25,7 +26,11 @@ struct ContentView: View {
                 mainWorkspace
             }
         }
+        .onChange(of: bleManager.deviceUUIDForDisplay) { deviceID in
+            if let identified = StudioDeviceScope(deviceID).deviceID { lastIdentifiedDevice = identified }
+        }
         .onAppear {
+            if let identified = StudioDeviceScope(bleManager.deviceUUIDForDisplay).deviceID { lastIdentifiedDevice = identified }
             if shouldShowUnifiedOnboarding {
                 voiceRelay.suppressPermissionOnboarding(for: 60)
             } else {
@@ -48,11 +53,14 @@ struct ContentView: View {
 
     @ViewBuilder
     private var mainWorkspace: some View {
+        let scope = StudioDeviceScope(bleManager.deviceUUIDForDisplay ?? lastIdentifiedDevice)
         if #available(macOS 14.0, *) {
-            AhaKeyStudioView(bleManager: bleManager)
+            AhaKeyStudioView(bleManager: bleManager, scope: scope)
+                .id(scope.deviceID)
                 .focusEffectDisabled()
         } else {
-            AhaKeyStudioView(bleManager: bleManager)
+            AhaKeyStudioView(bleManager: bleManager, scope: scope)
+                .id(scope.deviceID)
         }
     }
 

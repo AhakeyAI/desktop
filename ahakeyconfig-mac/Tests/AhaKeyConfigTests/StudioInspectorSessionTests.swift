@@ -54,6 +54,33 @@ final class StudioInspectorSessionTests: XCTestCase {
         XCTAssertEqual(device.pauses, 0); XCTAssertFalse(session.isBusy)
     }
 
+    func testBackgroundReadRestoresOriginalOwnerWithoutPreparingPresentation() async throws {
+        let device = Device()
+        var access = device.access()
+        access.prepare = { XCTFail("Background reads do not change presentation") }
+        var restored = 0
+        access.releasePreservingOwner = { _ in restored += 1 }
+        let session = StudioInspectorSession(access: access)
+        _ = try await session.withConnection(expectedDeviceID: device.deviceID, backgroundRead: true) { $0.deviceID }
+        XCTAssertEqual(restored, 1)
+        XCTAssertEqual(device.releases, 0)
+    }
+
+    func testDeviceScopedWorkspaceCannotRebindArtworkReadToAnotherKeyboard() async throws {
+        let device = Device()
+        let session = StudioInspectorSession(access: device.access(), workspaceDeviceID: "keyboard-A")
+        XCTAssertTrue(session.beginEditing(deviceID: "keyboard-A", isConnected: true))
+        device.deviceID = "keyboard-B"
+        do {
+            try await session.withConnection(rebindEditingDeviceAfterRead: true) { _ in
+                XCTFail("The previous workspace must not reach the new keyboard")
+            }
+            XCTFail("Expected device change")
+        } catch { XCTAssertEqual(error as? StudioInspectorSession.Failure, .deviceChanged) }
+        XCTAssertEqual(session.editingDeviceID, "keyboard-A")
+        XCTAssertEqual(device.releases, 1)
+    }
+
     func testEditingVisitPinsDeviceWithoutHoldingConnectionAndRejectsAnotherKeyboard() async throws {
         let device = Device()
         let actual = StudioInspectorSession(access: device.access())

@@ -15,7 +15,7 @@ enum VoiceRouteAction: Hashable {
 
     var title: String {
         switch self {
-        case .macOSDictation: NSLocalizedString("macOS 原生语音", comment: "")
+        case .macOSDictation: NSLocalizedString("AhaType 转写", comment: "")
         case let .functionRelay(appName): appName
         case .doubaoPassThrough: NSLocalizedString("豆包输入法", comment: "")
         }
@@ -41,11 +41,13 @@ struct VoicePressRouter {
     enum Decision: Equatable {
         case passThrough
         case suppressRepeat
+        case suppressStalePress
         case route(VoiceRoute)
     }
     private enum Press {
         case passThrough
         case route(VoiceRoute)
+        case invalidated
     }
     private var pressed: [CGKeyCode: Press] = [:]
 
@@ -55,6 +57,11 @@ struct VoicePressRouter {
             switch existing {
             case .passThrough: return .passThrough
             case .route(let route): return route.action.consumesPhysicalEvent ? .suppressRepeat : .passThrough
+            case .invalidated:
+                guard !isRepeat else { return .suppressStalePress }
+                // Some firmware switches send no old release. A fresh
+                // keyDown can still select the new hardware route.
+                pressed.removeValue(forKey: code)
             }
         }
         // Never start recording midway through a press begun before monitoring.
@@ -74,8 +81,16 @@ struct VoicePressRouter {
         switch existing {
         case .passThrough: return .passThrough
         case .route(let route): return .route(route)
+        case .invalidated: return .suppressStalePress
         }
     }
 
     mutating func reset() { pressed.removeAll() }
+
+    mutating func invalidateRoutedPresses() {
+        pressed = pressed.mapValues { press in
+            guard case .route(let route) = press, route.action.consumesPhysicalEvent else { return press }
+            return .invalidated
+        }
+    }
 }

@@ -34,6 +34,19 @@ final class VoicePressRouterTests: XCTestCase {
         XCTAssertEqual(router.keyDown(code: 79, modifiers: [], isRepeat: false, mode: .mode2, routes: [replacement]), .route(replacement))
     }
 
+    func testConfirmedModeChangeDropsOldGestureBeforeAcceptingNewModePress() {
+        var router = VoicePressRouter()
+        let fn = route(.mode1, action: .functionRelay(appName: "Fn")), voice = route(.mode2)
+        XCTAssertEqual(router.keyDown(code: 79, modifiers: [], isRepeat: false, mode: .mode1, routes: [fn, voice]), .route(fn))
+        router.invalidateRoutedPresses()
+        XCTAssertEqual(router.keyDown(code: 79, modifiers: [], isRepeat: true, mode: .mode2, routes: [fn, voice]), .suppressStalePress)
+        XCTAssertEqual(router.keyUp(code: 79), .suppressStalePress)
+        XCTAssertEqual(router.keyDown(code: 79, modifiers: [], isRepeat: false, mode: .mode2, routes: [fn, voice]), .route(voice))
+        router.invalidateRoutedPresses()
+        XCTAssertEqual(router.keyDown(code: 79, modifiers: [], isRepeat: false, mode: .mode1, routes: [fn, voice]), .route(fn))
+        XCTAssertEqual(router.keyUp(code: 79), .route(fn))
+    }
+
     func testNewRouteCannotStealPreviouslyPassedThroughPress() {
         var router = VoicePressRouter()
         let current = route(.mode2)

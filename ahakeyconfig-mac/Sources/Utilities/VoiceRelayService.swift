@@ -32,11 +32,16 @@ final class VoiceRelayService: ObservableObject {
     private let routeQueue = DispatchQueue(label: "lab.jawa.ahakeyconfig.voiceRelay.routes")
     private var routes: [VoiceRoute] = []
     private let hidFnBridge = HIDFunctionKeyBridge()
-    private var connectedFnMode: AhaKeyModeSlot?
+    private var routesDeviceID: String?
+    private var keyboardDeviceID: String?
     private var hidFnActive = false
     private var pressRouter = VoicePressRouter()
-    /// Last reported keyboard work mode; initialization keeps the existing mode-0 compatibility until the first report.
-    private var keyboardWorkMode: AhaKeyModeSlot? = .mode0
+    private var keyboardWorkMode: AhaKeyModeSlot?
+    private var routingGeneration: UInt64 = 0
+    private var activeHardwareMode: AhaKeyModeSlot? {
+        guard let keyboardDeviceID, routesDeviceID == keyboardDeviceID else { return nil }
+        return keyboardWorkMode
+    }
 
     /// 我们用 CGEventTap（不是 NSEvent.addGlobalMonitor），因为只有 CGEventTap 能真正
     /// "吞掉"键盘事件，防止硬件语音键漏到前台 App（比如 Claude Code CLI / iTerm 等终端
@@ -73,10 +78,8 @@ final class VoiceRelayService: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let self, let raw = note.userInfo?["workMode"] as? Int else { return }
-            let slot = AhaKeyModeSlot(rawValue: raw)
-            self.routeQueue.async { self.keyboardWorkMode = slot }
-            self.appendDiagnostic("keyboard work mode (hardware) → \(slot.map { String($0.rawValue) } ?? "unknown")")
+            self?.updateHardwareMode(note.userInfo?["workMode"] as? Int,
+                                     deviceID: note.userInfo?["deviceID"] as? String)
         }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                queue: nil) { [weak self] _ in
@@ -250,18 +253,16 @@ final class VoiceRelayService: ObservableObject {
         appendDiagnostic("inspector simulate mode=\(mode.rawValue) action=\(route.action.title)")
     }
 
-    func updateRoutes(from draft: AhaKeyStudioDraft) {
+    func updateRoutes(from draft: AhaKeyStudioDraft, deviceID: String?) {
         let builtRoutes = Self.buildRoutes(from: draft)
         let needsDoubaoPreparation = builtRoutes.contains { $0.action == .doubaoPassThrough }
 
-        // 只有路由集合真的变化时才释放"按住"状态，避免 SwiftUI 频繁重建/无关 onChange
-        // 间接把 functionRelay 的 hold 状态冲掉（典型表现：微信按住说话过几秒自动结束）。
-        let routesChanged: Bool = routeQueue.sync { self.routes != builtRoutes }
-        if routesChanged {
-            releaseFunctionRelayHoldIfNeeded()
-        }
-
         routeQueue.async {
+            let deviceChanged = self.routesDeviceID != deviceID
+            let activeMode = self.activeHardwareMode
+            let activeChanged = self.routes.filter { $0.mode == activeMode } != builtRoutes.filter { $0.mode == activeMode }
+            if deviceChanged || activeChanged { self.invalidateRoutingLocked() }
+            self.routesDeviceID = deviceID
             self.routes = builtRoutes
             self.reconcileHIDFunctionKey()
             let summary = builtRoutes.isEmpty
@@ -286,15 +287,27 @@ final class VoiceRelayService: ObservableObject {
         }
     }
 
-    func updateHIDFunctionMode(_ reportedMode: Int?) {
+    func updateHardwareMode(_ reportedMode: Int?, deviceID: String?) {
         routeQueue.async {
-            self.connectedFnMode = reportedMode.flatMap(AhaKeyModeSlot.init(rawValue:))
+            let mode = reportedMode.flatMap(AhaKeyModeSlot.init(rawValue:))
+            guard self.keyboardWorkMode != mode || self.keyboardDeviceID != deviceID else { return }
+            self.invalidateRoutingLocked()
+            self.keyboardWorkMode = mode
+            self.keyboardDeviceID = deviceID
             self.reconcileHIDFunctionKey()
+            self.appendDiagnostic("keyboard work mode (hardware) → \(mode.map { String($0.rawValue) } ?? "unknown")")
         }
     }
 
+    private func invalidateRoutingLocked() {
+        routingGeneration &+= 1
+        pressRouter.invalidateRoutedPresses()
+        releaseFunctionRelayHoldLocked()
+        DispatchQueue.main.async { NativeSpeechTranscriptionService.shared.cancelPendingVoiceKeyPress() }
+    }
+
     private func reconcileHIDFunctionKey() {
-        let enabled = connectedFnMode.map { mode in
+        let enabled = activeHardwareMode.map { mode in
             routes.contains {
                 $0.mode == mode && $0.action.isFunctionRelay && $0.compatibilityLabel == nil &&
                     $0.binding == VoiceTriggerBinding(keyCode: 80, modifiers: [])
@@ -398,9 +411,10 @@ final class VoiceRelayService: ObservableObject {
     }
 
     private func resetPressedRoutes() {
-        releaseFunctionRelayHoldIfNeeded()
-        routeQueue.sync { pressRouter.reset() }
-        DispatchQueue.main.async { NativeSpeechTranscriptionService.shared.cancelPendingVoiceKeyPress() }
+        routeQueue.sync {
+            invalidateRoutingLocked()
+            pressRouter.reset()
+        }
     }
 
     /// CGEventTap 回调。返回 `nil` 表示吞掉事件（不让它抵达前台 App）；返回 passUnretained
@@ -441,15 +455,16 @@ final class VoiceRelayService: ObservableObject {
 
         // 5. Resolve once at keyDown; matching keyUp follows that captured route.
         let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-        let decision = routeQueue.sync {
-            type == .keyDown
-                ? pressRouter.keyDown(code: keyCode, modifiers: flags, isRepeat: isAutoRepeat, mode: keyboardWorkMode, routes: routes)
+        let (decision, generation) = routeQueue.sync {
+            let decision = type == .keyDown
+                ? pressRouter.keyDown(code: keyCode, modifiers: flags, isRepeat: isAutoRepeat, mode: activeHardwareMode, routes: routes)
                 : pressRouter.keyUp(code: keyCode)
+            return (decision, routingGeneration)
         }
         let route: VoiceRoute
         switch decision {
         case .passThrough: return Unmanaged.passUnretained(event)
-        case .suppressRepeat: return nil
+        case .suppressRepeat, .suppressStalePress: return nil
         case .route(let selected): route = selected
         }
         appendDiagnostic("matched keyCode=\(keyCode) type=\(type.rawValue) autorepeat=\(isAutoRepeat) route=\(route.action.title) mode=\(route.mode.rawValue)")
@@ -458,11 +473,13 @@ final class VoiceRelayService: ObservableObject {
         case .macOSDictation:
             if isAutoRepeat { return nil }
             if type == .keyDown {
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.routeQueue.sync(execute: { self.routingGeneration == generation }) else { return }
                     NativeSpeechTranscriptionService.shared.handleVoiceKeyDown(trigger: keyCode, policy: route.processingPolicy)
                 }
             } else if type == .keyUp {
-                DispatchQueue.main.async {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.routeQueue.sync(execute: { self.routingGeneration == generation }) else { return }
                     NativeSpeechTranscriptionService.shared.handleVoiceKeyUp(trigger: keyCode)
                 }
             }
@@ -487,6 +504,7 @@ final class VoiceRelayService: ObservableObject {
             }
             if type == .keyDown {
                 routeQueue.sync {
+                    guard routingGeneration == generation else { return }
                     cancelPendingFnReleaseLocked()
                     if holdingRoute != nil { return }
                     holdingRoute = route
@@ -501,6 +519,7 @@ final class VoiceRelayService: ObservableObject {
                 }
             } else if type == .keyUp {
                 let releasePlan: (title: String, delay: TimeInterval, elapsed: TimeInterval)? = routeQueue.sync {
+                    guard routingGeneration == generation else { return nil }
                     cancelPendingFnReleaseLocked()
                     guard holdingRoute == route else { return nil }
                     holdingRoute = nil
@@ -512,8 +531,11 @@ final class VoiceRelayService: ObservableObject {
                 }
                 guard let releasePlan else { return nil }
                 if releasePlan.delay < 0.001 {
-                    routeQueue.sync { syntheticFnRelayHeld = false }
-                    postFunctionKey(isKeyDown: false)
+                    routeQueue.sync {
+                        guard routingGeneration == generation else { return }
+                        syntheticFnRelayHeld = false
+                        postFunctionKey(isKeyDown: false)
+                    }
                     appendDiagnostic("function relay keyUp → release (\(releasePlan.title))")
                 } else {
                     appendDiagnostic(
@@ -521,7 +543,7 @@ final class VoiceRelayService: ObservableObject {
                     )
                     let title = releasePlan.title
                     let work = DispatchWorkItem { [weak self] in
-                        guard let self else { return }
+                        guard let self, self.routingGeneration == generation else { return }
                         self.postFunctionKey(isKeyDown: false)
                         // 已在 routeQueue 上执行，禁止再 routeQueue.sync，否则同队列嵌套会死锁并在调试下 EXC_BREAKPOINT。
                         self.syntheticFnRelayHeld = false
@@ -529,9 +551,10 @@ final class VoiceRelayService: ObservableObject {
                         self.appendDiagnostic("function relay delayed Fn release (\(title))")
                     }
                     routeQueue.sync {
+                        guard routingGeneration == generation else { return }
                         pendingFnReleaseWorkItem = work
+                        routeQueue.asyncAfter(deadline: .now() + releasePlan.delay, execute: work)
                     }
-                    routeQueue.asyncAfter(deadline: .now() + releasePlan.delay, execute: work)
                 }
             }
             return nil
@@ -569,16 +592,12 @@ final class VoiceRelayService: ObservableObject {
     }
 
     /// 在服务停止监听、路由变化或权限失效时，保证不会把 Fn「按住」悬挂在系统键盘里。
-    private func releaseFunctionRelayHoldIfNeeded() {
-        let needsFnUp: Bool = routeQueue.sync {
-            cancelPendingFnReleaseLocked()
-            holdingRoute = nil
-            functionRelayKeyDownUptime = nil
-            let wasHeld = syntheticFnRelayHeld
+    private func releaseFunctionRelayHoldLocked() {
+        cancelPendingFnReleaseLocked()
+        holdingRoute = nil
+        functionRelayKeyDownUptime = nil
+        if syntheticFnRelayHeld {
             syntheticFnRelayHeld = false
-            return wasHeld
-        }
-        if needsFnUp {
             postFunctionKey(isKeyDown: false)
             appendDiagnostic("function relay force release")
         }

@@ -88,7 +88,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             NotificationCenter.default.post(
                 name: .ahaKeyKeyboardWorkModeChanged,
                 object: nil,
-                userInfo: ["workMode": mode]
+                userInfo: ["workMode": mode, "deviceID": bleDeviceUUID]
             )
         }
     }
@@ -154,6 +154,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     @Published private(set) var isEditingOrdinaryKey = false
     @Published private(set) var isManagingVoiceHandoff = false
     @Published private(set) var isManagingK1Route = false
+    private var reconnectKeyReadOperation: UUID?
     private var isInitializingK1Routes = false
     private var k1RouteOperationID: UUID?
     private var k1UnavailableProofGeneration: UInt64?
@@ -760,7 +761,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         if isManagingK1Route {
             let b = [UInt8](data)
             let baseQuery = b.count >= 5 && [UInt8(0x00), 0x9F, 0x9E].contains(b[2])
-            let initializationQuery = isInitializingK1Routes && b.count >= 5 &&
+            let initializationQuery = (isInitializingK1Routes || reconnectKeyReadOperation == k1RouteOperationID) && b.count >= 5 &&
                 ((b[2] == 0x87 && b.count == 7) || (b[2] == 0x96 && b.count == 5))
             guard baseQuery || initializationQuery else { return }
         }
@@ -1772,6 +1773,42 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         return try await requireOrdinaryKey(mode: mode, index: index)
     }
 
+    /// Rebuild the keyboard display and host voice routes in a single read-only
+    /// configuration visit, with only one capability read.
+    func readKeysAfterReconnect(deviceID: String) async throws -> [(StudioInlineKeyFact, UInt8?)] {
+        let operation = try await beginK1RouteOperation()
+        let generation = commandSessionGeneration
+        reconnectKeyReadOperation = operation
+        defer {
+            if reconnectKeyReadOperation == operation { reconnectKeyReadOperation = nil }
+            endK1RouteOperation(operation)
+        }
+        let profile = try await readFirmwareCapabilityProfile()
+        guard profile.mayQueryOrdinaryKeys else { throw OLEDUploadError.unsupportedReadOnlyProfile }
+        let routes: K1OutputRouteTransaction.Snapshot?
+        do {
+            routes = try await K1OutputRouteTransaction.read(checkSession: {
+                try self.ensureK1RouteOperation(operation, generation: generation)
+            }, exchange: { try await self.exchangeK1Route($0, generation: generation) })
+        } catch K1OutputRouteTransaction.Failure.unsupported { routes = nil }
+        let legacyVoice = routes == nil && profile.mayQueryVoiceOnboarding ? try await readVoiceOnboardingState() : nil
+        var results: [(StudioInlineKeyFact, UInt8?)] = []
+        for index: UInt8 in 0..<4 {
+            for mode: UInt8 in 0..<4 {
+                try Task.checkCancellation()
+                try ensureK1RouteOperation(operation, generation: generation)
+                guard case .value(let actual) = try await readOrdinaryKey(mode: mode, keyIndex: index) else { continue }
+                let route = index == 0 ? routes?.routes[Int(mode)] : nil
+                if let route, StudioK1VoiceProposal.projection(route, mode: mode, description: actual.description) != actual {
+                    continue
+                }
+                if index == 0, route == nil, legacyVoice == nil { continue }
+                results.append((.init(deviceID: deviceID, value: actual, k1Route: route), index == 0 ? legacyVoice : nil))
+            }
+        }
+        return results
+    }
+
     /// New routing is proved on every acquired connection, never inferred from
     /// the unchanged WS2 catalog key or the old global onboarding byte.
     func readK1RoutesForEditing() async throws -> K1OutputRouteTransaction.Snapshot {
@@ -2442,7 +2479,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     private func scheduleIDEStateRefresh() {
         ideStateRefreshTask?.cancel()
         ideStateRefreshTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            // The directory source already coalesces writes. Keep the mode
+            // update on the next main-actor turn for voice routing.
             guard !Task.isCancelled else { return }
             self?.pollIDEStateFile()
         }
@@ -2478,7 +2516,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             if agentBatteryLevel != nil { agentBatteryLevel = nil }
             if agentLightMode != nil { agentLightMode = nil }
             if agentSwitchState != nil { agentSwitchState = nil }
-            if agentWorkMode != nil { agentWorkMode = nil }
+            updateAgentWorkMode(nil)
             if agentFirmwareVersion != nil { agentFirmwareVersion = nil }
             if agentFirmwareCatalogKey != nil { agentFirmwareCatalogKey = nil }
             if agentKeyboardIdentity != nil { agentKeyboardIdentity = nil }
@@ -2515,7 +2553,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         }
         if agentStateFresh {
             let identity = ConnectedKeyboardIdentity(liveState: obj)
-            if agentKeyboardIdentity != identity { agentKeyboardIdentity = identity }
+            let identityChanged = agentKeyboardIdentity != identity
+            if identityChanged { agentKeyboardIdentity = identity }
             let battery = obj["battery"] as? Int
             let lm = obj["lightMode"] as? Int
             let sw = obj["switchState"] as? Int
@@ -2524,7 +2563,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             if agentBatteryLevel != validBattery { agentBatteryLevel = validBattery }
             if agentLightMode != lm { agentLightMode = lm }
             if agentSwitchState != sw { agentSwitchState = sw }
-            updateAgentWorkMode(wm)
+            updateAgentWorkMode(wm, identityChanged: identityChanged)
             let version = Self.agentFirmwareVersion(from: obj)
             if agentFirmwareVersion != version { agentFirmwareVersion = version }
             let key = version == nil ? nil : FirmwareIdentityDisplay.validKey(obj["firmwareCatalogKey"])
@@ -2541,7 +2580,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             if agentBatteryLevel != nil { agentBatteryLevel = nil }
             if agentLightMode != nil { agentLightMode = nil }
             if agentSwitchState != nil { agentSwitchState = nil }
-            if agentWorkMode != nil { agentWorkMode = nil }
+            updateAgentWorkMode(nil)
             if agentFirmwareVersion != nil { agentFirmwareVersion = nil }
             if agentFirmwareCatalogKey != nil { agentFirmwareCatalogKey = nil }
             if agentKeyboardIdentity != nil { agentKeyboardIdentity = nil }
@@ -2549,12 +2588,17 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         scheduleIDEStateExpiry(at: expiryDeadlines.min())
     }
 
-    private func updateAgentWorkMode(_ value: Int?) {
+    private func updateAgentWorkMode(_ value: Int?, identityChanged: Bool = false) {
         let valid = value.flatMap { (0..<4).contains($0) ? $0 : nil }
-        guard agentWorkMode != valid else { return }
-        agentWorkMode = valid
-        guard !isConnected, agentBLEConnectedProvider(), let valid else { return }
-        NotificationCenter.default.post(name: .ahaKeyKeyboardWorkModeChanged, object: self, userInfo: ["workMode": valid])
+        guard agentWorkMode != valid || identityChanged else { return }
+        if agentWorkMode != valid { agentWorkMode = valid }
+        guard !isConnected else { return }
+        var userInfo: [String: Any] = [:]
+        if agentBLEConnectedProvider(), let valid {
+            userInfo["workMode"] = valid
+            userInfo["deviceID"] = agentKeyboardIdentity?.uuid.uuidString
+        }
+        NotificationCenter.default.post(name: .ahaKeyKeyboardWorkModeChanged, object: self, userInfo: userInfo)
     }
 
     private static func agentFirmwareVersion(from object: [String: Any]) -> String? {

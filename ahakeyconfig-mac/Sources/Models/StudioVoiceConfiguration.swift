@@ -23,6 +23,7 @@ struct StudioVoiceConfiguration: Codable, Equatable {
         let mode: AhaKeyModeSlot
         var key: AhaKeyKeyDraft
         var readOnlyBinding: StudioVoiceReadOnlyBinding? = nil
+        var explicitHostChoice: Bool? = nil
     }
     private(set) var version = 1
     private(set) var entries: [Entry]
@@ -93,6 +94,7 @@ struct StudioVoiceConfiguration: Codable, Equatable {
         let index = next.entries.firstIndex { $0.mode == mode }!
         next.entries[index].key = prepared
         next.entries[index].readOnlyBinding = nil
+        next.entries[index].explicitHostChoice = true
         return next
     }
 
@@ -107,6 +109,7 @@ struct StudioVoiceConfiguration: Codable, Equatable {
         let index = next.entries.firstIndex { $0.mode == mode }!
         next.entries[index].key = prepared
         next.entries[index].readOnlyBinding = nil
+        next.entries[index].explicitHostChoice = true
         return next
     }
 
@@ -127,6 +130,7 @@ struct StudioVoiceConfiguration: Codable, Equatable {
         var next = self
         let index = next.entries.firstIndex { $0.mode == mode }!
         next.entries[index].key = prepared; next.entries[index].readOnlyBinding = nil
+        next.entries[index].explicitHostChoice = true
         return next
     }
 
@@ -164,6 +168,59 @@ struct StudioVoiceConfiguration: Codable, Equatable {
             key.voiceProcessingPolicy = applied.voiceProcessingPolicy
         }
         return key
+    }
+
+    func observingDeviceKey(_ actual: OrdinaryKeyReadback, route: K1OutputRoute?,
+                            legacyConsumer: Bool, hasLocalHistory: Bool) -> Self? {
+        guard actual.keyIndex == 0, let mode = AhaKeyModeSlot(rawValue: Int(actual.mode)),
+              let index = entries.firstIndex(where: { $0.mode == mode }) else { return nil }
+        let previous = entries[index].key
+        let imported: AhaKeyKeyDraft?
+        if let route {
+            imported = StudioK1VoiceProposal.importing(route: route, actual: actual, configuration: self, preserving: previous)
+        } else {
+            imported = importing(actual, preserving: previous)
+        }
+        var next = self
+        guard var key = imported else {
+            var placeholder = previous
+            placeholder.voicePreset = .custom
+            placeholder.shortcut = ShortcutBinding()
+            placeholder.macro = []
+            placeholder.description = String(data: actual.description, encoding: .ascii) ?? ""
+            next.entries[index].key = placeholder
+            next.entries[index].readOnlyBinding = .init(actual)
+            next.entries[index].explicitHostChoice = nil
+            return next.isValid ? next : nil
+        }
+        if legacyConsumer {
+            key.voicePreset = .systemDictation
+        } else if key.voicePreset == .systemDictation && route == nil {
+            key.voicePreset = .custom
+        }
+        // F18 identifies the transport. A cloud preference can only come from
+        // this keyboard's own host settings.
+        if !legacyConsumer, route?.kind != .consumer,
+           actual.actionType == 0x73, actual.action == Data([HIDUsage.f18]),
+           key.voicePreset == .custom, !hasLocalHistory || previous.voicePreset != .custom {
+            key.voicePreset = .macOSNative
+            key.voiceProcessingPolicy = .localDefault
+        }
+        let preservesExplicitChoice = entries[index].explicitHostChoice == true &&
+            previous.voicePreset == key.voicePreset && previous.shortcut == key.shortcut &&
+            previous.macro.flattenedBytes == key.macro.flattenedBytes
+        // Earlier clients cached F19 readbacks as generic shortcuts even
+        // when nobody chose raw F19. Use Cursor's Fn default in that case.
+        if mode == .mode1, !legacyConsumer, route?.kind != .consumer,
+           actual.actionType == 0x73, actual.action == Data([HIDUsage.f19]),
+           key.voicePreset == .custom,
+           !preservesExplicitChoice {
+            key.voicePreset = .typeless
+        }
+        next.entries[index].key = key
+        next.entries[index].readOnlyBinding = nil
+        if !preservesExplicitChoice { next.entries[index].explicitHostChoice = nil }
+        return next
     }
 
     /// A hardware read cannot confirm a pending host processing/preset choice.
@@ -208,21 +265,22 @@ enum StudioVoiceConfigurationStore {
     static let pendingGlobalKey = "ahakey.studio.voice.global.pending.v1"
 
     static func loadOrMigrate(draft: AhaKeyStudioDraft, fallback: VoiceProcessingPolicy,
-                              defaults: UserDefaults = .standard) throws -> StudioVoiceConfiguration {
-        if defaults.object(forKey: storageKey) != nil {
-            guard let data = defaults.data(forKey: storageKey),
+                              defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) throws -> StudioVoiceConfiguration {
+        let key = scope?.key(storageKey) ?? storageKey
+        if defaults.object(forKey: key) != nil {
+            guard let data = defaults.data(forKey: key),
                   let value = try? JSONDecoder().decode(StudioVoiceConfiguration.self, from: data), value.isValid else {
                 throw Failure.invalidStoredConfiguration
             }
             return value
         }
         let value = StudioVoiceConfiguration(draft: draft, fallback: fallback)
-        try save(value, defaults: defaults)
+        try save(value, defaults: defaults, scope: scope)
         return value
     }
 
-    static func save(_ value: StudioVoiceConfiguration, defaults: UserDefaults = .standard) throws {
+    static func save(_ value: StudioVoiceConfiguration, defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) throws {
         guard value.isValid else { throw Failure.invalidConfiguration }
-        defaults.set(try JSONEncoder().encode(value), forKey: storageKey)
+        defaults.set(try JSONEncoder().encode(value), forKey: scope?.key(storageKey) ?? storageKey)
     }
 }

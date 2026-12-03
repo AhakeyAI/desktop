@@ -14,6 +14,7 @@ final class StudioInspectorSession: ObservableObject {
         let release: (UInt64) -> Void
         let pause: () async throws -> Void
         var prepare: () async throws -> Void = {}
+        var releasePreservingOwner: ((UInt64) -> Void)? = nil
     }
 
     enum Failure: Error, LocalizedError, Equatable {
@@ -39,11 +40,13 @@ final class StudioInspectorSession: ObservableObject {
     private var hasEditingScope = false
     private let access: Access
     private let timeout: Duration
+    private let workspaceDeviceID: String?
     private var activeLease: UInt64?
 
-    init(access: Access, timeout: Duration = .seconds(15)) {
+    init(access: Access, timeout: Duration = .seconds(15), workspaceDeviceID: String? = nil) {
         self.access = access
         self.timeout = timeout
+        self.workspaceDeviceID = workspaceDeviceID
     }
 
     /// Fix the device for an editing visit without taking the BLE lease. When
@@ -65,6 +68,7 @@ final class StudioInspectorSession: ObservableObject {
     /// usable only inside the operation, never as authorization for a later save.
     func withConnection<Value>(expectedDeviceID: String? = nil,
                                rebindEditingDeviceAfterRead: Bool = false,
+                               backgroundRead: Bool = false,
                                operation: (Context) async throws -> Value) async throws -> Value {
         guard !isBusy else { throw Failure.busy }
         try Task.checkCancellation()
@@ -75,10 +79,12 @@ final class StudioInspectorSession: ObservableObject {
         // Check ownership before releasing: an old finally must not change a
         // user's newer App/Agent choice, even if it selected App again.
         defer {
-            if access.isCurrent(lease) { access.release(lease) }
+            if access.isCurrent(lease) {
+                (backgroundRead ? access.releasePreservingOwner ?? access.release : access.release)(lease)
+            }
             activeLease = nil
         }
-        try await access.prepare()
+        if !backgroundRead { try await access.prepare() }
         guard access.isCurrent(lease) else { throw Failure.ownershipChanged }
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while true {
@@ -90,6 +96,7 @@ final class StudioInspectorSession: ObservableObject {
         }
         let context = Context(deviceID: access.deviceID(), generation: access.generation())
         guard Self.normalizedDeviceID(context.deviceID) != nil,
+              workspaceDeviceID.map({ $0 == context.deviceID }) ?? true,
               rebindEditingDeviceAfterRead || (editingDeviceID.map { $0 == context.deviceID } ?? true),
               expectedDeviceID.map({ $0 == context.deviceID }) ?? true else { throw Failure.deviceChanged }
         if hasEditingScope, editingDeviceID == nil, !rebindEditingDeviceAfterRead { editingDeviceID = context.deviceID }

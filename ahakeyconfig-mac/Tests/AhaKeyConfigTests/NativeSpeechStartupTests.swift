@@ -63,6 +63,36 @@ final class NativeSpeechStartupTests: XCTestCase {
         service.handleVoiceKeyUp(trigger: 79)
     }
 
+    func testUndeliverableTranscriptStaysVisibleForCopyInsteadOfReportingSuccess() async {
+        let entered = expectation(description: "capture entered")
+        let ready = expectation(description: "capture ready")
+        let completed = expectation(description: "delivery completed")
+        let capture = SuspendedSpeechCapture(entered)
+        let transcript = "first sentence\nsecond sentence"
+        var finalState: VoiceStatusHUDState?
+        var hideDelay: TimeInterval?
+        let service = NativeSpeechTranscriptionService(captureFactory: { capture }, authorizationCheck: { true },
+            hud: { state, delay in
+                if state == .recording { ready.fulfill() }
+                if state.kind != .recording && state.kind != .processing {
+                    finalState = state
+                    hideDelay = delay
+                    completed.fulfill()
+                }
+            }, diagnosticSink: { _ in }, textInjector: { _ in false })
+        shortPress(service)
+        await fulfillment(of: [entered], timeout: 1)
+        capture.complete()
+        await fulfillment(of: [ready], timeout: 1)
+        shortPress(service)
+        capture.emit(transcript, isFinal: true)
+        await fulfillment(of: [completed], timeout: 1)
+        XCTAssertEqual(finalState?.transcript, transcript)
+        XCTAssertNil(hideDelay)
+        XCTAssertEqual(service.deferredTranscripts.map(\.text), [transcript])
+        XCTAssertTrue(service.lastCommittedText.isEmpty)
+    }
+
     func testBoundaryDiagnosticsPreserveReviewProtectionWithoutLoggingUtterances() async {
         let entered = expectation(description: "capture entered")
         let ready = expectation(description: "capture ready")

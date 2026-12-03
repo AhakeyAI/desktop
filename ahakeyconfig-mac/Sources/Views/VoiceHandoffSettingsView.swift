@@ -75,14 +75,15 @@ struct VoiceHandoffSettingsView: View {
     }
     private func apply() {
         guard let baseline, let generation, let choice else { return }
+        let deviceID = bleManager.bleDeviceUUID
         message = nil
         Task { @MainActor in
             do {
                 let actual = try await bleManager.takeOverVoiceConfirmed(baseline: baseline, expectedGeneration: generation,
                     checkHostReady: { try VoiceHandoffHost.checkReady(choice) },
-                    prepareHost: { try VoiceHandoffHost.prepare(choice, baseline: baseline) })
+                    prepareHost: { try VoiceHandoffHost.prepare(choice, baseline: baseline, deviceID: deviceID) })
                 self.baseline = actual
-                NotificationCenter.default.post(name: .ahaKeyVoiceDesktopConfirmed, object: nil)
+                NotificationCenter.default.post(name: .ahaKeyVoiceDesktopConfirmed, object: deviceID)
                 message = NSLocalizedString("键盘接管和四个触发绑定已读回确认。请在文本框短按开始、再次短按停止，验证实际语音输入；读回不能证明系统已转写。", comment: "")
                 writeOutcome = .init(succeeded: true, message: message ?? "")
             } catch {

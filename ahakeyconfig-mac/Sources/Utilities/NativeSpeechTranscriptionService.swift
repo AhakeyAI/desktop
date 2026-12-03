@@ -51,6 +51,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         var text = ""
         var requiresReview = false
         var finishing = false
+        var pasteTarget: VoicePasteTarget?
         var closed = false
         var finalizeWorkItem: DispatchWorkItem?
         init(id: UUID, capture: NativeSpeechCapturing, policy: VoiceRecordingPolicySnapshot) {
@@ -94,11 +95,12 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         self.textInjector = textInjector
     }
 
-    private func presentHUD(_ state: VoiceStatusHUDState, autoHideAfter delay: TimeInterval? = nil) {
+    private func presentHUD(_ state: VoiceStatusHUDState, autoHideAfter delay: TimeInterval? = nil,
+                            copyTranscript: (() -> Bool)? = nil) {
         let state = (state.kind == .recording || state.kind == .processing)
             ? state.showingTranscript(transcriptPreview) : state
         if let hudHandler { hudHandler(state, delay) }
-        else { VoiceStatusHUDController.shared.show(state, autoHideAfter: delay) }
+        else { VoiceStatusHUDController.shared.show(state, autoHideAfter: delay, copyTranscript: copyTranscript) }
     }
 
     func start() {
@@ -422,6 +424,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         }
         guard isRecording, let recording = currentCapture else { return }
         let bypassAhaType = !recording.policy.usesAhaType
+        if textInjector == nil { recording.pasteTarget = VoicePasteTarget.current() }
         recording.finishing = true
         finishingCaptures[recording.id] = recording
         isRecording = false
@@ -577,9 +580,16 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         }
 
         let willUseAhaType = capturedPolicy.usesAhaType
+        let pasteTarget = recording.finishing ? recording.pasteTarget
+            : (isForeground && textInjector == nil ? VoicePasteTarget.current() : nil)
         if isForeground {
-            statusMessage = willUseAhaType ? NSLocalizedString("AhaType 整理中…", comment: "") : NSLocalizedString("准备粘贴…", comment: "")
-            presentHUD(willUseAhaType ? .ahaType : .pasting)
+            if willUseAhaType {
+                statusMessage = NSLocalizedString("AhaType 整理中…", comment: "")
+                presentHUD(.ahaType)
+            } else if pasteTarget != nil || textInjector != nil {
+                statusMessage = NSLocalizedString("准备粘贴…", comment: "")
+                presentHUD(.pasting)
+            }
         }
         appendDiagnostic("finalize begin reason=\(reason) bypass=\(!willUseAhaType) rawText=\(text)")
 
@@ -609,22 +619,27 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                 self.appendDiagnostic("late completion retained for explicit copy")
                 return
             }
-            if self.injectText(output) {
+            if self.injectText(output, target: pasteTarget) {
                 self.lastCommittedText = output
-                self.statusMessage = output == text ? "已写入：\(output)" : "AhaType 已整理并写入：\(output)"
+                self.statusMessage = NSLocalizedString("已发送粘贴", comment: "")
                 if cloudTimedOut {
-                    self.statusMessage = NSLocalizedString("云端整理超时，已使用原始转写。", comment: "")
-                    presentHUD(.init(kind: .warning, title: NSLocalizedString("已写入原文", comment: ""),
-                        subtitle: NSLocalizedString("云端整理超时，请稍后重试", comment: "")), autoHideAfter: 3)
+                    let reason = NSLocalizedString("云端整理超时，请稍后重试", comment: "")
+                    self.statusMessage = reason
+                    presentHUD(.rawWritten(reason: reason), autoHideAfter: 3)
                 } else if let cloudFailure {
                     self.statusMessage = cloudFailure
                     presentHUD(.rawWritten(reason: cloudFailure), autoHideAfter: 3.5)
                 } else { presentHUD(.done, autoHideAfter: 1.4) }
                 self.appendDiagnostic("finalize success reason=\(reason) rawText=\(text) outputText=\(output)")
             } else {
-                self.statusMessage = NSLocalizedString("识别完成，但写入当前光标失败。", comment: "")
-                presentHUD(.failed, autoHideAfter: 2.0)
-                self.appendDiagnostic("finalize inject failed reason=\(reason) text=\(output)")
+                let item = DeferredVoiceTranscript(text: output)
+                self.deferredTranscripts.append(item)
+                self.statusMessage = NSLocalizedString("转写已保留，可复制后粘贴。", comment: "")
+                let note = cloudTimedOut ? NSLocalizedString("云端整理超时，已保留原文。", comment: "") : cloudFailure
+                presentHUD(.copyable(output, note: note)) { [weak self] in
+                    self?.copyDeferredTranscript(id: item.id) == true
+                }
+                self.appendDiagnostic("finalize retained for copy reason=\(reason) chars=\(output.count)")
             }
         }
     }
@@ -634,15 +649,16 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         deferredTranscripts[index].text = text
     }
 
-    func copyDeferredTranscript(id: UUID, confirmedReview: Bool = false) {
+    @discardableResult
+    func copyDeferredTranscript(id: UUID, confirmedReview: Bool = false) -> Bool {
         guard let item = deferredTranscripts.first(where: { $0.id == id }),
               !item.requiresReview || confirmedReview,
-              !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+              !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
-        if pasteboard.setString(item.text, forType: .string) {
-            deferredTranscripts.removeAll { $0.id == id }
-        }
+        guard pasteboard.setString(item.text, forType: .string) else { return false }
+        deferredTranscripts.removeAll { $0.id == id }
+        return true
     }
 
     private func closeRecording(_ recording: Recording) {
@@ -731,9 +747,13 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         return nil
     }
 
-    private func injectText(_ text: String) -> Bool {
+    private func injectText(_ text: String, target: VoicePasteTarget?) -> Bool {
         if let textInjector { return textInjector(text) }
         guard !text.isEmpty else { return false }
+        guard target?.isStillFocused() == true else {
+            appendDiagnostic("inject skipped: no confirmed focused input")
+            return false
+        }
         guard SystemPermissionStatusCache.latest?.postEvents ?? CGPreflightPostEventAccess() else {
             appendDiagnostic("inject denied: no post event access")
             return false
@@ -812,7 +832,9 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         appendDiagnostic("paste inject posted ⌘V for text.count=\(text.count)")
 
         // 给目标 app 足够时间消费粘贴事件再恢复剪贴板
+        let injectedChangeCount = pasteboard.changeCount
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard NSPasteboard.general.changeCount == injectedChangeCount else { return }
             self?.restorePasteboard(backup: backup)
         }
 

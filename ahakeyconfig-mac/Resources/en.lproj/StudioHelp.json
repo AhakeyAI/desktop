@@ -1,0 +1,272 @@
+[
+  {
+    "id": "start",
+    "title": "Getting started",
+    "icon": "sparkles",
+    "sections": [
+      {
+        "heading": "Install Studio",
+        "body": "Download a compatible DMG from the official release channel. Quit the previous version before replacing it. Drag AhaKey Studio into Applications and launch it from there.",
+        "illustration": "help-tour-more"
+      },
+      {
+        "heading": "Pair the keyboard",
+        "body": "Charge the keyboard and turn it on. Choose Mac if prompted. If the keyboard is connected by a data cable and displays USB OK, unplug it and select the correct AhaKey in System Settings → Bluetooth. The device suffix can vary.",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "Check the connection",
+        "body": "Complete the setup guide in Studio, confirm the connection in the header, and try an ordinary key in a blank text field.",
+        "illustration": "studio-guide-controls"
+      },
+      {
+        "heading": "Workspace and technical support",
+        "body": "Use the bottom bar to open Permission Diagnostics, the open-source community, or Help Center. Hover the blue headset for Technical Support. Drag it to reposition it. It is hidden while editing.",
+        "illustration": "studio-guide-controls"
+      }
+    ]
+  },
+  {
+    "id": "device",
+    "title": "Device information",
+    "icon": "info.circle",
+    "sections": [
+      {
+        "heading": "Check device status",
+        "body": "Open Device Information to check the name, battery, firmware identifier, hardware revision, physical mode, and signal. Find the Studio version and build in About AhaKey Studio. Test firmware images can share an identifier, so also check the hardware and image source.",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "Bluetooth ownership",
+        "body": "Use the background Agent for status hooks and supported approval integration. Studio can take over temporarily to read, preview, or write settings. Only one can connect at a time, so Studio Direct may show disconnected while Agent is connected.",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "Advanced diagnostics",
+        "body": "Expand the panel to view BLE details, configuration reads, communication logs, or hook logs. Check the hook status first. Redact identifiers and personal information before sharing diagnostics.",
+        "illustration": "help-tour-debug-tools"
+      }
+    ]
+  },
+  {
+    "id": "keys",
+    "title": "Modes and keys",
+    "icon": "keyboard",
+    "sections": [
+      {
+        "heading": "Viewing a preset and switching the keyboard",
+        "body": "Claude, Cursor, Codex, and DIY are customizable presets. Click a tab to view or edit it. Press the physical Mode key to switch the keyboard output. A preset can be used with any IDE.",
+        "illustration": "studio-guide-controls"
+      },
+      {
+        "heading": "Set shortcuts and macros",
+        "body": "Choose a preset and a key, then click Edit. Select the modifiers and main key for a shortcut. For macros, add presses, releases, and delays in order. Pair each press with a release and try the macro in a blank document or test menu first.",
+        "illustration": "help-tour-keys"
+      },
+      {
+        "heading": "Save the current component",
+        "body": "Click Write to Keyboard and wait for readback. An orange dot or Unsynced means local changes are pending. If the keyboard value changed, compare the values before choosing the device value or confirming an overwrite.",
+        "illustration": "help-tour-keys"
+      },
+      {
+        "heading": "Review macro steps",
+        "body": "Choose Macro to edit presses, releases, and delays. Enter delays in milliseconds. Firmware rounds to the nearest 3 ms, up to 765 ms per step.",
+        "illustration": "help-tour-macro"
+      }
+    ]
+  },
+  {
+    "id": "voice",
+    "title": "Voice input",
+    "icon": "mic.circle",
+    "sections": [
+      {
+        "heading": "macOS Dictation",
+        "body": "Choose macOS Dictation under Voice Input Method on Key 1. The keyboard sends Consumer Voice. Enable Dictation in System Settings → Keyboard, then tap and release to use it. Holding the key may invoke Siri.",
+        "illustration": "help-tour-voice"
+      },
+      {
+        "heading": "AhaType Transcription",
+        "body": "F18 starts speech recognition in Studio. Keep Studio running. Tap to start and tap again to stop, or hold to speak and release to finish. The capsule shows live text. Studio pastes at the end or leaves the full transcript available to copy if it cannot safely paste.",
+        "illustration": "help-tour-voice"
+      },
+      {
+        "heading": "Cloud editing and custom shortcuts",
+        "body": "You can enable cloud editing separately for a tap and a hold. Sign in and enable AhaType in the header to use cloud editing. For Typeless or WeChat Voice, choose Fn/Globe (F19) under Custom Shortcut and check the shortcut in the target app. The Fn bridge needs Studio to stay running.",
+        "illustration": "help-tour-cloud"
+      }
+    ]
+  },
+  {
+    "id": "lights",
+    "title": "Light bar and tasks",
+    "icon": "lightbulb",
+    "sections": [
+      {
+        "heading": "Preview and save effects",
+        "body": "Select the virtual light bar and click Edit. Choose a task state and effect. Play previews the effect on the keyboard. Use Write to Keyboard to save the selected states. Brightness applies to every preset.",
+        "illustration": "help-tour-light"
+      },
+      {
+        "heading": "Show multiple tasks",
+        "body": "Segments show individual sessions. Green means running, yellow means waiting, red means complete, and unused segments stay dark. Preview simulates three sessions. Writing the multi-task display mode changes both the light bar and LCD. Reapply after reconnect if required.",
+        "illustration": "help-tour-light-multi"
+      }
+    ]
+  },
+  {
+    "id": "screen",
+    "title": "Screen artwork",
+    "icon": "display",
+    "sections": [
+      {
+        "heading": "Choose display mode and artwork",
+        "body": "Select the virtual LCD and click Edit. Single-task artwork belongs to a preset. Multi-task artwork is shared. Choose an image or GIF for running, waiting, or completed. The completed single-task artwork also serves as the default image.",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "Write and verify",
+        "body": "Use the thumbnail and readback to distinguish the local selection from device artwork. Studio fits images to the display and may sample frames from long GIFs. Keep the keyboard connected through transfer, save, and verification after clicking Write to Keyboard.",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "Edit and simulate",
+        "body": "In the Screen editor, select a task state or use the simulation menu. Click Write to Keyboard to submit settings.",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "Five virtual keyboard screen states",
+        "body": "Simulation shows default artwork, computer selection, device information, reconnecting, and power off. These actions change only the preview.",
+        "illustration": "studio-virtual-states"
+      }
+    ]
+  },
+  {
+    "id": "lever",
+    "title": "Lever and status hooks",
+    "icon": "switch.2",
+    "sections": [
+      {
+        "heading": "Configure both positions",
+        "body": "Select the virtual lever to view the physical position. Click Edit to configure what happens when the lever is moved up or down. The settings apply to all presets. Move the physical lever to switch positions.",
+        "illustration": "help-tour-lever"
+      },
+      {
+        "heading": "Check tool integration",
+        "body": "Add or install the tool under Device Information → Status Hooks. Reopen the tool as prompted and verify that it sends events. Approval depends on lever position, binding, tool version, and session grants. For authorized Codex sessions the change takes effect on the next turn. Check the supported Kimi client in Studio.",
+        "illustration": "help-tour-hooks-add"
+      }
+    ]
+  },
+  {
+    "id": "permissions",
+    "title": "Standby and permissions",
+    "icon": "stethoscope",
+    "sections": [
+      {
+        "heading": "Adjust standby",
+        "body": "Select the virtual Mode key, open Mode and Standby, then click Edit. Refresh beside the current setting only reads the keyboard. Choose a value and click Write to Keyboard.",
+        "illustration": "help-tour-standby"
+      },
+      {
+        "heading": "Check voice permissions",
+        "body": "Open Permission Diagnostics in the bottom bar to check Accessibility, Input Monitoring, Microphone, and Speech Recognition. Its transcription test isolates microphone and recognition issues from the keyboard trigger. Restart Studio if macOS requests it.",
+        "illustration": "studio-help-diagnostics"
+      },
+      {
+        "heading": "Reopen the setup guide",
+        "body": "Open Permission Diagnostics from the main window’s bottom bar and select Setup Guide at the bottom.",
+        "illustration": "studio-help-diagnostics"
+      },
+      {
+        "heading": "Language and Dynamic Island",
+        "body": "Use the globe in the header to select a language or follow macOS. The Dynamic Island control is in More.",
+        "illustration": "help-tour-language"
+      }
+    ]
+  },
+  {
+    "id": "updates",
+    "title": "Updates and recovery",
+    "icon": "arrow.down.circle",
+    "sections": [
+      {
+        "heading": "Update Studio",
+        "body": "Choose More → Check for Updates. Follow the update card after the download finishes. Updating Studio and upgrading keyboard firmware are separate operations.",
+        "illustration": "help-tour-more"
+      },
+      {
+        "heading": "Restore factory settings",
+        "body": "Choose More → Factory Reset. Review the impact and firmware support, and follow the preparation screen for power. A reset clears keyboard settings and disables custom artwork. If you only need to pair again, follow the model-specific Bluetooth steps first.",
+        "illustration": "help-tour-reset"
+      },
+      {
+        "heading": "Upgrade firmware",
+        "body": "Under More → Firmware Upgrade, read the hardware revision. Verify the official image and back up configuration before choosing whether to preserve or erase it. After unplugging and powering off, hold Voice on HW1 or hold Voice and Power together on HW2. Follow the dialog to connect a USB data cable. Wait up to 180 seconds for ISP and keep the cable connected during writing and verification.",
+        "illustration": "help-tour-firmware"
+      },
+      {
+        "heading": "Prepare power for reset",
+        "body": "After reviewing the impact, check the reset state and USB power requirement. If you only need to repair Bluetooth pairing, follow the model-specific Forget Host procedure.",
+        "illustration": "help-tour-reset-ready"
+      }
+    ]
+  },
+  {
+    "id": "faq",
+    "title": "Troubleshooting",
+    "icon": "questionmark.bubble",
+    "sections": [
+      {
+        "heading": "The app will not open or update",
+        "body": "Check the DMG source, processor architecture, and macOS requirement. Quit the old app and open the installed copy from Applications. If macOS reports a signature or notarization issue, verify the package. For download errors, check the network and note the message and time.",
+        "illustration": "help-tour-more"
+      },
+      {
+        "heading": "The keyboard types, but Studio shows disconnected",
+        "body": "Wake the charged keyboard and confirm the correct device in macOS Bluetooth. Check Bluetooth ownership in Device Information. If neither side is connected, quit duplicate configuration tools and wake or restart the keyboard normally.",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "Settings are unchanged or a macro keeps firing",
+        "body": "Check the physical mode, selected key, and readback first. An orange dot indicates a draft. If a key or modifier keeps firing after release, let go of all keys and power off the keyboard if needed. Review the macro steps and test in a blank document.",
+        "illustration": "help-tour-macro"
+      },
+      {
+        "heading": "Voice key does nothing or opens Siri",
+        "body": "Check the Key 1 input method in the physical mode you are using. Tap Consumer Voice for Dictation; holding it can open Siri. F18 transcription and Fn/Globe bridging require Studio. Use the transcription test to separate recognition issues from trigger issues.",
+        "illustration": "help-tour-voice"
+      },
+      {
+        "heading": "Transcription did not paste or cloud editing is slow",
+        "body": "Check that the original field still has focus. If Copy Last Transcript appears, copy the text and paste it yourself. Sign in again if the account expired. Follow the entitlement message for a membership or quota issue. If cloud editing times out, use the original transcript.",
+        "illustration": "help-tour-cloud"
+      },
+      {
+        "heading": "Automatic position still prompts for approval",
+        "body": "Check the physical position, lever bindings, Agent connection, status hook, and session grant. Reopen the tool after hook installation or updates as prompted. Authorized Codex changes take effect from the next turn.",
+        "illustration": "help-tour-lever"
+      },
+      {
+        "heading": "Artwork writes slowly or retry is unavailable",
+        "body": "Write large GIFs in smaller batches and wait for transfer, save, and verification. After cancelling, refresh the slot and compare readback with the draft before retrying. If reads keep failing, contact support for restart guidance. Multi-task light and LCD modes apply after writing.",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "Firmware device is missing or standby will not wake",
+        "body": "USB OK means normal USB mode. Follow the ISP steps for your hardware in the upgrade window. Retry after a timeout and stay connected once writing or verification starts. For standby, check the battery, tap Mode, and record the power source and read-back standby time.",
+        "illustration": "help-tour-firmware"
+      },
+      {
+        "heading": "Send a technical support report",
+        "body": "Include your macOS version, Studio version and build, hardware revision and firmware identifier, physical mode, connection method, steps, and an error screenshot. Add the voice method, tool version, or artwork slot as relevant. Mask account, session, pairing, transcript, and project details in screenshots and logs.",
+        "illustration": "studio-help-diagnostics"
+      },
+      {
+        "heading": "Firmware wait times out",
+        "body": "Confirm the keyboard entered ISP. USB OK identifies ordinary USB mode. Check the data cable and power procedure and retry from the upgrade dialog. Use an image that matches the hardware.",
+        "illustration": "help-tour-firmware"
+      }
+    ]
+  }
+]

@@ -4,7 +4,10 @@ import AhaKeyConfigShared
 enum DesktopSpeechChoice: String, CaseIterable, Identifiable {
     case native, ahaType
     var id: String { rawValue }
-    var title: String { self == .native ? NSLocalizedString("App 原生转写", comment: "") : NSLocalizedString("App 转写 + AhaType", comment: "") }
+    var title: String {
+        self == .native ? NSLocalizedString("AhaType 转写（本地）", comment: "")
+            : NSLocalizedString("AhaType 转写（含云端整理）", comment: "")
+    }
 }
 
 extension Notification.Name {
@@ -43,24 +46,26 @@ enum VoiceHandoffHost {
         if choice == .ahaType, !AhaTypeTextOptimizer.shared.hasConfiguredCloudToken { throw Failure.cloudNotConfigured }
     }
 
-    static func prepare(_ choice: DesktopSpeechChoice, baseline: VoiceHandoffSnapshot) throws {
+    static func prepare(_ choice: DesktopSpeechChoice, baseline: VoiceHandoffSnapshot, deviceID: String) throws {
         try checkReady(choice)
+        let scope = StudioDeviceScope(deviceID)
+        guard scope.deviceID != nil else { throw StudioInspectorSession.Failure.deviceChanged }
         try backup(baseline)
-        let original = preparedDraft(from: AhaKeyStudioStore.load() ?? .default)
+        let original = preparedDraft(from: AhaKeyStudioStore.load(scope: scope) ?? .default)
         let speech = NativeSpeechTranscriptionService.shared
         let policy = VoiceProcessingPolicy(shortPressAhaType: choice == .ahaType,
             longPressAhaType: choice == .ahaType, longPressThresholdMs: min(2_000, max(200, speech.longPressThresholdMs)))
         let applied = StudioVoiceConfiguration(draft: original, fallback: policy)
-        try StudioVoiceConfigurationStore.save(applied)
+        try StudioVoiceConfigurationStore.save(applied, scope: scope)
         let draft = applied.overlay(on: original)
         let relay = VoiceRelayService.shared
-        relay.updateRoutes(from: draft)
+        relay.updateRoutes(from: draft, deviceID: scope.deviceID)
         guard relay.hasPreparedNativeF18Routes else { throw ConfirmedVoiceHandoff.Failure.hostNotReady }
         AhaTypeTextOptimizer.shared.setEnabled(choice == .ahaType)
         speech.shortPressAhaTypeEnabled = choice == .ahaType
         speech.longPressAhaTypeEnabled = choice == .ahaType
-        AhaKeyStudioStore.save(draft)
-        NotificationCenter.default.post(name: .ahaKeyVoiceDesktopPrepared, object: nil)
+        AhaKeyStudioStore.save(draft, scope: scope)
+        NotificationCenter.default.post(name: .ahaKeyVoiceDesktopPrepared, object: scope.deviceID)
     }
 
     static func backup(_ baseline: VoiceHandoffSnapshot) throws {

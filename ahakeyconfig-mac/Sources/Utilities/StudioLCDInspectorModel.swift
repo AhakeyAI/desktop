@@ -58,9 +58,10 @@ final class StudioLCDInspectorModel: ObservableObject {
 
     /// Restore pending choices only. Never revive a live overview, connection
     /// generation, terminal permission, or an enabled following observer.
-    init(defaults: UserDefaults? = nil, storageKey: String? = nil) {
+    init(defaults: UserDefaults? = nil, storageKey: String? = nil, scope: StudioDeviceScope? = nil) {
         self.defaults = defaults
-        self.persistenceKey = storageKey ?? Self.storageKey
+        let base = storageKey ?? Self.storageKey
+        self.persistenceKey = scope?.key(base) ?? base
         if let bytes = defaults?.data(forKey: persistenceKey), bytes.count <= 512,
            let saved = try? JSONDecoder().decode(SavedDraft.self, from: bytes) {
             modeDraft = saved.mode; followDraft = saved.follow

@@ -254,6 +254,31 @@ final class BLEStatePublicationTests: XCTestCase {
         }
     }
 
+    func testAgentPublishesNewDeviceIdentityEvenWhenModeIsUnchanged() async throws {
+        try await MainActor.run {
+            let fixture = try makeManager()
+            defer { fixture.manager.stopIDEStateMonitoring(); try? FileManager.default.removeItem(at: fixture.directory) }
+            let manager = fixture.manager
+            manager.agentBLEConnectedProvider = { true }
+            let directory = fixture.directory.appendingPathComponent("state")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let file = directory.appendingPathComponent("current-ide-state.json")
+            let first = UUID().uuidString, second = UUID().uuidString
+            var identities: [String] = []
+            let subscription = NotificationCenter.default.publisher(for: .ahaKeyKeyboardWorkModeChanged, object: manager)
+                .sink { note in
+                    if let id = note.userInfo?["deviceID"] as? String { identities.append(id) }
+                }
+            for id in [first, first, second] {
+                let data = try JSONSerialization.data(withJSONObject: ["workMode": 2, "deviceUUID": id, "deviceName": "AhaKey Test"])
+                try data.write(to: file, options: .atomic)
+                manager.startIDEStateMonitoring()
+            }
+            XCTAssertEqual(identities, [first, second])
+            withExtendedLifetime(subscription) {}
+        }
+    }
+
     @MainActor
     private func makeManager() throws -> (manager: AhaKeyBLEManager, directory: URL, lock: BLEConnectionLock) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

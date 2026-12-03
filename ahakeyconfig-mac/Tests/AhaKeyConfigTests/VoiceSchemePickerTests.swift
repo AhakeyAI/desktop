@@ -10,16 +10,25 @@ final class VoiceSchemePickerTests: XCTestCase {
         })
     }
 
-    func testNewPickerSeparatesConsumerCloudAndCustomWithoutReinterpretingOldProfiles() throws {
+    func testPickerGroupsF18TranscriptionUnderAhaTypeWithoutReinterpretingOldProfiles() throws {
         XCTAssertEqual(VoicePreset.visibleCases, [.systemDictation, .ahaTypeCloud, .custom])
         XCTAssertFalse(VoicePreset.systemDictation.usesAppTranscription)
         XCTAssertTrue(VoicePreset.ahaTypeCloud.usesAppTranscription)
         let old = try JSONDecoder().decode(VoicePreset.self, from: Data("\"macOSNative\"".utf8))
         XCTAssertEqual(old, .macOSNative)
         XCTAssertTrue(old.usesAppTranscription)
-        XCTAssertNotEqual(old.pickerCategory, .systemDictation)
+        XCTAssertEqual(old.pickerCategory, .ahaTypeCloud)
+        XCTAssertEqual(old.title, VoicePreset.ahaTypeCloud.title)
         XCTAssertEqual(VoicePreset.typeless.pickerCategory, .custom)
-        XCTAssertNotEqual(VoicePreset.typeless.pickerCategory, .ahaTypeCloud)
+        XCTAssertEqual(VoicePreset.wechat.pickerCategory, .custom)
+        var key = AhaKeyStudioDraft.default.draft(for: .mode0).key(for: .voice)
+        XCTAssertEqual(key.displaySummary, "Consumer Voice")
+        key.voicePreset = old
+        key.shortcut = old.defaultBinding
+        XCTAssertEqual(key.displaySummary, "F18")
+        key.voicePreset = .typeless
+        key.shortcut = VoicePreset.typeless.defaultBinding
+        XCTAssertEqual(key.displaySummary, "F19")
     }
 
     func testFreshDefaultsAreConsumerAndHaveNoAppVoiceHooks() {

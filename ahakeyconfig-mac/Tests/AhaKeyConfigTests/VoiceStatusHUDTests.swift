@@ -91,4 +91,25 @@ final class VoiceStatusHUDTests: XCTestCase {
         hud.hide()
         XCTAssertEqual(panel.frame.width, 390)
     }
+
+    func testCopyableResultIsInteractiveAndDoesNotExpireOrTakeFocus() async throws {
+        let (hud, panel) = fixture()
+        defer { panel.orderOut(nil) }
+        let originalKeyWindow = NSApp.keyWindow
+        hud.show(.done, autoHideAfter: 0.01)
+        let result = VoiceStatusHUDState.copyable(String(repeating: "Long transcript\n", count: 80), note: nil)
+        hud.show(result, autoHideAfter: 0.01, copyTranscript: {
+            XCTFail("Showing the result must never copy it automatically")
+            return false
+        })
+        try await Task.sleep(for: .milliseconds(60))
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(panel.ignoresMouseEvents)
+        XCTAssertTrue(NSApp.keyWindow === originalKeyWindow)
+        XCTAssertEqual(panel.contentView?.acceptsFirstMouse(for: nil), true)
+        XCTAssertEqual(panel.frame.width, 360)
+        XCTAssertLessThan(panel.frame.height, 200)
+        hud.hide()
+        XCTAssertFalse(panel.isVisible)
+    }
 }

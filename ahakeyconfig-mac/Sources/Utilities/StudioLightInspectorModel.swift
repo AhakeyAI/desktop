@@ -13,9 +13,10 @@ final class StudioLightInspectorModel: ObservableObject {
 
     static let storageKey = "ahakey.studio.light.inspector.v1"
     private let defaults: UserDefaults
+    private let persistenceKey: String
     @Published var values: StudioLightDrafts {
         didSet {
-            if let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: Self.storageKey) }
+            if let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: persistenceKey) }
         }
     }
     let writeCompleted = PassthroughSubject<(message: String, wrote: Bool), Never>()
@@ -34,9 +35,10 @@ final class StudioLightInspectorModel: ObservableObject {
     @Published private(set) var isReading = false
     private var operation: Task<Void, Never>?
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
         self.defaults = defaults
-        values = defaults.data(forKey: Self.storageKey).flatMap { try? JSONDecoder().decode(StudioLightDrafts.self, from: $0) } ?? .init()
+        persistenceKey = scope?.key(Self.storageKey) ?? Self.storageKey
+        values = defaults.data(forKey: persistenceKey).flatMap { try? JSONDecoder().decode(StudioLightDrafts.self, from: $0) } ?? .init()
     }
 
     func target(for mode: AhaKeyModeSlot) -> StudioLightDrafts.Target {

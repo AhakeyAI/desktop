@@ -29,11 +29,11 @@ final class StudioDeviceInspectorModel: ObservableObject {
     private var activeDeviceID: String?
     private var isRestoringHistory = false
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
         self.defaults = defaults
         let history = StudioDeviceDraftHistory.load(from: defaults)
         self.history = history
-        activeDeviceID = history.lastDeviceID
+        activeDeviceID = scope.map { $0.deviceID } ?? history.lastDeviceID
         let record = history[activeDeviceID]
         standbyDraft = record?.standby
         leverDraft = record?.lever

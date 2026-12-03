@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 
 struct AhaKeyStudioView: View {
     @ObservedObject var bleManager: AhaKeyBLEManager
+    private let scope: StudioDeviceScope
     @StateObject private var voiceRelay = VoiceRelayService.shared
     @StateObject private var nativeSpeech = NativeSpeechTranscriptionService.shared
     @StateObject private var ahaType = AhaTypeTextOptimizer.shared
@@ -23,11 +24,11 @@ struct AhaKeyStudioView: View {
     @State private var voiceConfigurationError: String?
     @State private var inlineVoiceState: UInt8?
     @State private var voiceGlobalChange: StudioVoiceGlobalChange?
-    @AppStorage(StudioVoiceConfigurationStore.pendingGlobalKey) private var pendingGlobalVoiceChange = false
+    @AppStorage private var pendingGlobalVoiceChange: Bool
     @State private var studioDraft: AhaKeyStudioDraft
     @State private var lastSyncedDraft: AhaKeyStudioDraft
     @State private var keyBaselines: StudioKeyBaselines
-    @State private var baselineDeviceID: String?
+    private var baselineDeviceID: String? { scope.deviceID }
     @State private var selectedMode: AhaKeyModeSlot
     @State private var selectedPart: AhaKeyStudioPart
     @State private var lightBarPreview: IDEState
@@ -51,23 +52,22 @@ struct AhaKeyStudioView: View {
     @AppStorage(AppLanguageInitializer.selectedLanguageKey) private var selectedLanguage = AppLanguageInitializer.systemSelection
     @AppStorage(VibeBarVisibilityPreference.enabledKey) private var vibeBarEnabled = true
     @AppStorage(UnifiedOnboardingStorage.completedKey) private var unifiedOnboardingCompleted = false
-    @StateObject private var lightInspectorModel = StudioLightInspectorModel()
-    @StateObject private var lightPresentationModel = StudioLCDInspectorModel(defaults: .standard,
-        storageKey: "ahakey.studio.light.presentation-draft.v1")
+    @StateObject private var lightInspectorModel: StudioLightInspectorModel
+    @StateObject private var lightPresentationModel: StudioLCDInspectorModel
     @State private var lightCompletedMessage: String?
     @State private var lightCompletedWrites = false
     @StateObject private var taskLightMonitor = StudioTaskLightMonitor()
     @State private var lightWindowActive = NSApp.isActive
     @Environment(\.scenePhase) private var scenePhase
-    @StateObject private var resourceInspectorModel = StudioResourceInspectorModel(storeURL: StudioResourceDraftStore.productionURL)
-    @StateObject private var deviceThemeModel = StudioDeviceThemeModel()
+    @StateObject private var resourceInspectorModel: StudioResourceInspectorModel
+    @StateObject private var deviceThemeModel: StudioDeviceThemeModel
     @StateObject private var screenPreview = StudioKeyboardPreviewModel()
-    @StateObject private var lcdInspectorModel = StudioLCDInspectorModel(defaults: .standard)
+    @StateObject private var lcdInspectorModel: StudioLCDInspectorModel
     @State private var confirmsLCDWrite = false
     @State private var lcdWriteConfirmationDeviceID: String?
     @State private var showsResourceCancellationNotice = false
     @State private var lcdSubmittedEntry: UInt8?
-    @StateObject private var deviceInspectorModel = StudioDeviceInspectorModel()
+    @StateObject private var deviceInspectorModel: StudioDeviceInspectorModel
     @State private var showsFactoryReset = false
     @StateObject private var inspectorSession: StudioInspectorSession
     @State private var inlineKeyTarget: StudioInlineKeyTarget?
@@ -81,13 +81,16 @@ struct AhaKeyStudioView: View {
     @State private var inlineKeyTask: Task<Void, Never>?
     @State private var inlineKeyOperationID = UUID()
     @State private var inlineKeyReadID: UUID?
-    @AppStorage("ahakey.studio.key-unconfirmed.v1") private var inlineKeyUnconfirmedData = Data()
+    @State private var reconnectKeyRead = StudioReconnectKeyRead()
+    @State private var reconnectKeyTask: Task<Void, Never>?
+    @AppStorage private var inlineKeyUnconfirmedData: Data
     private var inlineKeyUnconfirmed: Set<String> {
         get { StudioWriteReceipts.decode(inlineKeyUnconfirmedData) }
         nonmutating set { inlineKeyUnconfirmedData = StudioWriteReceipts.encode(newValue) }
     }
     @State private var isEditingInspector = false
     @State private var showsDiagnostics = false
+    @State private var opensOnboardingAfterDiagnostics = false
     @State private var showsKeyHelp = false
     @State private var selectedTriggerTab: Int = 0
     @State private var showsHelpCenter = false
@@ -101,23 +104,36 @@ struct AhaKeyStudioView: View {
     @State private var legacyComponentTask: Task<Void, Never>?
     @State private var isReadingLegacyEditor = false
 
-    init(bleManager: AhaKeyBLEManager) {
+    init(bleManager: AhaKeyBLEManager, scope: StudioDeviceScope) {
         self.bleManager = bleManager
-        _inspectorSession = StateObject(wrappedValue: StudioInspectorSession(bleManager: bleManager))
-        let initialDraft = AhaKeyStudioStore.load() ?? .default
+        self.scope = scope
+        _pendingGlobalVoiceChange = AppStorage(wrappedValue: false, scope.key(StudioVoiceConfigurationStore.pendingGlobalKey))
+        _inlineKeyUnconfirmedData = AppStorage(wrappedValue: Data(), scope.key("ahakey.studio.key-unconfirmed.v1"))
+        _inspectorSession = StateObject(wrappedValue: StudioInspectorSession(bleManager: bleManager, workspaceDeviceID: scope.deviceID))
+        _lightInspectorModel = StateObject(wrappedValue: StudioLightInspectorModel(scope: scope))
+        _lightPresentationModel = StateObject(wrappedValue: StudioLCDInspectorModel(defaults: .standard,
+            storageKey: "ahakey.studio.light.presentation-draft.v1", scope: scope))
+        _lcdInspectorModel = StateObject(wrappedValue: StudioLCDInspectorModel(defaults: .standard, scope: scope))
+        _resourceInspectorModel = StateObject(wrappedValue: StudioResourceInspectorModel(storeURL: scope.resourceURL(StudioResourceDraftStore.productionURL)))
+        _deviceThemeModel = StateObject(wrappedValue: StudioDeviceThemeModel(scope: scope))
+        _deviceInspectorModel = StateObject(wrappedValue: StudioDeviceInspectorModel(scope: scope))
+        let savedDraft = AhaKeyStudioStore.load(scope: scope)
         // 注意：不要在这里调用 VoiceRelayService.updateRoutes —— SwiftUI 会因 bleManager
         // 的 @Published 属性（workMode/电量/连接状态等）频繁重建 view，init 会跟着多次执行。
         // 任何在 init 里调用 updateRoutes 都会重置 functionRelay 的 holdingRoute（按住状态），
         // 导致微信等"按住说话"过几秒就自动结束。正确入口在下面的 .onAppear。
-        let fallback = VoiceProcessingPolicy.legacy()
+        let fallback = VoiceProcessingPolicy.localDefault
         let applied: StudioVoiceConfiguration
         var configurationError: String?
-        do { applied = try StudioVoiceConfigurationStore.loadOrMigrate(draft: initialDraft, fallback: fallback) }
+        do { applied = try StudioVoiceConfigurationStore.loadOrMigrate(draft: .default, fallback: fallback, scope: scope) }
         catch {
-            applied = .disabled(draft: initialDraft, fallback: fallback)
+            applied = .disabled(draft: .default, fallback: fallback)
             configurationError = error.localizedDescription
         }
-        var editable = initialDraft
+        let history = StudioKeyBaselines.load(scope: scope)
+        let persistedBaseline = AhaKeyStudioStore.loadSynced(scope: scope)
+        let baseline = history.overlay(on: persistedBaseline ?? applied.overlay(on: .default), deviceID: scope.deviceID)
+        var editable = savedDraft ?? baseline
         for slot in AhaKeyModeSlot.allCases {
             var mode = editable.draft(for: slot)
             var voice = mode.key(for: .voice)
@@ -128,17 +144,13 @@ struct AhaKeyStudioView: View {
         _voiceConfiguration = State(initialValue: applied)
         _voiceConfigurationError = State(initialValue: configurationError)
         _studioDraft = State(initialValue: editable)
-        let persistedBaseline = AhaKeyStudioStore.loadSynced()
-        let history = StudioKeyBaselines.load()
         _keyBaselines = State(initialValue: history)
-        _baselineDeviceID = State(initialValue: history.lastDeviceID)
-        _lastSyncedDraft = State(initialValue: history.overlay(on: persistedBaseline ?? applied.overlay(on: initialDraft),
-                                                              deviceID: history.lastDeviceID))
+        _lastSyncedDraft = State(initialValue: baseline)
         let initialMode = AhaKeyModeSlot(rawValue: bleManager.workMode) ?? .mode0
         _selectedMode = State(initialValue: initialMode)
         _selectedPart = State(initialValue: .key1)
         _lightBarPreview = State(initialValue: .preToolUse)
-        _modeCustomNames = State(initialValue: AhaKeyModeNameStore.load())
+        _modeCustomNames = State(initialValue: AhaKeyModeNameStore.load(scope: scope))
     }
 
     var body: some View {
@@ -173,6 +185,9 @@ struct AhaKeyStudioView: View {
                 AppUpdateCard(manager: updateManager)
             }
             .padding(18)
+        }
+        .overlay {
+            if !isEditingInspector { StudioFloatingSupportEntry() }
         }
         .task {
             _ = await SystemPermissionProbe.shared.refresh(force: true)
@@ -212,17 +227,14 @@ struct AhaKeyStudioView: View {
             voiceRelay.start()
             nativeSpeech.start()
             bleManager.refreshBluetoothAuthorization()
-            applyCursorRejectMacroSelfHealIfNeeded()
-            voiceRelay.updateRoutes(from: voiceConfiguration.routeDraft)
-            voiceRelay.updateHIDFunctionMode(bleManager.workModeForDisplay)
-            AhaKeyStudioStore.save(studioDraft)
+            voiceRelay.updateRoutes(from: voiceConfiguration.routeDraft, deviceID: scope.deviceID)
+            voiceRelay.updateHardwareMode(bleManager.workModeForDisplay, deviceID: bleManager.deviceUUIDForDisplay)
+            AhaKeyStudioStore.save(studioDraft, scope: scope)
             if let voiceConfigurationError { syncStatusMessage = voiceConfigurationError }
             SwitchStateNotifier.shared.bind(to: bleManager)
-            if let actualMode = bleManager.workModeForDisplay {
-                NotificationCenter.default.post(name: .ahaKeyKeyboardWorkModeChanged, object: nil, userInfo: ["workMode": actualMode])
-            }
             scheduleStartupPermissionOnboarding()
             ahaType.refreshFromDisk()
+            refreshReconnectedKeys()
             if ahaType.isEnabled {
                 if !cloudAccount.isLoggedIn || ahaType.requiresLogin {
                     cloudAccount.requireLogin(); showsCloudAccount = true
@@ -231,22 +243,26 @@ struct AhaKeyStudioView: View {
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ahaKeyVoiceDesktopPrepared)) { _ in
-            if let prepared = AhaKeyStudioStore.load() {
+        .onReceive(NotificationCenter.default.publisher(for: .ahaKeyVoiceDesktopPrepared)) { note in
+            guard let deviceID = scope.deviceID, note.object as? String == deviceID else { return }
+            if let prepared = AhaKeyStudioStore.load(scope: scope) {
                 studioDraft = prepared
-                if let applied = try? StudioVoiceConfigurationStore.loadOrMigrate(draft: prepared, fallback: .legacy()) {
+                if let applied = try? StudioVoiceConfigurationStore.loadOrMigrate(draft: prepared, fallback: .localDefault, scope: scope) {
                     voiceConfiguration = applied
                     voiceConfigurationError = nil
                 }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .ahaKeyVoiceDesktopConfirmed)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: .ahaKeyVoiceDesktopConfirmed)) { note in
+            guard let deviceID = scope.deviceID, note.object as? String == deviceID else { return }
             pendingGlobalVoiceChange = false
             lastSyncedDraft = VoiceHandoffHost.confirmedBaseline(from: lastSyncedDraft, configuration: voiceConfiguration)
+            AhaKeyStudioStore.saveSynced(lastSyncedDraft, scope: scope)
             syncStatusMessage = "四模式 Voice 接管已读回确认；其他草稿继续独立保存。"
         }
         .onReceive(NotificationCenter.default.publisher(for: .ahaKeyOrdinaryKeyConfirmed)) { note in
-            guard let actual = note.object as? OrdinaryKeyReadback else { return }
+            guard let deviceID = scope.deviceID, note.userInfo?["deviceID"] as? String == deviceID,
+                  let actual = note.object as? OrdinaryKeyReadback else { return }
             reconcileInlineReadback(actual)
             syncStatusMessage = "Mode \(actual.mode + 1) · Key \(actual.keyIndex + 1) 已保存并读回确认。"
         }
@@ -279,6 +295,7 @@ struct AhaKeyStudioView: View {
         .onChange(of: agentManager.bluetoothOwnershipRevision) { revision in lcdInspectorModel.invalidateFacts(ownershipRevision: revision); lightPresentationModel.invalidateFacts(ownershipRevision: revision) }
         .onChange(of: agentManager.isAgentBLEConnected) { connected in
             if !connected, agentManager.bluetoothConnectionOwner == .agentDaemon { lcdInspectorModel.invalidateConnectionFacts(); lightPresentationModel.invalidateConnectionFacts() }
+            refreshReconnectedKeys()
         }
         .onChange(of: bleManager.firmwareCapabilityProfile?.identity) { identity in
             if isEditingInspector, identity == .legacy {
@@ -302,6 +319,7 @@ struct AhaKeyStudioView: View {
             if !editing {
                 legacyComponentEditing = false; legacyWritePlan = nil
                 inspectorSession.endEditing()
+                refreshReconnectedKeys()
             }
         }
         .confirmationDialog(NSLocalizedString("初始化四模式语音设置？", comment: ""),
@@ -315,25 +333,32 @@ struct AhaKeyStudioView: View {
         .onReceive(NotificationCenter.default.publisher(for: .ahaKeyHardwareEditingFinished)) { _ in
             completeEditingAfterSuccessfulWrite()
         }
+        .onDisappear {
+            reconnectKeyTask?.cancel()
+            inlineKeyTask?.cancel()
+            legacyComponentTask?.cancel()
+        }
         .onChange(of: studioDraft) { newValue in
-            AhaKeyStudioStore.save(newValue)
+            AhaKeyStudioStore.save(newValue, scope: scope)
         }
         .onChange(of: voiceConfiguration) { applied in
-            voiceRelay.updateRoutes(from: applied.routeDraft)
+            voiceRelay.updateRoutes(from: applied.routeDraft, deviceID: scope.deviceID)
         }
         // Live mode updates keep voice/status routing current, but must not
         // replace the user's component editing context after a BLE handoff.
         .onChange(of: bleManager.workModeForDisplay) { newValue in
-            voiceRelay.updateHIDFunctionMode(newValue)
+            voiceRelay.updateHardwareMode(newValue, deviceID: bleManager.deviceUUIDForDisplay)
+            refreshReconnectedKeys()
             guard let newValue, let slot = AhaKeyModeSlot(rawValue: newValue) else { return }
             selectedMode = StudioModeSelection.followingDevice(current: selectedMode, reportedMode: slot.rawValue,
                 isEditing: isEditingInspector, hasFixedKeyTarget: inlineKeyTarget != nil)
-            // Reconnection can make an already-read Agent cache live without
-            // changing its stored value; update the router on that transition.
-            if !bleManager.isConnected {
-                NotificationCenter.default.post(name: .ahaKeyKeyboardWorkModeChanged, object: nil, userInfo: ["workMode": newValue])
-            }
         }
+        .onChange(of: bleManager.deviceUUIDForDisplay) { _ in refreshReconnectedKeys() }
+        .onChange(of: bleManager.notifyCharReady) { _ in refreshReconnectedKeys() }
+        .onChange(of: nativeSpeech.isRecording) { recording in if !recording { refreshReconnectedKeys() } }
+        .onChange(of: nativeSpeech.isStartingRecording) { starting in if !starting { refreshReconnectedKeys() } }
+        .onChange(of: componentBusy) { busy in if !busy { refreshReconnectedKeys() } }
+        .onChange(of: bleManager.isConfigurationOperationInProgress) { busy in if !busy { refreshReconnectedKeys() } }
         .onChange(of: bleManager.bluetoothPermissionGranted) { granted in
             if granted { agentManager.resumeBluetoothAfterAuthorization(bleManager: bleManager) }
             refreshStartupPermissionOnboarding()
@@ -851,7 +876,7 @@ struct AhaKeyStudioView: View {
         } else {
             modeCustomNames[slot.rawValue] = capped
         }
-        AhaKeyModeNameStore.save(modeCustomNames)
+        AhaKeyModeNameStore.save(modeCustomNames, scope: scope)
         editingModeSlot = nil
     }
 
@@ -960,7 +985,7 @@ struct AhaKeyStudioView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.regular)
                             .keyboardShortcut("e", modifiers: .command)
-                            .disabled(inspectorSession.isBusy)
+                            .disabled(inspectorSession.isBusy || reconnectKeyRead.isReading || scope.deviceID == nil)
                         }
                         .padding(.top, 6)
                     }
@@ -1204,7 +1229,7 @@ struct AhaKeyStudioView: View {
                     .padding(.top, 4)
                 }
 
-                GroupBox(NSLocalizedString("苹果原生转写", comment: "")) {
+                GroupBox(NSLocalizedString("AhaType 转写", comment: "")) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             Circle()
@@ -1310,6 +1335,20 @@ struct AhaKeyStudioView: View {
             }
             .padding(24)
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 0) {
+                Divider()
+                Button(NSLocalizedString("新手引导", comment: "")) {
+                    opensOnboardingAfterDiagnostics = true
+                    showsDiagnostics = false
+                }
+                .buttonStyle(.borderless)
+                .help(NSLocalizedString("重新打开 AhaKey Studio 新手引导", comment: ""))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+            .background(chromeBarBackground)
+        }
         .frame(width: 500, height: 620)
     }
 
@@ -1372,14 +1411,19 @@ struct AhaKeyStudioView: View {
 
     @ViewBuilder
     private var voiceKeySummary: some View {
-        let key = currentSelectedKey
-        let preset = key.voicePreset ?? .custom
-        summaryRow(NSLocalizedString("输入方式", comment: ""), value: preset.title)
-        summaryRow(NSLocalizedString("快捷键", comment: ""), value: key.displaySummary)
+        let hasDraft = partIsDirty(.key1)
+        let actual = scope.deviceID.flatMap { keyBaselines.key(deviceID: $0, mode: selectedMode, role: .voice) }
+        let key = actual ?? currentSelectedKey
+        let preset = (key.voicePreset ?? .custom).pickerCategory
+        let applied = voiceConfiguration.key(for: selectedMode)
+        let hasSavedBinding = applied.voicePreset != .systemDictation
+        let readable = actual != nil || hasSavedBinding || hasDraft
+        summaryRow(NSLocalizedString("输入方式", comment: ""), value: readable ? preset.title : NSLocalizedString("尚未读取当前设置", comment: ""))
+        if readable { summaryRow(NSLocalizedString("快捷键", comment: ""), value: key.displaySummary) }
         if let raw = voiceConfiguration.readOnlyBinding(for: selectedMode) {
             summaryRow(NSLocalizedString("原普通键位（只读）", comment: ""), value: StudioKeyWriteProposal.summary(raw))
         }
-        if preset.usesAppTranscription {
+        if readable && preset.usesAppTranscription {
             summaryRow(NSLocalizedString("触发方式", comment: ""), value: NSLocalizedString("短按 + 长按", comment: ""))
             let permCount = [nativeSpeech.microphoneGranted, nativeSpeech.speechRecognitionGranted,
                              nativeSpeech.siriEnabled, nativeSpeech.dictationEnabled].filter { $0 }.count
@@ -1395,8 +1439,8 @@ struct AhaKeyStudioView: View {
         }
         Text(NSLocalizedString(pendingGlobalVoiceChange
             ? "上次语音切换未确认，部分设置可能已生效；请暂缓使用语音键，重新读取并保存核对。"
-            : (currentSelectedKey == voiceConfiguration.key(for: selectedMode)
-                ? "此模式的语音方案已启用。" : "当前改动尚未生效，写入键盘后启用。"), comment: ""))
+            : (hasDraft ? "当前改动尚未生效，写入键盘后启用。"
+                : (readable ? "此模式的语音方案已启用。" : "尚未读取当前设置")), comment: ""))
             .font(.caption).foregroundStyle(.secondary).padding(.vertical, 6)
         deferredVoiceTranscripts
     }
@@ -1404,34 +1448,17 @@ struct AhaKeyStudioView: View {
     @ViewBuilder
     private var deferredVoiceTranscripts: some View {
         if !nativeSpeech.deferredTranscripts.isEmpty {
-            ForEach(nativeSpeech.deferredTranscripts) { item in
-                VStack(alignment: .leading, spacing: 6) {
-                    if item.requiresReview {
-                        Text(NSLocalizedString("识别尚未确认完整内容。请结合此前内容核对并补全后复制，不会自动粘贴。", comment: ""))
-                            .font(.caption).foregroundStyle(.orange)
-                        if let previous = item.previousText, !previous.isEmpty {
-                            Text(NSLocalizedString("此前识别的内容", comment: "")).font(.caption.weight(.semibold))
-                            Text(previous).font(.caption).textSelection(.enabled)
-                        }
-                        TextEditor(text: Binding(get: { item.text }, set: { nativeSpeech.editDeferredTranscript(id: item.id, text: $0) }))
-                            .font(.caption).frame(minHeight: 80, maxHeight: 140)
-                            .accessibilityLabel(NSLocalizedString("待核对的转写", comment: ""))
-                    } else {
-                        Text(NSLocalizedString("上一段转写稍晚完成，已保留，可复制后自行粘贴。", comment: ""))
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text(item.text).font(.caption).lineLimit(2).textSelection(.enabled)
-                    }
-                    Button(NSLocalizedString(item.requiresReview ? "复制核对后的文字" : "复制已完成的转写", comment: "")) {
-                        nativeSpeech.copyDeferredTranscript(id: item.id, confirmedReview: item.requiresReview)
-                    }.disabled(item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
+            StudioDeferredVoiceTranscriptList(items: nativeSpeech.deferredTranscripts,
+                edit: { nativeSpeech.editDeferredTranscript(id: $0, text: $1) },
+                copy: { nativeSpeech.copyDeferredTranscript(id: $0.id, confirmedReview: $0.requiresReview) })
         }
     }
 
     @ViewBuilder
     private var actionKeySummary: some View {
-        let key = currentSelectedKey
+        let key = selectedPart.keyRole.flatMap { role in
+            scope.deviceID.flatMap { keyBaselines.key(deviceID: $0, mode: selectedMode, role: role) }
+        } ?? currentSelectedKey
         summaryRow(NSLocalizedString("绑定", comment: ""), value: key.displaySummary)
         summaryRow("类型", value: key.usesMacro ? "固件宏（\(key.macro.count) 步）" : "单键 / 组合键")
         summaryRow(NSLocalizedString("按键描述", comment: ""), value: key.description.isEmpty ? "—" : key.description)
@@ -1509,7 +1536,6 @@ struct AhaKeyStudioView: View {
 
             if key.role == .voice {
                 if let voiceConfigurationError { Text(voiceConfigurationError).font(.caption).foregroundStyle(.orange) }
-                deferredVoiceTranscripts
                 StudioInspectorSection(NSLocalizedString("语音输入方式", comment: "")) {
                     VStack(alignment: .leading, spacing: 12) {
                         VoicePresetPicker(
@@ -1544,10 +1570,6 @@ struct AhaKeyStudioView: View {
                                 message: NSLocalizedString("当前键盘已退出系统听写，此固件暂不支持客户端一键恢复。", comment: ""),
                                 knownLimitation: true)
                                 .foregroundStyle(.orange)
-                        }
-                        if key.voicePreset?.isMacOSNativeFamily == true {
-                            Text(NSLocalizedString("当前使用 App 本地转写，保存其他选择后才切换方案。", comment: ""))
-                                .font(.caption).foregroundStyle(.secondary)
                         }
                         if (key.voicePreset ?? .custom).pickerCategory == .custom {
                             Picker(NSLocalizedString("快捷键类型", comment: ""), selection: customVoiceTriggerBinding) {
@@ -1656,6 +1678,7 @@ struct AhaKeyStudioView: View {
                                         macroEditor(for: key)
                                     } else {
                                         ShortcutBindingEditor(shortcut: selectedKeyShortcutBinding)
+                                            .disabled(key.voicePreset?.usesAppTranscription == true)
                                     }
                                     if inlineKeyTarget == nil {
                                         Text(voicePresetDetail)
@@ -2183,17 +2206,19 @@ struct AhaKeyStudioView: View {
             }
             .buttonStyle(.borderless)
             .help(NSLocalizedString("查看语音权限状态与诊断日志", comment: ""))
-            .sheet(isPresented: $showsDiagnostics) {
+            .sheet(isPresented: $showsDiagnostics, onDismiss: {
+                guard opensOnboardingAfterDiagnostics else { return }
+                opensOnboardingAfterDiagnostics = false
+                voiceRelay.showsPermissionOnboarding = false
+                unifiedOnboardingCompleted = false
+            }) {
                 diagnosticsSheet
                     .modifier(LivePermissionRefresh(bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech))
             }
 
-            Button(NSLocalizedString("新手引导", comment: "")) {
-                voiceRelay.showsPermissionOnboarding = false
-                unifiedOnboardingCompleted = false
-            }
+            Link("开源社区", destination: URL(string: "https://github.com/AhakeyAI")!)
             .buttonStyle(.borderless)
-            .help(NSLocalizedString("重新打开 AhaKey Studio 新手引导", comment: ""))
+            .help(Text("在 GitHub 打开 AhaKey 开源社区"))
 
             Button(NSLocalizedString("帮助中心", comment: "")) {
                 showsHelpCenter = true
@@ -2201,11 +2226,7 @@ struct AhaKeyStudioView: View {
             .buttonStyle(.borderless)
             .help(NSLocalizedString("打开内嵌的帮助中心", comment: ""))
             .sheet(isPresented: $showsHelpCenter) {
-                HelpCenterSheet(
-                    studioDraft: studioDraft,
-                    selectedMode: selectedMode,
-                    bleManager: bleManager
-                )
+                StudioHelpCenterSheet()
             }
         }
         .padding(.horizontal, 24)
@@ -2421,8 +2442,9 @@ struct AhaKeyStudioView: View {
     }
 
     private func applyVoicePreset(_ preset: VoicePreset) {
+        let current = (currentSelectedKey.voicePreset ?? .custom).pickerCategory
+        guard current != preset else { return }
         if preset == .custom {
-            guard (currentSelectedKey.voicePreset ?? .custom).pickerCategory != .custom else { return }
             customVoiceTriggerBinding.wrappedValue = true
             return
         }
@@ -2433,7 +2455,9 @@ struct AhaKeyStudioView: View {
                 key.shortcut = preset.defaultBinding
                 key.macro = []
             }
-            if isNewCloudPreset {
+            if preset.isMacOSNativeFamily {
+                key.voiceProcessingPolicy = .localDefault
+            } else if isNewCloudPreset {
                 var policy = key.voiceProcessingPolicy ?? selectedVoicePolicy
                 policy.shortPressAhaType = true; policy.longPressAhaType = true
                 key.voiceProcessingPolicy = policy
@@ -2572,7 +2596,8 @@ struct AhaKeyStudioView: View {
     }
 
     private func enterEditingConfiguration() -> Bool {
-        guard inspectorSession.beginEditing(deviceID: bleManager.bleDeviceUUID, isConnected: bleManager.isConnected) else { return false }
+        guard !reconnectKeyRead.isReading, let deviceID = scope.deviceID,
+              inspectorSession.beginEditing(deviceID: deviceID, isConnected: true) else { return false }
         if usesLegacyEditor {
             legacyComponentEditing = true
             if inspectorSession.editingDeviceID == nil { readLegacyEditorIdentity() }
@@ -2739,18 +2764,6 @@ struct AhaKeyStudioView: View {
         }
     }
 
-    private func applyCursorRejectMacroSelfHealIfNeeded() {
-        var next = studioDraft
-        var m1 = next.draft(for: .mode1)
-        var reject = m1.key(for: .reject)
-        let defaultR = AhaKeyModeDraft.default(for: .mode1).key(for: .reject)
-        guard !reject.macro.isEmpty, reject.shortcut == defaultR.shortcut else { return }
-        reject.macro = []
-        m1.updateKey(reject)
-        next.updateMode(m1)
-        studioDraft = next
-    }
-
     private func writeLegacyComponent(_ plan: StudioLegacyComponentPlan) {
         guard !isSyncing, !inspectorSession.isBusy else { return }
         let submittedVoice: StudioVoiceConfiguration?
@@ -2793,11 +2806,12 @@ struct AhaKeyStudioView: View {
                         if !inlineKeyUnconfirmed.contains(receiptID) { inlineKeyUnconfirmed.insert(receiptID) }
                     })
                 if let applied = submittedVoice {
-                    try StudioVoiceConfigurationStore.save(applied)
-                    voiceConfiguration = applied; voiceRelay.updateRoutes(from: applied.routeDraft)
+                    try StudioVoiceConfigurationStore.save(applied, scope: scope)
+                    voiceConfiguration = applied; voiceRelay.updateRoutes(from: applied.routeDraft, deviceID: scope.deviceID)
                     guard voiceRelay.hasPreparedRoutes(for: applied.routeDraft) else { throw ConfirmedVoiceHandoff.Failure.hostNotReady }
                 }
-                lastSyncedDraft = plan.persistExistingBaseline(lastSyncedDraft, confirmedOLED: confirmedOLED)
+                lastSyncedDraft = plan.updatingBaseline(lastSyncedDraft, confirmedOLED: confirmedOLED)
+                AhaKeyStudioStore.saveSynced(lastSyncedDraft, scope: scope)
                 inlineKeyUnconfirmed.remove(receiptID)
                 lastSyncDate = Date()
                 syncStatusMessage = NSLocalizedString("所选组件已收到键盘确认；其他草稿保留，断电保持尚未验证。", comment: "")
@@ -2925,7 +2939,7 @@ struct AhaKeyStudioView: View {
                 }
                 draft.updateMode(mode)
                 studioDraft = draft
-                AhaKeyStudioStore.save(studioDraft)
+                AhaKeyStudioStore.save(studioDraft, scope: scope)
                 lightBarPreview = state
             }
         )
@@ -2942,7 +2956,7 @@ struct AhaKeyStudioView: View {
                     draft.updateMode(mode)
                 }
                 studioDraft = draft
-                AhaKeyStudioStore.save(studioDraft)
+                AhaKeyStudioStore.save(studioDraft, scope: scope)
             }
         )
     }
@@ -3252,7 +3266,7 @@ private struct VoicePresetPicker: View {
 
     private let visiblePresets = VoicePreset.visibleCases
     var body: some View {
-        // All three choices must stay mounted while the surrounding editor
+        // All choices must stay mounted while the surrounding editor
         // scrolls or changes height (e.g. Fn/Globe -> ordinary shortcut).
         // LazyVGrid can leave recycled first-row cards blank on macOS.
         Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 10) {
@@ -4897,645 +4911,50 @@ private struct DraggableAnimatedGIFPreview: View {
     }
 }
 
-// MARK: - 帮助中心（内嵌弹窗）
-
-private enum HelpTopic: String, CaseIterable, Identifiable {
-    case overview = "总览"
-    case modes = "四个 Mode"
-    case canvas = "画布与按键"
-    case toggleSwitch = "实体拨杆"
-    case oled = "LCD 屏幕"
-    case lightBar = "灯条颜色"
-    case voice = "语音输入"
-    case diagnostics = "权限诊断"
-    case faq = "常见问题"
-
-    var id: String { rawValue }
-
-    var iconName: String {
-        switch self {
-        case .overview: return "sparkles"
-        case .modes: return "square.grid.3x1.below.line.grid.1x2"
-        case .canvas: return "keyboard"
-        case .toggleSwitch: return "switch.2"
-        case .oled: return "play.tv"
-        case .lightBar: return "rainbow"
-        case .voice: return "mic.circle"
-        case .diagnostics: return "stethoscope"
-        case .faq: return "questionmark.bubble"
-        }
-    }
-}
-
-private struct HelpCenterSheet: View {
-    let studioDraft: AhaKeyStudioDraft
-    let selectedMode: AhaKeyModeSlot
-    @ObservedObject var bleManager: AhaKeyBLEManager
-    @Environment(\.dismiss) private var dismiss
-    @State private var topic: HelpTopic = .overview
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: "book.closed.fill")
-                    .font(.title3)
-                    .foregroundStyle(.tint)
-                Text(NSLocalizedString("AhaKey Studio 帮助中心", comment: ""))
-                    .font(.title3.weight(.semibold))
-                Spacer()
-                Button(NSLocalizedString("关闭", comment: "")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-            .background(.thinMaterial)
-
-            Divider()
-
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: 188)
-                    .background(Color(nsColor: .controlBackgroundColor))
-
-                Divider()
-
-                ScrollView {
-                    contentForTopic
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 24)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .id(topic)
-            }
-        }
-        .frame(width: 880, height: 620)
-    }
-
-    private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            ForEach(HelpTopic.allCases) { t in
-                Button {
-                    topic = t
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: t.iconName)
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 18)
-                        Text(t.rawValue)
-                            .font(.callout)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(t == topic ? Color.accentColor.opacity(0.16) : Color.clear)
-                    )
-                    .foregroundStyle(t == topic ? Color.accentColor : Color.primary)
-                }
-                .buttonStyle(.plain)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-    }
-
-    @ViewBuilder
-    private var contentForTopic: some View {
-        switch topic {
-        case .overview:      OverviewTopicView()
-        case .modes:         ModesTopicView(selectedMode: selectedMode)
-        case .canvas:        CanvasTopicView()
-        case .toggleSwitch:  PhysicalSwitchTopicView(bleManager: bleManager)
-        case .oled:          OLEDTopicView(studioDraft: studioDraft, bleManager: bleManager)
-        case .lightBar:      LightBarTopicView()
-        case .voice:         VoiceTopicView()
-        case .diagnostics:   DiagnosticsTopicView()
-        case .faq:           FAQTopicView()
-        }
-    }
-}
-
-// MARK: 帮助中心 - 通用排版
-
-private struct HelpTitle: View {
-    let icon: String
-    let title: String
-    var subtitle: String? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.title2)
-                    .foregroundStyle(.tint)
-                Text(title).font(.title2.weight(.semibold))
-            }
-            if let subtitle {
-                Text(subtitle)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.bottom, 12)
-    }
-}
-
-private struct HelpSection: View {
-    let title: String
-    let text: String
-
-    init(title: String, body text: String) {
-        self.title = title
-        self.text = text
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.headline)
-            Text(text)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.bottom, 14)
-    }
-}
-
-private struct HelpNote: View {
-    let icon: String
-    let tint: Color
-    let text: String
-
-    init(_ icon: String, tint: Color = .orange, body text: String) {
-        self.icon = icon
-        self.tint = tint
-        self.text = text
-    }
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .foregroundStyle(tint)
-                .padding(.top, 2)
-            Text(text)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(tint.opacity(0.08))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(tint.opacity(0.25), lineWidth: 1)
-                )
-        )
-        .padding(.vertical, 6)
-    }
-}
-
-private struct HelpSwatch: View {
-    let color: Color
-    let label: String
-    let detail: String
-
-    var body: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(color)
-                .frame(width: 22, height: 22)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .stroke(Color.black.opacity(0.12), lineWidth: 0.5)
-                )
-            VStack(alignment: .leading, spacing: 2) {
-                Text(label).font(.callout.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-    }
-}
-
-// MARK: 帮助中心 - 各章节
-
-private struct OverviewTopicView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "sparkles",
-                title: NSLocalizedString("总览", comment: ""),
-                subtitle: NSLocalizedString("AhaKey Studio 是 AhaKey 小键盘的 macOS 配置中心", comment: "")
-            )
-
-            HelpSection(
-                title: NSLocalizedString("三件套是怎么协同的", comment: ""),
-                body: """
-                • 主 App（你正在用的）— 看配置、改键位、上传 LCD 动图、查诊断
-                • Agent 守护进程 — 后台常驻；监听 IDE 的 Hook（Claude / Cursor / Codex / Kimi），并在 BLE 上向键盘转发当前 AI 状态
-                • 键盘固件 — 收到 BLE 状态后驱动灯条颜色、LCD 显示、按键映射
-                """
-            )
-
-            HelpSection(
-                title: "BLE 占用是一道单行道",
-                body: """
-                同一时刻只有一个进程能持有键盘的 BLE 连接：
-                • 默认 Agent 占用 → Hook 状态实时上键盘、自动批准链可用
-                • 你在画布点「修改」时 → 主 App 临时接管，能上传 LCD 动图、改键位、读图片元信息
-                • 点「返回」 → 主 App 释放，Agent 自动接回
-                """
-            )
-
-            HelpNote("info.circle.fill", tint: .blue, body: NSLocalizedString("首次连接，可以先打开「权限诊断」过一遍权限项；任何 Hook 不生效的问题大多在权限里。", comment: ""))
-        }
-    }
-}
-
-private struct ModesTopicView: View {
-    let selectedMode: AhaKeyModeSlot
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "square.grid.3x1.below.line.grid.1x2",
-                title: NSLocalizedString("四个 Mode", comment: ""),
-                subtitle: NSLocalizedString("硬件物理键码 + 软件配置同步切换", comment: "")
-            )
-
-            ForEach(AhaKeyModeSlot.allCases) { mode in
-                modeCard(mode)
-            }
-
-            HelpNote("hand.tap.fill", tint: .accentColor, body: NSLocalizedString("切换方式：键盘上的 Mode 拨杆，或主 App 顶部 Picker，或点画布上的 Mode 按钮。三处任一改动会同步另外两个。", comment: ""))
-        }
-    }
-
-    @ViewBuilder
-    private func modeCard(_ mode: AhaKeyModeSlot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(mode.title)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(modeChipColor(mode), in: Capsule())
-                Text(mode.name).font(.headline)
-                if mode == selectedMode {
-                    Text(NSLocalizedString("当前", comment: "")).font(.caption2)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.18), in: Capsule())
-                }
-                Spacer(minLength: 0)
-            }
-            Text(mode.subtitle).font(.callout).foregroundStyle(.secondary)
-            Text(mode.guidance).font(.callout).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color(nsColor: .controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(Color.black.opacity(0.08), lineWidth: 1)
-        )
-        .padding(.bottom, 6)
-    }
-
-    private func modeChipColor(_ mode: AhaKeyModeSlot) -> Color {
-        switch mode {
-        case .mode0: return Color.orange
-        case .mode1: return Color.purple
-        case .mode2: return Color.green
-        case .mode3: return Color.blue
-        }
-    }
-}
-
-private struct CanvasTopicView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "keyboard",
-                title: NSLocalizedString("画布与按键", comment: ""),
-                subtitle: NSLocalizedString("中间那个像键盘的图就是你的小键盘 1:1 镜像，所有元件可点", comment: "")
-            )
-
-            HelpSection(title: NSLocalizedString("六大热区", comment: ""), body: NSLocalizedString("灯条、LCD 屏幕、Key1（语音）、Key2、Key3、Key4、拨杆。点哪个就在右侧 Inspector 看到那个元件的配置。", comment: ""))
-
-            VStack(alignment: .leading, spacing: 10) {
-                hotspotRow("rainbow", NSLocalizedString("灯条", comment: ""), NSLocalizedString("点亮键盘顶端 8 颗 WS2812 LED；颜色和效果跟随 IDE Hook 状态。", comment: ""))
-                hotspotRow("play.tv", "LCD 屏幕", "0.96\" IPS 显示；可上传 GIF 动图（160×80, RGB565）。")
-                hotspotRow("mic", NSLocalizedString("Key 1 / 语音键", comment: ""), NSLocalizedString("macOS 原生语音默认 F18；Typeless / 微信的 Fn 触发使用 F19。", comment: ""))
-                hotspotRow("checkmark.circle", NSLocalizedString("Key 2 / 通过键", comment: ""), NSLocalizedString("依 Mode 默认：Y / ↵ / ↵。可改成宏序列。", comment: ""))
-                hotspotRow("xmark.circle", NSLocalizedString("Key 3 / 拒绝键", comment: ""), NSLocalizedString("依 Mode 默认：N / ⌫ / Esc。可改成宏序列。", comment: ""))
-                hotspotRow("delete.left", "Key 4 / 删除键", "默认 Backspace，可改任意短按 / 长按。")
-                hotspotRow("switch.2", "拨杆", "实体档位决定 auto / manual 批准；客户端仅显示状态。")
-            }
-
-            HelpNote("hand.point.up.left", tint: .accentColor, body: """
-                点完元件 → Inspector 显示「修改」按钮。点「修改」会接管 BLE 进入编辑态；改完点「写入键盘」写入配置，点「返回」退出编辑。
-                """)
-        }
-    }
-
-    private func hotspotRow(_ icon: String, _ title: String, _ desc: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: icon)
-                .frame(width: 22)
-                .foregroundStyle(.tint)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.callout.weight(.medium))
-                Text(desc).font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 2)
-    }
-}
-
-private struct PhysicalSwitchTopicView: View {
-    @ObservedObject var bleManager: AhaKeyBLEManager
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "switch.2",
-                title: "实体拨杆",
-                subtitle: "这里仅显示键盘上报的档位"
-            )
-
-            HelpSection(title: "两档分别管什么", body: """
-                • 自动批准绑定：Hook 拦截每次工具调用 / 命令请求时直接放行
-                • 手动批准绑定：Hook 把决定交回终端，由你手动按 Key2/Key3 通过或拒绝
-                """)
-
-            HelpNote("info.circle", tint: .blue, body: "请使用键盘上的实体拨杆切换档位。点画布中的拨杆只打开说明，不会改变批准行为。")
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text(NSLocalizedString("现状一览", comment: "")).font(.subheadline.weight(.medium))
-                stateRow("键盘上报档位", (bleManager.isConnected ? bleManager.switchState : bleManager.agentSwitchState).map(String.init) ?? "未知")
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
-        }
-    }
-
-    private func stateRow(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label).font(.callout).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).font(.callout.monospaced())
-        }
-    }
-}
-
-private struct OLEDTopicView: View {
-    let studioDraft: AhaKeyStudioDraft
-    @ObservedObject var bleManager: AhaKeyBLEManager
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "play.tv",
-                title: NSLocalizedString("LCD 屏幕", comment: ""),
-                subtitle: NSLocalizedString("0.96\" IPS · 160×80 · RGB565 · 内置 16 Mbit Flash 存帧", comment: "")
-            )
-
-            HelpSection(title: "默认动图（连接即自动同步）", body: """
-                Mode 1 → claude_0.gif（出厂内置）
-                Mode 2 → cursor.gif
-                Mode 3 → codex.gif
-                Mode 4 → 预留/自定义
-
-                首次连接键盘且发现某个 Mode 的 flash slot 为空时，主 App 会自动把对应 bundle GIF 推到键盘上。
-                """)
-
-            HelpSection(title: "替换成自己的 GIF", body: """
-                1. 画布点 LCD 屏幕 → Inspector 显示「修改」
-                2. 点「修改」进入编辑态（接管 BLE）
-                3. 选择你的 .gif（推荐 ≤200 帧、≤2MB），可先在虚拟屏幕里预览
-                4. 确认后点底部「写入键盘」统一写入设备
-                """)
-
-            HelpSection(title: "LCD 角标的含义", body: """
-                • 绿色「✓ 已上传 N 帧」：键盘 flash 真有 N 帧（你或自动同步推的）
-                • 灰色「未上传」：键盘 flash 空，正显示固件默认或留空
-                • 没有徽章：还没自占 BLE 查到（点过一次「修改」就有了）
-                """)
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text(NSLocalizedString("现在键盘 flash 各 Mode 状态", comment: "")).font(.subheadline.weight(.medium))
-                ForEach(AhaKeyModeSlot.allCases) { mode in
-                    HStack {
-                        Text(mode.title + " · " + mode.name).font(.callout)
-                        Spacer()
-                        if let s = bleManager.keyboardPictureStates[mode.rawValue] {
-                            if s.frameCount > 0 {
-                                Label("\(s.frameCount) 帧", systemImage: "checkmark.circle.fill")
-                                    .foregroundStyle(.green)
-                                    .font(.callout)
-                            } else {
-                                Label("空", systemImage: "tray").foregroundStyle(.secondary).font(.callout)
-                            }
-                        } else {
-                            Text("尚未查询").font(.callout).foregroundStyle(.tertiary)
-                        }
-                    }
-                }
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
-
-            HelpNote("info.circle.fill", tint: .blue, body: "切换 Mode 时 LCD 会先闪一下当前按键 description 文本（机械感效果），约 1 秒后回到该 Mode 的动图。")
-        }
-    }
-}
-
-private struct LightBarTopicView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "rainbow",
-                title: NSLocalizedString("灯条颜色", comment: ""),
-                subtitle: NSLocalizedString("8 颗 WS2812B，颜色由固件 update_claude_ws2812() 决定，1:1 还原在画布上", comment: "")
-            )
-
-            HelpSection(title: NSLocalizedString("颜色对照表", comment: ""), body: NSLocalizedString("下面是 Mode 1（Claude）下，固件按 IDE state 的实际行为：", comment: ""))
-
-            VStack(alignment: .leading, spacing: 8) {
-                HelpSwatch(
-                    color: Color(red: 240/255, green: 32/255, blue: 41/255),
-                    label: NSLocalizedString("0xF02029 (红)", comment: ""),
-                    detail: "SessionStart / Stop / PostToolUse / PermissionRequest / UserPromptSubmit"
-                )
-                HelpSwatch(
-                    color: Color(red: 32/255, green: 80/255, blue: 255/255),
-                    label: NSLocalizedString("0x2050FF (蓝)", comment: ""),
-                    detail: NSLocalizedString("PreToolUse — 工具开始执行（manual 档专属）", comment: "")
-                )
-                HelpSwatch(
-                    color: Color.gray.opacity(0.3),
-                    label: NSLocalizedString("OFF (熄灭)", comment: ""),
-                    detail: NSLocalizedString("SessionEnd — Claude 会话结束", comment: "")
-                )
-            }
-
-            HelpSection(title: "Auto 档的彩虹覆盖", body: """
-                当拨杆 = auto (switchState=0) 时，固件把部分 state 强制改成彩虹效果：
-                • PreToolUse / PermissionRequest → 整条彩虹波浪
-                • PostToolUse / UserPromptSubmit → 单点彩虹流水
-                这就是你看到「Cursor 一跑灯条变彩虹」的原因——是 auto 档的视觉提示，不是 Cursor 专属。
-                """)
-
-            HelpNote("exclamationmark.triangle.fill", tint: .orange, body: NSLocalizedString("Mode 1 / Mode 2 时，固件的 update_claude_ws2812() 直接 return，**灯条不再随 IDE state 变**，会停在上一次设定的颜色上。这是固件设计，不是 bug。", comment: ""))
-        }
-    }
-}
-
-private struct VoiceTopicView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "mic.circle",
-                title: NSLocalizedString("语音输入", comment: ""),
-                subtitle: NSLocalizedString("macOS 原生语音走 F18；Fn / Globe 触发走 F19", comment: "")
-            )
-
-            HelpSection(title: "几种预设的差别", body: """
-                • macOS 原生转写：在地化语言识别，识别完 ⌘V 写回光标。适合任何输入框
-                • Fn/Globe：用于 Typeless、微信语音、豆包输入法，在对应软件内把快捷键设为 Fn/Globe
-                • 自定义快捷键：只写入键盘，不接管为固定语音预设
-                • AhaType：先识别再优化提示词（需登录）
-                """)
-
-            HelpSection(title: "短按 vs 长按", body: """
-                • 短按（Toggle）：第一次按开始，第二次按结束 — 适合长段话
-                • 长按（Hold-to-speak）：按住时录音，松开停 — 适合微信、豆包等需要"按住"的输入法
-
-                两种模式在 Key 1 Inspector 的「触发方式」Tab 里切换。
-                """)
-
-            HelpNote("hand.raised.fill", tint: .red, body: NSLocalizedString("麦克风 + 输入监控 + 辅助功能三个权限都得给。打开「权限诊断」可以一键跳到系统设置对应页。", comment: ""))
-        }
-    }
-}
-
-private struct DiagnosticsTopicView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "stethoscope",
-                title: NSLocalizedString("权限诊断", comment: ""),
-                subtitle: NSLocalizedString("点底栏的「权限诊断」按钮打开（不是这里的页面）", comment: "")
-            )
-
-            HelpSection(title: "权限清单", body: """
-                • 蓝牙：连接键盘必须
-                • 麦克风：苹果原生转写、AhaType、按住说话所有语音功能都需要
-                • 输入监控：捕获语音键的按下/松开事件
-                • 辅助功能：模拟键盘按键（用于 ⌘V 写回文本、注入 Fn/Globe 等）
-                • 语音识别：苹果原生转写
-                • Siri 与听写（macOS 13+）：原生转写依赖项
-                """)
-
-            HelpSection(title: "Agent 健康检查", body: """
-                打开「权限诊断」可以看到 Agent 自检结果：
-                • LaunchAgent 已注册：login item 装好
-                • 进程在跑：launchd 拉起了 ahakeyconfig-agent
-                • Hook 已配置：Claude/Cursor/Codex/Kimi 的 .json / settings 都加好了 ahakey-hook 引用
-                """)
-
-            HelpSection(title: NSLocalizedString("转写测试在哪", comment: ""), body: NSLocalizedString("权限诊断弹窗里。可以不连键盘就验证 macOS 原生转写是否能识别。如果转写失败，多半是麦克风权限或没装语言模型（系统设置 → Siri 与听写 → 听写语言）。", comment: ""))
-        }
-    }
-}
-
-private struct FAQTopicView: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HelpTitle(
-                icon: "questionmark.bubble",
-                title: NSLocalizedString("常见问题", comment: ""),
-                subtitle: NSLocalizedString("如果下面没你的问题，可以提 issue 到 GitHub 仓库", comment: "")
-            )
-
-            faq(
-                q: "Hook 拦不住，AI 还是会停下来问我",
-                a: """
-                按这顺序排查：
-                1. Agent 在跑吗？打开「权限诊断」看
-                2. Agent 是否占着蓝牙？画布顶部应显示已连接，且不在编辑态
-                3. 实体拨杆在 auto 档？看顶部状态栏；不是的话拨动实体拨杆，画布仅展示状态
-                4. IDE 的 Hook 文件配了吗？「权限诊断」会列出 Claude/Cursor/Codex/Kimi 各自的 Hook 安装状态
-                5. 装完后是否重启过 IDE？尤其 Kimi 安装/升级后必须完全关闭再重开
-                """
-            )
-
-            faq(
-                q: NSLocalizedString("画布上灯条不变色", comment: ""),
-                a: """
-                • 检查右上角是否「已连接」
-                • 切到正在用的 Mode
-                • 触发一次工具调用让 Hook 真的发 0x90 给键盘
-                • 如果是手动批准档 + Mode 1：preToolUse 是蓝、其他状态是红
-                """
-            )
-
-            faq(
-                q: NSLocalizedString("LCD 自动同步没触发", comment: ""),
-                a: """
-                自动同步只在主 App 自占 BLE 时才查图片元信息。流程：
-                1. 至少点一次「修改」让主 App 接管 BLE
-                2. 四个 Mode 的 0x83 查询完成后才会触发
-                3. 只对 flash 为空（picLength=0）的 Mode 生效
-                4. 如果你曾经手动改过 Inspector 里的「上传 GIF」路径，自动同步会跳过那个 Mode（不覆盖你的选择）
-                """
-            )
-
-            faq(
-                q: NSLocalizedString("拨杆我点了，但键盘灯效没切", comment: ""),
-                a: """
-                最新固件中 0x91 已用于灯效预览。批准档位只由实体拨杆决定，客户端不会写入键盘 sw_state。
-                """
-            )
-
-            faq(
-                q: NSLocalizedString("OTA 升级有吗？", comment: ""),
-                a: NSLocalizedString("打开顶部“更多”菜单：选择“检查更新”查看客户端新版本并下载安装包；选择“固件升级”查看固件升级入口与 USB ISP 操作说明。当前固件仍通过 USB ISP 升级。", comment: "")
-            )
-        }
-    }
-
-    private func faq(q: String, a: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "questionmark.circle.fill")
-                    .foregroundStyle(.tint)
-                    .padding(.top, 1)
-                Text(q).font(.callout.weight(.medium))
-            }
-            Text(a)
-                .font(.callout)
-                .foregroundStyle(.primary)
-                .padding(.leading, 26)
-                .fixedSize(horizontal: false, vertical: true)
-            Divider().padding(.leading, 26).padding(.top, 4)
-        }
-        .padding(.vertical, 8)
-    }
-}
-
 // MARK: - Current-component ordinary-key transactions
 private extension AhaKeyStudioView {
+    func refreshReconnectedKeys() {
+        guard let deviceID = scope.deviceID else { return }
+        let movedOwnership = agentManager.bluetoothConnectionOwner == .agentDaemon
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let connected = bleManager.deviceUUIDForDisplay else {
+            reconnectKeyRead.observeDisconnect(at: now, isHandingOff: inspectorSession.isBusy || isEditingInspector)
+            return
+        }
+        guard deviceID == connected, bleManager.workModeForDisplay != nil else { return }
+        let ready = movedOwnership ? agentManager.isAgentBLEConnected
+            : (bleManager.isConnected && bleManager.commandCharReady && bleManager.notifyCharReady)
+        let canRead = ready && !isEditingInspector && !componentBusy && !bleManager.isConfigurationOperationInProgress &&
+            !nativeSpeech.isRecording && !nativeSpeech.isStartingRecording
+        guard reconnectKeyRead.begin(deviceID: deviceID, canRead: canRead) else { return }
+        reconnectKeyTask = Task { @MainActor in
+            defer {
+                reconnectKeyRead.finish(at: ProcessInfo.processInfo.systemUptime, movedOwnership: movedOwnership)
+                reconnectKeyTask = nil
+            }
+            do {
+                let values = try await inspectorSession.withConnection(expectedDeviceID: deviceID, backgroundRead: true) { context in
+                    try await bleManager.readKeysAfterReconnect(deviceID: context.deviceID)
+                }
+                try Task.checkCancellation()
+                guard bleManager.deviceUUIDForDisplay.map({ $0 == deviceID }) ?? true else { return }
+                for (fact, voiceState) in values {
+                    guard let mode = AhaKeyModeSlot(rawValue: Int(fact.value.mode)),
+                          let role = AhaKeyKeyRole(rawValue: Int(fact.value.keyIndex)) else { continue }
+                    let current = studioDraft.draft(for: mode).key(for: role)
+                    let baseline = lastSyncedDraft.draft(for: mode).key(for: role)
+                    try adoptInlineReadback(fact, voiceState: voiceState, original: current, retainDraft: current != baseline)
+                }
+            } catch is CancellationError {
+                return
+            } catch OLEDUploadError.unsupportedReadOnlyProfile {
+                return
+            } catch {
+                syncStatusMessage = KeyboardSettingsFeedback.message(for: error)
+            }
+        }
+    }
+
     var inlineCurrentK1Route: K1OutputRoute? { inlineKeyTarget?.index == 0 ? inlineKeyFact?.k1Route : nil }
 
     var inlineKeyIsEditable: Bool {
@@ -5666,12 +5085,7 @@ private extension AhaKeyStudioView {
                 }
                 inlineKeyFact = fact
                 inlineVoiceState = voiceState
-                if let mode = AhaKeyModeSlot(rawValue: Int(target.mode)),
-                   !retainDraft, !keyBaselines.preservesDraft(original, deviceID: fact.deviceID, mode: mode),
-                   let imported = importedInlineKey(fact.value, preserving: original, route: fact.k1Route) {
-                    setInlineDraft(imported, target: target)
-                }
-                recordInlineKeyBaseline(fact)
+                try adoptInlineReadback(fact, voiceState: voiceState, original: original, retainDraft: retainDraft)
                 inlineKeyTask = nil
             } catch {
                 guard inlineKeyOperationID == ticket, inlineKeyTarget == target else { return }
@@ -5809,23 +5223,48 @@ private extension AhaKeyStudioView {
         return voiceConfiguration.importing(actual, preserving: original)
     }
 
-    func recordInlineKeyBaseline(_ fact: StudioInlineKeyFact) {
+    func adoptInlineReadback(_ fact: StudioInlineKeyFact, voiceState: UInt8?, original: AhaKeyKeyDraft, retainDraft: Bool) throws {
+        guard scope.deviceID == fact.deviceID, let mode = AhaKeyModeSlot(rawValue: Int(fact.value.mode)) else {
+            throw StudioInspectorSession.Failure.deviceChanged
+        }
+        let target = StudioInlineKeyTarget(mode: fact.value.mode, index: fact.value.keyIndex)
+        let observed: AhaKeyKeyDraft?
+        if target.index == 0 {
+            let prior = keyBaselines.key(deviceID: fact.deviceID, mode: mode, role: .voice)
+            let next = voiceConfiguration.observingDeviceKey(fact.value, route: fact.k1Route,
+                legacyConsumer: voiceState == 2, hasLocalHistory: prior != nil)
+            if let next {
+                if next != voiceConfiguration {
+                    try StudioVoiceConfigurationStore.save(next, scope: scope)
+                    voiceConfiguration = next
+                }
+                voiceConfigurationError = nil
+            }
+            observed = next?.key(for: mode)
+        } else if (try? StudioKeyWriteProposal.make(key: original, mode: mode)) == fact.value {
+            observed = original
+        } else {
+            observed = importedInlineKey(fact.value, preserving: original)
+        }
+        guard let observed else { return }
+        if !retainDraft { setInlineDraft(observed, target: target) }
+        recordInlineKeyBaseline(fact, observed: observed)
+    }
+
+    func recordInlineKeyBaseline(_ fact: StudioInlineKeyFact, observed readback: AhaKeyKeyDraft? = nil) {
         guard let mode = AhaKeyModeSlot(rawValue: Int(fact.value.mode)),
               let role = AhaKeyKeyRole(rawValue: Int(fact.value.keyIndex)) else { return }
-        if baselineDeviceID != fact.deviceID {
-            lastSyncedDraft = keyBaselines.overlay(on: studioDraft, deviceID: fact.deviceID)
-            baselineDeviceID = fact.deviceID
-        }
+        guard baselineDeviceID == fact.deviceID else { return }
         let current = studioDraft.draft(for: mode).key(for: role)
         let reference = role == .voice ? voiceConfiguration.key(for: mode) : current
-        guard let imported = importedInlineKey(fact.value, preserving: reference, route: fact.k1Route) else { return }
+        guard let imported = readback ?? importedInlineKey(fact.value, preserving: reference, route: fact.k1Route) else { return }
         // Retain macro UI IDs when the actual wire action already matches.
-        let observed = role != .voice && (try? StudioKeyWriteProposal.make(key: current, mode: mode)) == fact.value
+        let observed = readback == nil && role != .voice && (try? StudioKeyWriteProposal.make(key: current, mode: mode)) == fact.value
             ? current : imported
         var baseline = lastSyncedDraft.draft(for: mode)
         baseline.updateKey(observed); lastSyncedDraft.updateMode(baseline)
         keyBaselines.observe(observed, deviceID: fact.deviceID, mode: mode)
-        keyBaselines.save()
+        keyBaselines.save(scope: scope)
     }
 
     func reconcileInlineReadback(_ actual: OrdinaryKeyReadback) {
@@ -5853,7 +5292,7 @@ private extension AhaKeyStudioView {
 
     func commitInlineVoice(_ key: AhaKeyKeyDraft, mode: AhaKeyModeSlot, actual: OrdinaryKeyReadback) throws {
         let applied = try voiceConfiguration.committing(key: key, mode: mode, actual: actual)
-        try StudioVoiceConfigurationStore.save(applied)
+        try StudioVoiceConfigurationStore.save(applied, scope: scope)
         voiceConfiguration = applied
         voiceConfigurationError = nil
         var baseline = lastSyncedDraft.draft(for: mode)
@@ -5931,9 +5370,9 @@ private extension AhaKeyStudioView {
                         let projection = StudioK1VoiceProposal.projection(desired, mode: target.mode,
                             description: try StudioK1VoiceProposal.description(for: submitted))
                         let prepared = try voiceConfiguration.committingK1(key: submitted, mode: mode, route: desired, actual: projection)
-                        try StudioVoiceConfigurationStore.save(prepared)
+                        try StudioVoiceConfigurationStore.save(prepared, scope: scope)
                         voiceConfiguration = prepared
-                        voiceRelay.updateRoutes(from: prepared.routeDraft)
+                        voiceRelay.updateRoutes(from: prepared.routeDraft, deviceID: scope.deviceID)
                         guard voiceRelay.hasPreparedRoutes(for: prepared.routeDraft) else { throw ConfirmedVoiceHandoff.Failure.hostNotReady }
                     }, writeStarted: { wrote = true })
                 guard !Task.isCancelled, inlineKeyOperationID == ticket, inlineKeyTarget == target else {
@@ -5947,7 +5386,7 @@ private extension AhaKeyStudioView {
                 case .saved(let fact), .unchanged(let fact):
                     guard let actualRoute = fact.k1Route else { throw K1OutputRouteTransaction.Failure.invalidReply }
                     let applied = try voiceConfiguration.committingK1(key: submitted, mode: mode, route: actualRoute, actual: fact.value)
-                    try StudioVoiceConfigurationStore.save(applied)
+                    try StudioVoiceConfigurationStore.save(applied, scope: scope)
                     voiceConfiguration = applied; voiceConfigurationError = nil
                     inlineKeyFact = fact
                     var confirmedMode = lastSyncedDraft.draft(for: mode)
@@ -6069,9 +5508,9 @@ private extension AhaKeyStudioView {
                             let prepared = try voiceConfiguration.afterGlobalExit(key: request.key, mode: mode,
                                 actual: .init(onboardingState: 3, keys: keys))
                             pendingGlobalVoiceChange = true
-                            try StudioVoiceConfigurationStore.save(prepared)
+                            try StudioVoiceConfigurationStore.save(prepared, scope: scope)
                             voiceConfiguration = prepared
-                            voiceRelay.updateRoutes(from: prepared.routeDraft)
+                            voiceRelay.updateRoutes(from: prepared.routeDraft, deviceID: scope.deviceID)
                             guard voiceRelay.hasPreparedRoutes(for: prepared.routeDraft) else {
                                 throw ConfirmedVoiceHandoff.Failure.hostNotReady
                             }
@@ -6082,7 +5521,7 @@ private extension AhaKeyStudioView {
                     return
                 }
                 let confirmed = try voiceConfiguration.afterGlobalExit(key: request.key, mode: mode, actual: actual)
-                try StudioVoiceConfigurationStore.save(confirmed)
+                try StudioVoiceConfigurationStore.save(confirmed, scope: scope)
                 voiceConfiguration = confirmed
                 pendingGlobalVoiceChange = false
                 voiceConfigurationError = nil
@@ -6123,7 +5562,7 @@ private extension AhaKeyStudioView {
                 }
                 guard !Task.isCancelled, inlineKeyOperationID == ticket, inlineKeyTarget == target else { return }
                 let confirmed = try voiceConfiguration.confirmingConsumer(actual)
-                try StudioVoiceConfigurationStore.save(confirmed)
+                try StudioVoiceConfigurationStore.save(confirmed, scope: scope)
                 voiceConfiguration = confirmed
                 pendingGlobalVoiceChange = false
                 voiceConfigurationError = nil

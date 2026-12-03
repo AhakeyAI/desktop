@@ -6,6 +6,8 @@ struct VoiceProcessingPolicy: Codable, Equatable, Hashable {
     var longPressAhaType: Bool
     var longPressThresholdMs: Int
 
+    static let localDefault = Self(shortPressAhaType: false, longPressAhaType: false, longPressThresholdMs: 500)
+
     static func legacy(defaults: UserDefaults = .standard) -> Self {
         .init(shortPressAhaType: defaults.object(forKey: "nativeSpeech.shortPressAhaType") as? Bool ?? true,
               longPressAhaType: defaults.object(forKey: "nativeSpeech.longPressAhaType") as? Bool ?? false,
