@@ -101,7 +101,8 @@ struct StudioResourceInspectorView: View {
 
         }
         .onChange(of: ble.deviceUUIDForDisplay) { deviceID in
-            guard let deviceID, deviceID != model.deviceID, !busy, !presentation.isWriting, editorEnabled else { return }
+            guard let deviceID, let lastReadDeviceID = model.deviceID, deviceID != lastReadDeviceID,
+                  !busy, !presentation.isWriting, editorEnabled else { return }
             model.read(ble: ble, session: session)
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.gif, .png, .jpeg, .bmp, .tiff]) { result in
@@ -221,7 +222,7 @@ struct StudioResourceInspectorView: View {
             Label(WS3ResourceUploadGuidance.unconfirmed, systemImage: "exclamationmark.circle")
                 .font(.caption).foregroundStyle(.orange)
         }
-        if let feedback { Text(feedback).font(.caption).foregroundStyle(.secondary).textSelection(.enabled) }
+        if let feedback { StudioFirmwareSupportMessage(message: feedback).foregroundStyle(.secondary) }
     }
 
     private func transferDescription(_ value: WS3ResourceTransferProgress) -> String {

@@ -78,10 +78,6 @@ struct StudioVoiceConfiguration: Codable, Equatable {
         var key = draft
         if key.voicePreset?.availableInV1 != true { key.voicePreset = .custom }
         key.voiceProcessingPolicy = key.voiceProcessingPolicy ?? self.key(for: mode).voiceProcessingPolicy
-        if key.voicePreset == .ahaTypeCloud {
-            key.voiceProcessingPolicy?.shortPressAhaType = true
-            key.voiceProcessingPolicy?.longPressAhaType = true
-        }
         var next = self
         next.entries[index].key = key
         next.entries[index].readOnlyBinding = nil

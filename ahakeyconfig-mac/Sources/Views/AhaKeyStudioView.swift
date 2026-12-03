@@ -149,6 +149,7 @@ struct AhaKeyStudioView: View {
                 canvasPane.disabled(inspectorSession.isBusy)
                 Divider()
                 inspectorPane
+                    .environment(\.openStudioFirmwareUpgrade, { showsFirmwareFlasher = true })
             }
             Divider()
             statusBar
@@ -1539,8 +1540,10 @@ struct AhaKeyStudioView: View {
                         }
                         if key.voicePreset == .systemDictation, let state = inlineVoiceState,
                            state != 2, inlineKeyFact != nil, inlineCurrentK1Route == nil {
-                            Text(NSLocalizedString("当前键盘已退出系统听写，此固件暂不支持客户端一键恢复。", comment: ""))
-                                .font(.caption).foregroundStyle(.orange)
+                            StudioFirmwareSupportMessage(
+                                message: NSLocalizedString("当前键盘已退出系统听写，此固件暂不支持客户端一键恢复。", comment: ""),
+                                knownLimitation: true)
+                                .foregroundStyle(.orange)
                         }
                         if key.voicePreset?.isMacOSNativeFamily == true {
                             Text(NSLocalizedString("当前使用 App 本地转写，保存其他选择后才切换方案。", comment: ""))
@@ -1627,7 +1630,6 @@ struct AhaKeyStudioView: View {
                                         }
                                     }
                                     .toggleStyle(.switch)
-                                    .disabled(!ahaType.isEnabled || key.voicePreset == .ahaTypeCloud)
 
                                     Divider()
 
@@ -1671,7 +1673,7 @@ struct AhaKeyStudioView: View {
                                 VStack(alignment: .leading, spacing: 10) {
                                     Label(NSLocalizedString("按住录音，松手即发送", comment: ""), systemImage: "hand.draw.fill")
                                         .font(.callout.weight(.semibold))
-                                    Text(NSLocalizedString("按住键盘录音键不松手开始录音，松手后直接将 ASR 结果写入，响应更快。", comment: ""))
+                                    Text(NSLocalizedString("按住语音键录音。松手后按下方设置整理并写入。", comment: ""))
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                     Toggle(isOn: voicePolicyBinding(\.longPressAhaType)) {
@@ -1686,7 +1688,6 @@ struct AhaKeyStudioView: View {
                                         }
                                     }
                                     .toggleStyle(.switch)
-                                    .disabled(!ahaType.isEnabled || key.voicePreset == .ahaTypeCloud)
                                     HStack(spacing: 10) {
                                         Text(NSLocalizedString("触发阈值", comment: ""))
                                             .font(.callout)
@@ -1803,6 +1804,10 @@ struct AhaKeyStudioView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 14) {
+                StudioFirmwareSupportMessage(
+                    message: NSLocalizedString("旧固件可设置各模式的默认动图，键盘上的素材无法回读。", comment: ""),
+                    knownLimitation: true)
+                    .foregroundStyle(.secondary)
                 StudioDeviceThemeRow(model: deviceThemeModel, ble: bleManager,
                     session: inspectorSession, blocked: componentBusy)
                 legacyOLEDInspector
@@ -2422,12 +2427,13 @@ struct AhaKeyStudioView: View {
             return
         }
         updateSelectedKey { key in
+            let isNewCloudPreset = preset == .ahaTypeCloud && key.voicePreset != .ahaTypeCloud
             key.voicePreset = preset
             if preset != .custom && preset != .systemDictation {
                 key.shortcut = preset.defaultBinding
                 key.macro = []
             }
-            if preset == .ahaTypeCloud {
+            if isNewCloudPreset {
                 var policy = key.voiceProcessingPolicy ?? selectedVoicePolicy
                 policy.shortPressAhaType = true; policy.longPressAhaType = true
                 key.voiceProcessingPolicy = policy
@@ -2569,21 +2575,23 @@ struct AhaKeyStudioView: View {
         guard inspectorSession.beginEditing(deviceID: bleManager.bleDeviceUUID, isConnected: bleManager.isConnected) else { return false }
         if usesLegacyEditor {
             legacyComponentEditing = true
-            if selectedPart == .oledDisplay {
-                deviceThemeModel.read(deviceID: bleManager.deviceUUIDForDisplay,
-                    using: .production(ble: bleManager, session: inspectorSession))
-            } else if inspectorSession.editingDeviceID == nil { readLegacyEditorIdentity() }
+            if inspectorSession.editingDeviceID == nil { readLegacyEditorIdentity() }
         }
         if usesInlineHardwareEditor {
             clearInlineKeyEditing()
             switch selectedPart {
             case .oledDisplay:
                 resourceInspectorModel.select(mode: selectedMode)
-                deviceThemeModel.read(deviceID: bleManager.deviceUUIDForDisplay,
-                    using: .production(ble: bleManager, session: inspectorSession)) {
-                    guard isEditingInspector else { return }
-                    resourceInspectorModel.read(ble: bleManager, session: inspectorSession) { succeeded in
-                        if succeeded, isEditingInspector { lcdInspectorModel.read(using: .production(ble: bleManager)) }
+                resourceInspectorModel.read(ble: bleManager, session: inspectorSession, onLegacy: {
+                    guard isEditingInspector, selectedPart == .oledDisplay else { return }
+                    legacyComponentEditing = true
+                }) { succeeded in
+                    guard succeeded, isEditingInspector, selectedPart == .oledDisplay, !usesLegacyEditor else { return }
+                    deviceThemeModel.read(deviceID: resourceInspectorModel.deviceID,
+                        using: .production(ble: bleManager, session: inspectorSession)) {
+                        if isEditingInspector, selectedPart == .oledDisplay {
+                            lcdInspectorModel.read(using: .production(ble: bleManager))
+                        }
                     }
                 }
             case .toggleSwitch, .modeButton:
@@ -2650,7 +2658,7 @@ struct AhaKeyStudioView: View {
 
     private func voiceCloudSetupRequired(for key: AhaKeyKeyDraft) -> VoiceHandoffHost.Failure? {
         guard key.voicePreset == .ahaTypeCloud else { return nil }
-        return VoiceHandoffHost.cloudSetupRequired(for: key.voicePreset, isLoggedIn: cloudAccount.isLoggedIn,
+        return VoiceHandoffHost.cloudSetupRequired(for: key.voicePreset, policy: key.voiceProcessingPolicy, isLoggedIn: cloudAccount.isLoggedIn,
             hasToken: ahaType.hasConfiguredCloudToken, requiresLogin: ahaType.requiresLogin, isEnabled: ahaType.isEnabled)
     }
 
@@ -5584,7 +5592,7 @@ private extension AhaKeyStudioView {
                             .font(.caption).foregroundStyle(.orange)
                     }
                 }
-                if let inlineKeyMessage { Text(inlineKeyMessage).font(.caption).textSelection(.enabled) }
+                if let inlineKeyMessage { StudioFirmwareSupportMessage(message: inlineKeyMessage) }
                 if target.index == 0, inlineK1InitializationNeeded {
                     StudioK1InitializationView(fact: inlineK1InitializationFact,
                         selected: $inlineK1InitializationSelected, busy: inspectorSession.isBusy,

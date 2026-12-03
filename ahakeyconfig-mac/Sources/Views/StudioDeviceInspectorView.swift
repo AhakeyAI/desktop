@@ -81,7 +81,7 @@ struct StudioDeviceInspectorView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
             }
-            if let message = model.message { Text(message).font(.caption).textSelection(.enabled) }
+            if let message = model.message { StudioFirmwareSupportMessage(message: message) }
             if model.unconfirmed.contains(lever ? .lever : .standby) {
                 Text(NSLocalizedString("已发出的修改可能生效，请重新读取后核对。", comment: "")).font(.caption).foregroundStyle(.orange)
             }

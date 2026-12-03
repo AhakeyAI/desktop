@@ -181,23 +181,33 @@ final class StudioResourceInspectorModel: ObservableObject {
     }
 
     func read(ble: AhaKeyBLEManager, session: StudioInspectorSession, verifying: Bool = false,
+              onLegacy: (() -> Void)? = nil,
               completion: ((Bool) -> Void)? = nil) {
-        read(session: session, verifying: verifying, completion: completion) {
-            try await ble.readWS3DisplayForEditing()
+        read(session: session, verifying: verifying, onLegacy: onLegacy, completion: completion) {
+            do {
+                return try await ble.readWS3DisplayForEditing()
+            } catch OLEDUploadError.unsupportedReadOnlyProfile where onLegacy != nil &&
+                ble.firmwareCapabilityProfile?.identity == .legacy {
+                return nil
+            }
         }
     }
 
-    func read(session: StudioInspectorSession, verifying: Bool = false, completion: ((Bool) -> Void)? = nil,
-              readDisplay: @escaping @MainActor () async throws -> WS3DisplaySnapshot) {
+    func read(session: StudioInspectorSession, verifying: Bool = false,
+              onLegacy: (() -> Void)? = nil, completion: ((Bool) -> Void)? = nil,
+              readDisplay: @escaping @MainActor () async throws -> WS3DisplaySnapshot?) {
         let target = entry, payload = draft?.payload
-        perform(session: session, reading: true, completion: completion) {
+        perform(session: session, reading: true, completion: { succeeded in
+            completion?(succeeded && self.display != nil)
+        }) {
             self.display = nil; self.deviceID = nil; self.conflict = nil
             let result = try await session.withConnection(rebindEditingDeviceAfterRead: true) { context in
                 (context.deviceID, try await readDisplay())
             }
-            self.deviceID = result.0; self.display = result.1
+            guard let snapshot = result.1 else { onLegacy?(); return }
+            self.deviceID = result.0; self.display = snapshot
             self.message = NSLocalizedString("已读取当前设置：键盘素材信息。", comment: "")
-            if verifying, let payload, let actual = result.1.resources.first(where: { $0.id == target }) {
+            if verifying, let payload, let actual = snapshot.resources.first(where: { $0.id == target }) {
                 switch WS3ResourceMetadataComparison(payload: payload, resource: actual) {
                 case .matches: self.message = NSLocalizedString("所选文件与最近读回的素材元数据一致；实际画面仍需在键盘确认。", comment: "")
                 case .different: self.message = NSLocalizedString("所选文件与最近读回的素材元数据不同；本次核对未更改键盘。", comment: "")

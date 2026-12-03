@@ -57,6 +57,25 @@ final class StudioResourceDraftStoreTests: XCTestCase {
         XCTAssertEqual(loaded.snapshot.items.first?.sourceFrameCount, 13)
     }
 
+    func testLegacyScreenReadReturnsTheLeaseAndBindsTheEditorWithoutResourceReadback() async {
+        let model = StudioResourceInspectorModel()
+        var acquired = 0, released = 0, legacy = false
+        let session = StudioInspectorSession(access: .init(begin: { acquired += 1; return 1 },
+            isCurrent: { $0 == 1 }, isReady: { true }, generation: { 7 },
+            deviceID: { "legacy-keyboard" }, release: { _ in released += 1 }, pause: {}))
+        XCTAssertTrue(session.beginEditing(deviceID: nil, isConnected: false))
+        let loadedResources = await withCheckedContinuation { continuation in
+            model.read(session: session, onLegacy: { legacy = true },
+                       completion: { continuation.resume(returning: $0) }) { nil }
+        }
+        XCTAssertFalse(loadedResources)
+        XCTAssertTrue(legacy)
+        XCTAssertEqual(acquired, 1)
+        XCTAssertEqual(released, 1)
+        XCTAssertEqual(session.editingDeviceID, "legacy-keyboard")
+        XCTAssertNil(model.display)
+    }
+
     func testPendingUploadOnPreviousKeyboardDoesNotBlockReadingAndWritingDraftOnCurrentKeyboard() async throws {
         let url = location(), store = StudioResourceDraftStore(url: url)
         try await store.save(.init(items: [try item(entry: 18)], unconfirmed: [18],

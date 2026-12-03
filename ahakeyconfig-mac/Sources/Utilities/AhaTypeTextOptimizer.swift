@@ -200,6 +200,9 @@ final class AhaTypeTextOptimizer: ObservableObject {
 
     /// 云端以 HTTP 200 + 业务 code 返回的失败；上游推理端点关闭时给出可读原因，而不是整段上游 JSON。
     nonisolated static func businessFailureMessage(_ message: String) -> String {
+        if message.contains("订阅已过期") || message.localizedCaseInsensitiveContains("subscription expired") {
+            return NSLocalizedString("AhaType 订阅已过期，请续费后重试。", comment: "")
+        }
         if message.contains("ClosedEndpoint") {
             return NSLocalizedString("AhaType 云端整理服务暂不可用（推理端点已关闭），已写入原始转写。", comment: "")
         }

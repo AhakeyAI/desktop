@@ -25,9 +25,11 @@ enum VoiceHandoffHost {
     }
 
     nonisolated static func cloudSetupRequired(
-        for preset: VoicePreset?, isLoggedIn: Bool, hasToken: Bool, requiresLogin: Bool, isEnabled: Bool
+        for preset: VoicePreset?, policy: VoiceProcessingPolicy? = nil,
+        isLoggedIn: Bool, hasToken: Bool, requiresLogin: Bool, isEnabled: Bool
     ) -> Failure? {
         guard preset == .ahaTypeCloud else { return nil }
+        if let policy, !policy.shortPressAhaType, !policy.longPressAhaType { return nil }
         if !isLoggedIn || !hasToken || requiresLogin { return .cloudNotConfigured }
         return isEnabled ? nil : .cloudDisabled
     }

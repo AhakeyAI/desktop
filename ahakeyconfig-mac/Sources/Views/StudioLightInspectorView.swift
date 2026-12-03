@@ -68,8 +68,11 @@ struct StudioLightInspectorView: View {
 
             if model.isBusy { ProgressView("处理中…").controlSize(.small) }
             if model.showsError {
-                Label(model.message ?? NSLocalizedString("操作未完成，请重试。", comment: ""), systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "exclamationmark.circle")
+                    StudioFirmwareSupportMessage(message: model.message ?? NSLocalizedString("操作未完成，请重试。", comment: ""))
+                }
+                .font(.caption).foregroundStyle(.orange)
             }
 
             brightnessControls

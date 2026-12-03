@@ -41,7 +41,7 @@ struct StudioDeviceThemeRow: View {
                 .disabled(busy || !connected)
             }
             if model.showsError {
-                Text(model.message).font(.caption).foregroundStyle(.secondary)
+                StudioFirmwareSupportMessage(message: model.message).foregroundStyle(.secondary)
             }
         }
         .onChange(of: ble.deviceUUIDForDisplay) { model.invalidateIfChanged(deviceID: $0) }

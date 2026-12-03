@@ -3302,7 +3302,7 @@ enum OLEDUploadError: LocalizedError {
         case .unsupportedWS3Readback:
             return NSLocalizedString("当前固件未提供 WS3 显示读回，未修改键盘显示配置。", comment: "")
         case .unsupportedReadOnlyProfile:
-            return "尚未确认当前固件支持这项只读查询。"
+            return NSLocalizedString("尚未确认当前固件支持这项只读查询。", comment: "")
         case .invalidCommandFrame:
             return "待写入的命令帧格式不正确。"
         case .unsupportedLightingFirmware(let main, let sub, let reportedBrightness):

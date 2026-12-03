@@ -26,6 +26,12 @@ final class AhaTypeTokenExpiryTests: XCTestCase {
             "AhaType 云端整理服务暂不可用（推理端点已关闭），已写入原始转写。"
         )
     }
+
+    func testExpiredSubscriptionIsAnEntitlementFailure() {
+        let message = "订阅已过期，请先续费"
+        XCTAssertFalse(AhaTypeCloudSession.isExpired(httpStatus: 200, object: ["msg": message, "code": 500]))
+        XCTAssertEqual(AhaTypeTextOptimizer.businessFailureMessage(message), "AhaType 订阅已过期，请续费后重试。")
+    }
 }
 
 final class AhaTypeCloudSessionTests: XCTestCase {

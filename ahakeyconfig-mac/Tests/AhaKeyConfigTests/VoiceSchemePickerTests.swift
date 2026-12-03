@@ -56,17 +56,23 @@ final class VoiceSchemePickerTests: XCTestCase {
         XCTAssertTrue(VoiceRelayService.buildRoutes(from: after.routeDraft).isEmpty)
     }
 
-    func testCloudSelectionArmsOnlySelectedModeAndBothPressesUseAhaType() throws {
+    func testCloudSelectionPreservesShortAndLongPressChoicesOnSave() throws {
         let before = StudioVoiceConfiguration(draft: .default, fallback: policy)
         var selected = before.key(for: .mode2); selected.voicePreset = .ahaTypeCloud
-        let prepared = try before.preparing(selected, mode: .mode2)
-        XCTAssertEqual(prepared.voiceProcessingPolicy?.shortPressAhaType, true)
-        XCTAssertEqual(prepared.voiceProcessingPolicy?.longPressAhaType, true)
-        let actual = try snapshot(before.routeDraft, state: 3)
-        let after = try before.afterGlobalExit(key: prepared, mode: .mode2, actual: actual)
-        let routes = VoiceRelayService.buildRoutes(from: after.routeDraft)
-        XCTAssertFalse(routes.isEmpty)
-        XCTAssertTrue(routes.allSatisfy { $0.mode == .mode2 && $0.action == .macOSDictation })
+        for (shortPress, longPress) in [(true, false), (false, true), (false, false)] {
+            var desired = policy
+            desired.shortPressAhaType = shortPress
+            desired.longPressAhaType = longPress
+            selected.voiceProcessingPolicy = desired
+            let prepared = try before.preparing(selected, mode: .mode2)
+            XCTAssertEqual(prepared.voiceProcessingPolicy, desired)
+            let actual = try snapshot(before.routeDraft, state: 3)
+            let after = try before.afterGlobalExit(key: prepared, mode: .mode2, actual: actual)
+            XCTAssertEqual(after.key(for: .mode2).voiceProcessingPolicy, desired)
+            let routes = VoiceRelayService.buildRoutes(from: after.routeDraft)
+            XCTAssertFalse(routes.isEmpty)
+            XCTAssertTrue(routes.allSatisfy { $0.mode == .mode2 && $0.action == .macOSDictation })
+        }
     }
 
     func testConsumerReadConfirmationCannotPretendToRestoreSuppressedFirmware() throws {

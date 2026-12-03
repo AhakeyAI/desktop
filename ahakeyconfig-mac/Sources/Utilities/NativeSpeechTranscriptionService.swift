@@ -618,7 +618,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                         subtitle: NSLocalizedString("云端整理超时，请稍后重试", comment: "")), autoHideAfter: 3)
                 } else if let cloudFailure {
                     self.statusMessage = cloudFailure
-                    presentHUD(.rawWritten, autoHideAfter: 2.4)
+                    presentHUD(.rawWritten(reason: cloudFailure), autoHideAfter: 3.5)
                 } else { presentHUD(.done, autoHideAfter: 1.4) }
                 self.appendDiagnostic("finalize success reason=\(reason) rawText=\(text) outputText=\(output)")
             } else {
