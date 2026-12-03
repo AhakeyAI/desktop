@@ -2310,6 +2310,8 @@ TRANSLATIONS.update({
     "当前按键无法安全写入，请检查快捷键、宏释放和英文描述。": "This key cannot be written safely. Check the shortcut, macro key releases and English description.",
     "请先为当前模式选择图片或 GIF。": "Choose an image or GIF for the current mode first.",
     "写入当前组件？": "Write this component?",
+    "确认覆盖": "Confirm Overwrite",
+    "旧固件无法回读当前按键。继续将覆盖下方模式与按键的设置。": "This firmware cannot read back the current key. Continuing overwrites the key binding shown below.",
     "旧固件不能回读核对当前值。本次只写所选组件，其他草稿保留；灯条亮度是全局设置。收到确认不代表断电保持已验证。": "This firmware cannot read back the current value. Only the selected component will be written; other drafts are kept. Light brightness applies globally. An acknowledgment does not verify power-cycle persistence.",
     "草稿保存在本地，写入时临时连接键盘。": "Drafts are saved locally. The keyboard is connected temporarily when writing.",
     "所选组件已收到键盘确认；其他草稿保留，断电保持尚未验证。": "The keyboard acknowledged this component. Other drafts are kept. Power-cycle persistence has not been verified.",

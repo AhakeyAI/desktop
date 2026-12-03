@@ -283,7 +283,7 @@ struct AhaKeyStudioView: View {
             if isEditingInspector, identity == .legacy {
                 guard inspectorSession.editingDeviceID == bleManager.bleDeviceUUID else { return }
                 legacyComponentEditing = true
-                inlineKeyTask?.cancel(); inlineKeyTask = nil; inlineKeyTarget = nil
+                clearInlineKeyEditing()
             }
         }
         .confirmationDialog(NSLocalizedString("写入当前组件？", comment: ""),
@@ -638,12 +638,18 @@ struct AhaKeyStudioView: View {
     @ViewBuilder
     private var legacyWriteConfirmationActions: some View {
         if let plan = legacyWritePlan {
-            Button(NSLocalizedString("写入键盘", comment: "")) { legacyWritePlan = nil; writeLegacyComponent(plan) }
+            Button(NSLocalizedString("写入键盘", comment: "")) {
+                legacyWritePlan = nil
+                writeLegacyComponent(plan)
+            }
         }
         Button(NSLocalizedString("取消", comment: ""), role: .cancel) { legacyWritePlan = nil }
     }
     private var legacyWriteConfirmationMessage: Text {
         let scope = legacyWritePlan.map { $0.mode.title + " · " + $0.part.title } ?? ""
+        if legacyWritePlan?.part.keyRole != nil {
+            return Text(NSLocalizedString("旧固件无法回读当前按键。继续将覆盖下方模式与按键的设置。", comment: "") + "\n" + scope)
+        }
         return Text(NSLocalizedString("旧固件不能回读核对当前值。本次只写所选组件，其他草稿保留；灯条亮度是全局设置。收到确认不代表断电保持已验证。", comment: "") + "\n" + scope)
     }
 
@@ -1485,8 +1491,8 @@ struct AhaKeyStudioView: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                    if inlineKeyTarget == nil {
-                        Text(usesLegacyEditor ? "旧固件无法回读当前值，写入前需明确确认覆盖所选组件。" : "保存前会重新读取并核对，只修改当前选中的按键。")
+                    if inlineKeyTarget == nil, !usesLegacyEditor {
+                        Text("保存前会重新读取并核对，只修改当前选中的按键。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -5632,14 +5638,24 @@ private extension AhaKeyStudioView {
             defer { if inlineKeyReadID == ticket { inlineKeyReadID = nil } }
             guard !Task.isCancelled, inlineKeyOperationID == ticket, inlineKeyTarget == target else { return }
             do {
-                let (fact, voiceState) = try await inspectorSession.withConnection(expectedDeviceID: expectedDevice) { context in
-                    if target.index == 0 {
-                        return try await readInlineK1Fact(mode: target.mode, deviceID: context.deviceID, allowsLegacy: true)
+                let readback = try await inspectorSession.withConnection(expectedDeviceID: expectedDevice) { context -> (StudioInlineKeyFact, UInt8?)? in
+                    do {
+                        if target.index == 0 {
+                            return try await readInlineK1Fact(mode: target.mode, deviceID: context.deviceID, allowsLegacy: true)
+                        }
+                        let actual = try await bleManager.readOrdinaryKeyForEditing(mode: target.mode, index: target.index)
+                        return (StudioInlineKeyFact(deviceID: context.deviceID, value: actual), nil)
+                    } catch OLEDUploadError.unsupportedReadOnlyProfile where bleManager.firmwareCapabilityProfile?.identity == .legacy {
+                        // Carry the verified legacy result across lease release, which clears the live profile.
+                        return nil
                     }
-                    let actual = try await bleManager.readOrdinaryKeyForEditing(mode: target.mode, index: target.index)
-                    return (StudioInlineKeyFact(deviceID: context.deviceID, value: actual), nil as UInt8?)
                 }
                 guard !Task.isCancelled, inlineKeyOperationID == ticket, inlineKeyTarget == target else { return }
+                guard let (fact, voiceState) = readback else {
+                    legacyComponentEditing = true
+                    clearInlineKeyEditing()
+                    return
+                }
                 inlineKeyFact = fact
                 inlineVoiceState = voiceState
                 if let mode = AhaKeyModeSlot(rawValue: Int(target.mode)),
