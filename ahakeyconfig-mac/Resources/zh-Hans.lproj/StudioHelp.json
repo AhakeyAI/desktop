@@ -1,0 +1,272 @@
+[
+  {
+    "id": "start",
+    "title": "安装与首次连接",
+    "icon": "sparkles",
+    "sections": [
+      {
+        "heading": "安装 Studio",
+        "body": "从官方渠道下载与你的 Mac 兼容的 DMG。覆盖安装前退出旧版 Studio。打开 DMG，将 AhaKey Studio 拖进「应用程序」，再从「应用程序」启动。",
+        "illustration": "help-tour-more"
+      },
+      {
+        "heading": "给键盘配对",
+        "body": "给键盘充电并正常开机。出现平台选择时选 Mac。若键盘通过数据线连接电脑并显示 USB OK，拔下数据线，再到 macOS「系统设置 → 蓝牙」连接正确的 AhaKey。设备名后缀因设备而异。",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "验证连接",
+        "body": "打开 Studio，按新手引导完成授权。确认顶栏显示已连接，并在空白文本框测试一个普通按键。",
+        "illustration": "studio-guide-controls"
+      },
+      {
+        "heading": "主界面与技术支持",
+        "body": "底栏可打开权限诊断、开源社区及帮助中心。悬停蓝色耳麦显示「技术支持」，可拖动避开信息；进入修改页后悬浮入口隐藏。",
+        "illustration": "studio-guide-controls"
+      }
+    ]
+  },
+  {
+    "id": "device",
+    "title": "设备信息与连接",
+    "icon": "info.circle",
+    "sections": [
+      {
+        "heading": "查看设备状态",
+        "body": "打开「设备信息」核对设备名、电量、固件标识、硬件版本、实际模式和信号。客户端版本与构建号在应用菜单「关于 AhaKey Studio」。不同测试镜像可能使用相同固件标识，排查时同时核对硬件和镜像来源。",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "蓝牙控制方",
+        "body": "日常使用可选后台 Agent，让状态钩子更新键盘并支持审批联动。读取、预览或写入配置时，Studio 可临时接管连接。两者共用一个连接，后台已连时 Studio 直连显示未连接属于正常状态。",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "高级调试工具",
+        "body": "展开后可切换 BLE 连接详情、配置读取、通信日志、Hook 日志。可先在状态钩子核对验证状态，再按需查看对应日志。提交诊断前遮盖配对标识和个人信息。",
+        "illustration": "help-tour-debug-tools"
+      }
+    ]
+  },
+  {
+    "id": "keys",
+    "title": "模式与按键",
+    "icon": "keyboard",
+    "sections": [
+      {
+        "heading": "区分查看和实体模式",
+        "body": "顶部 Claude、Cursor、Codex、DIY 是四套可自定义预设。点标签只切换查看和编辑对象，用实体 Mode 键切换键盘实际输出。预设可以配合任何 IDE 使用。",
+        "illustration": "studio-guide-controls"
+      },
+      {
+        "heading": "设置快捷键和宏",
+        "body": "选择预设和要编辑的按键，点「修改」。单键或组合键可选修饰键和主键。编辑宏时按顺序添加按下、松开和延时，确认按下与松开配对。先在空白文稿或测试菜单验证。",
+        "illustration": "help-tour-keys"
+      },
+      {
+        "heading": "保存当前组件",
+        "body": "点「写入键盘」并等待读回。橙点和「未同步」表示还有本地草稿。若键盘值与起始值不同，先核对差异，再选择采用键盘值或确认覆盖。完成编辑后可交还后台。",
+        "illustration": "help-tour-keys"
+      },
+      {
+        "heading": "查看宏步骤",
+        "body": "选择「宏」后，可调整按下、松开和延时的顺序。延时支持输入毫秒，固件按最接近的 3 ms 写入，单步上限 765 ms。",
+        "illustration": "help-tour-macro"
+      }
+    ]
+  },
+  {
+    "id": "voice",
+    "title": "语音输入",
+    "icon": "mic.circle",
+    "sections": [
+      {
+        "heading": "macOS 原生转写",
+        "body": "在 Key 1 的「语音输入方式」选择 macOS 原生转写时，键盘发送 Consumer Voice。先在 macOS「系统设置 → 键盘」开启听写，轻点并松手开始听写。长按可能唤起 Siri。",
+        "illustration": "help-tour-voice"
+      },
+      {
+        "heading": "AhaType 转写",
+        "body": "F18 启动 Studio 识别。保持 Studio 运行，短按开始、再次短按结束，或按住说话、松手结束。胶囊会实时显示识别内容。结束时自动回填，无法安全回填时可从胶囊复制完整文本。",
+        "illustration": "help-tour-voice"
+      },
+      {
+        "heading": "云端整理和自定义快捷键",
+        "body": "短按、长按可以分别开启云端整理。使用云端整理时登录 AhaType 并开启顶栏开关。用 Typeless 或微信语音时，选择「自定义快捷键」里的 Fn/Globe（F19），并核对目标软件使用的快捷键。Fn 桥接需要 Studio 运行。",
+        "illustration": "help-tour-cloud"
+      }
+    ]
+  },
+  {
+    "id": "lights",
+    "title": "灯条与多任务",
+    "icon": "lightbulb",
+    "sections": [
+      {
+        "heading": "预览与保存灯效",
+        "body": "点虚拟灯条，再点「修改」。选择任务状态和灯效。播放按钮可临时预览到键盘，不会保存。不同状态可以一起写入，亮度适用于所有预设。",
+        "illustration": "help-tour-light"
+      },
+      {
+        "heading": "多任务灯条",
+        "body": "多任务模式用分段颜色显示会话，绿色进行中、黄色等待处理、红色已完成，空位熄灭。预览模拟三个会话。写入多任务展示方式后灯条与 LCD 一起切换，断线后可能需要重新应用。",
+        "illustration": "help-tour-light-multi"
+      }
+    ]
+  },
+  {
+    "id": "screen",
+    "title": "屏幕图片与动图",
+    "icon": "display",
+    "sections": [
+      {
+        "heading": "选择画面与状态",
+        "body": "点虚拟 LCD，再点「修改」。单任务素材按所选预设配置，多任务素材由各预设共用。按进行中、等待处理、已完成分别选择图片或 GIF。单任务的已完成画面也用于默认显示。",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "写入并核对",
+        "body": "缩略图和读回信息分别显示本地选择与设备素材。图片会自动适配屏幕，长 GIF 可能抽帧。点「写入键盘」后保持连接，直至传输、保存和核对都结束。",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "编辑与模拟入口",
+        "body": "在屏幕画面的编辑页选择任务状态或模拟操作。只有点击「写入键盘」才提交配置。",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "虚拟键盘的五种屏幕状态",
+        "body": "模拟操作可查看默认画面、选择电脑系统、日常设备信息、重连与关机。虚拟预览只影响客户端显示。",
+        "illustration": "studio-virtual-states"
+      }
+    ]
+  },
+  {
+    "id": "lever",
+    "title": "拨杆与状态钩子",
+    "icon": "switch.2",
+    "sections": [
+      {
+        "heading": "设置两个位置",
+        "body": "点虚拟拨杆可查看当前实体档位。进入「修改」可分别设置拨杆在上和拨杆在下的动作，两档适用于所有模式。用实体拨杆切档，选快捷键或宏时按界面设置相应动作。",
+        "illustration": "help-tour-lever"
+      },
+      {
+        "heading": "核对工具接入",
+        "body": "在「设备信息 → 状态钩子」添加或安装对应工具的 Hook，按提示重开工具确认事件。自动批准取决于实体档位、绑定、工具版本和会话授权。Codex 已授权会话的变更从下一轮生效；Kimi 的实际能力以对应客户端显示为准。",
+        "illustration": "help-tour-hooks-add"
+      }
+    ]
+  },
+  {
+    "id": "permissions",
+    "title": "待机与权限",
+    "icon": "stethoscope",
+    "sections": [
+      {
+        "heading": "调整待机",
+        "body": "点虚拟 Mode 键进入「模式与待机」，点「修改」设置全局待机时间。「已读取当前设置」旁的刷新只读取键盘。选好时间后点「写入键盘」。",
+        "illustration": "help-tour-standby"
+      },
+      {
+        "heading": "检查语音权限",
+        "body": "底栏「权限诊断」可以检查辅助功能、输入监控、麦克风和语音识别，并能单独运行转写测试，区分键盘触发与录音问题。系统要求重开 Studio 时按提示操作。",
+        "illustration": "studio-help-diagnostics"
+      },
+      {
+        "heading": "重新打开新手引导",
+        "body": "点击主窗口底栏的「权限诊断」，再点弹窗底部的「新手引导」。",
+        "illustration": "studio-help-diagnostics"
+      },
+      {
+        "heading": "语言和灵动岛",
+        "body": "顶栏地球图标用于切换 界面语言或跟随系统。灵动岛开关位于「更多」。",
+        "illustration": "help-tour-language"
+      }
+    ]
+  },
+  {
+    "id": "updates",
+    "title": "更新、恢复与升级",
+    "icon": "arrow.down.circle",
+    "sections": [
+      {
+        "heading": "更新客户端",
+        "body": "使用顶部「更多 → 检查更新」。下载完成后按更新卡片提示安装。更新 Studio 与升级键盘固件是两项独立操作。",
+        "illustration": "help-tour-more"
+      },
+      {
+        "heading": "恢复出厂设置",
+        "body": "使用「更多 → 恢复出厂设置」，核对影响范围和设备支持状态，按准备页确认供电。整机恢复会重置键盘设置并停用自定义画面。仅需重新配对时，先按型号说明处理蓝牙配对。",
+        "illustration": "help-tour-reset"
+      },
+      {
+        "heading": "升级键盘固件",
+        "body": "在「更多 → 固件升级」先读取硬件版本，核对官方文件、备份及保留或清空配置方式。关机并拔线后，HW1 按住语音键，HW2 同时按住语音键和电源键，再按弹窗指引接入支持数据传输的 USB 线。等待设备最长 180 秒；擦写或校验期间保持连接。",
+        "illustration": "help-tour-firmware"
+      },
+      {
+        "heading": "恢复准备与供电",
+        "body": "确认影响范围后进入第二步，检查恢复状态和 USB 供电要求。只想重配蓝牙时使用对应型号的忘记主机流程。",
+        "illustration": "help-tour-reset-ready"
+      }
+    ]
+  },
+  {
+    "id": "faq",
+    "title": "常见问题",
+    "icon": "questionmark.bubble",
+    "sections": [
+      {
+        "heading": "应用打不开或更新失败",
+        "body": "检查 DMG 来源、处理器架构和最低 macOS 要求，退出旧版后从「应用程序」重开。若遇到签名或公证提示，核对安装包。记录错误和发生时间，下载失败时检查网络后重试。",
+        "illustration": "help-tour-more"
+      },
+      {
+        "heading": "键盘能打字，Studio 却未连接",
+        "body": "确认键盘已唤醒、有电，并在系统蓝牙里连接的是正确设备。查看「设备信息」里的蓝牙控制方。若两边都未连接，退出重复的配置程序，正常唤醒或重启键盘后再查连接。",
+        "illustration": "help-tour-device"
+      },
+      {
+        "heading": "设置没生效，或宏持续触发",
+        "body": "先核对实体 Mode、选中的按键以及读回的实际设置。橙点表示还有草稿。若宏松手后仍不断回车或按住修饰键，先松开所有键；若仍如此，关闭键盘电源。检查按下、松开和延时，并在空白文稿复测。",
+        "illustration": "help-tour-macro"
+      },
+      {
+        "heading": "语音按键没反应或打开 Siri",
+        "body": "在实际使用模式核对 Key 1 的输入方式。Consumer 轻点触发听写，长按可唤起 Siri。F18 的 AhaType 转写和 Fn/Globe 桥接需要 Studio 运行。用权限诊断中的录音测试区分识别故障和触发故障。",
+        "illustration": "help-tour-voice"
+      },
+      {
+        "heading": "有转写但输入框没文字，或云端很慢",
+        "body": "确认原输入框仍有光标。看到「复制最后的转写」时，可复制后自行粘贴。账号失效时重新登录；会员到期或额度不足时按提示处理。云端超时可先用原始转写继续。",
+        "illustration": "help-tour-cloud"
+      },
+      {
+        "heading": "自动档仍要求批准",
+        "body": "检查实体拨杆、两档动作、后台连接、对应状态钩子和会话授权。安装或更新 Hook 后按提示重开工具。Codex 已授权会话的变更从下一轮开始生效。",
+        "illustration": "help-tour-lever"
+      },
+      {
+        "heading": "图片写入很慢、取消后无法重试",
+        "body": "分次写入较大的 GIF，等传输、保存和核对结束。取消后刷新状态位置，比较读回和草稿再重试。若持续无法读取，按客服指导正常重启。多任务灯条和 LCD 的展示方式需要写入后才会应用。",
+        "illustration": "studio-screen-edit"
+      },
+      {
+        "heading": "烧录没检测到设备，或待机后没唤醒",
+        "body": "USB OK 代表普通 USB 模式。按升级窗口对应硬件的 ISP 指引接入，超时后可重试。写入或校验已经开始时保持连接。待机问题先确认电量，轻按实体 Mode 键，再查电源方式和实际待机时间。",
+        "illustration": "help-tour-firmware"
+      },
+      {
+        "heading": "反馈给技术支持",
+        "body": "请提供 macOS、Studio 版本与构建号、硬件版本与固件标识、实体模式、连接方式、复现步骤和错误截图。视问题补充语音方案、工具版本或素材位置。截图和日志需遮住账号、会话、配对标识、转写内容及项目路径。",
+        "illustration": "studio-help-diagnostics"
+      },
+      {
+        "heading": "烧录等待超时",
+        "body": "先确认键盘真正进入 ISP。普通 USB 模式显示 USB OK 不代表可以烧录。检查数据线和供电方式，按弹窗重试，避免对不匹配的硬件刷入 HEX。",
+        "illustration": "help-tour-firmware"
+      }
+    ]
+  }
+]

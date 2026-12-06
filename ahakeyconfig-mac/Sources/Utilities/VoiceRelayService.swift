@@ -8,46 +8,12 @@ import os.log
 
 private let voiceRelayLog = Logger(subsystem: "lab.jawa.ahakeyconfig", category: "VoiceRelay")
 
-private struct VoiceTriggerBinding: Hashable {
-    let keyCode: CGKeyCode
-    let modifiers: Set<ShortcutModifier>
-
+extension VoiceTriggerBinding {
     var displayLabel: String {
         let modifierLabel = ShortcutModifier.displayOrder
-            .filter { modifiers.contains($0) }
-            .map(\.symbol)
-            .joined()
+            .filter { modifiers.contains($0) }.map(\.symbol).joined()
         return modifierLabel + macKeyName(for: keyCode)
     }
-}
-
-private enum VoiceRouteAction: Hashable {
-    case macOSDictation
-    case functionRelay(appName: String)
-    case doubaoPassThrough
-
-    var title: String {
-        switch self {
-        case .macOSDictation:
-            NSLocalizedString("macOS 原生语音", comment: "")
-        case let .functionRelay(appName):
-            appName
-        case .doubaoPassThrough:
-            NSLocalizedString("豆包输入法", comment: "")
-        }
-    }
-
-    var isFunctionRelay: Bool {
-        if case .functionRelay = self { return true }
-        return false
-    }
-}
-
-private struct VoiceRoute: Hashable {
-    let binding: VoiceTriggerBinding
-    let action: VoiceRouteAction
-    let mode: AhaKeyModeSlot
-    let compatibilityLabel: String?
 }
 
 final class VoiceRelayService: ObservableObject {
@@ -56,6 +22,7 @@ final class VoiceRelayService: ObservableObject {
     @Published private(set) var isListening = false
     @Published private(set) var inputMonitoringGranted = false
     @Published private(set) var accessibilityGranted = false
+    @Published private(set) var postEventAccessGranted = false
     @Published private(set) var statusMessage = NSLocalizedString("等待语音路由初始化。", comment: "")
     @Published private(set) var activeRouteSummary = NSLocalizedString("未配置语音软件。", comment: "")
     @Published var showsPermissionOnboarding = false
@@ -64,12 +31,23 @@ final class VoiceRelayService: ObservableObject {
 
     private let routeQueue = DispatchQueue(label: "lab.jawa.ahakeyconfig.voiceRelay.routes")
     private var routes: [VoiceRoute] = []
-    /// 与键盘物理档位一致，用于多个 Mode 共用同一触发键（如 F18 / F19）时选对路由。
-    private var keyboardWorkMode: AhaKeyModeSlot = .mode0
+    private let hidFnBridge = HIDFunctionKeyBridge()
+    private var routesDeviceID: String?
+    private var keyboardDeviceID: String?
+    private var hidFnActive = false
+    private var pressRouter = VoicePressRouter()
+    private var keyboardWorkMode: AhaKeyModeSlot?
+    private var routingGeneration: UInt64 = 0
+    private var activeHardwareMode: AhaKeyModeSlot? {
+        guard let keyboardDeviceID, routesDeviceID == keyboardDeviceID else { return nil }
+        return keyboardWorkMode
+    }
 
     /// 我们用 CGEventTap（不是 NSEvent.addGlobalMonitor），因为只有 CGEventTap 能真正
     /// "吞掉"键盘事件，防止硬件语音键漏到前台 App（比如 Claude Code CLI / iTerm 等终端
     /// 会把 F17/F18 翻译成 xterm CSI 转义序列，用户看起来就是"乱码")。
+    private var lastMonitorAttempt = -Double.infinity
+    private var reportedMonitorCreationFailure = false
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
 
@@ -84,9 +62,11 @@ final class VoiceRelayService: ObservableObject {
     private var pendingFnReleaseWorkItem: DispatchWorkItem?
     /// 当前是否已向系统发出尚未配对的 Fn keyDown（用于短脉冲 cancel 延后 release 后避免重复 keyDown）。
     private var syntheticFnRelayHeld: Bool = false
+    var hasActiveFunctionRelayHold: Bool {
+        routeQueue.sync { holdingRoute != nil || syntheticFnRelayHeld || pendingFnReleaseWorkItem != nil }
+    }
 
     private let syntheticEventUserData: Int64 = 0x4148414B
-    private let fnKeyCode: CGKeyCode = 63
     private let emojiShadowKeyCode: CGKeyCode = 179
     private let shadowSuppressSeconds: TimeInterval = 0.06
     /// 物理按下若短于此值，则 Fn keyUp 延后到整段不少于该时长（IME 启动「按住说话」往往需要更长的合成 Fn）。
@@ -98,12 +78,13 @@ final class VoiceRelayService: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] note in
-            guard let self, let raw = note.userInfo?["workMode"] as? Int else { return }
-            let slot = AhaKeyModeSlot(rawValue: raw) ?? .mode0
-            self.routeQueue.async {
-                self.keyboardWorkMode = slot
-            }
-            self.appendDiagnostic("keyboard work mode (hardware) → \(slot.rawValue) (\(slot.name))")
+            self?.updateHardwareMode(note.userInfo?["workMode"] as? Int,
+                                     deviceID: note.userInfo?["deviceID"] as? String)
+        }
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
+                                               queue: nil) { [weak self] _ in
+            guard let self else { return }
+            self.routeQueue.sync { self.hidFnBridge.reconcile(enabled: false) }
         }
     }
 
@@ -113,8 +94,9 @@ final class VoiceRelayService: ObservableObject {
         refreshPermissions(requestIfNeeded: false)
     }
 
-    /// - Parameter deferredTCCRequery: 用户点「重新检查」时置 true。仅 Preflight 在刚改完系统设置、仍停留本 App 时可能仍读到旧值；改为稍后使用 Request API 再读一次，并略延长等待。
-    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false) {
+    /// Delayed reads never request authorization. Visible panels also refresh
+    /// the shared status snapshot through PermissionPanelRefresh.
+    func refreshPermissions(requestIfNeeded: Bool = false, deferredTCCRequery: Bool = false, onlyIfChanged: Bool = false) {
         if requestIfNeeded {
             if Thread.isMainThread {
                 performPermissionRead(requestIfNeeded: true)
@@ -133,27 +115,30 @@ final class VoiceRelayService: ObservableObject {
             let followUpDelay: TimeInterval = 0.85
             DispatchQueue.main.asyncAfter(deadline: .now() + firstDelay) { [weak self] in
                 guard let self else { return }
-                self.performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+                self.performPermissionRead(requestIfNeeded: false, onlyIfChanged: true)
                 DispatchQueue.main.asyncAfter(deadline: .now() + followUpDelay) { [weak self] in
                     guard let self else { return }
                     if !self.inputMonitoringGranted || !self.accessibilityGranted {
-                        self.performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+                        self.performPermissionRead(requestIfNeeded: false, onlyIfChanged: true)
                         self.appendDiagnostic("permissions follow-up recheck (after system settings)")
                     }
                 }
             }
             return
         }
-        performPermissionRead(requestIfNeeded: false)
+        performPermissionRead(requestIfNeeded: false, onlyIfChanged: onlyIfChanged)
     }
 
-    private func performPermissionRead(requestIfNeeded: Bool, preferRequestAPI: Bool = false) {
+    private func performPermissionRead(requestIfNeeded: Bool, preferRequestAPI: Bool = false, onlyIfChanged: Bool = false) {
         let inputMonitoring: Bool
         let postEventAccess: Bool
         if requestIfNeeded || preferRequestAPI {
             // Request 会走当前 TCC 判决；用户刚从「隐私与安全性」返回时，Preflight 有时仍短暂为 false。
             inputMonitoring = CGRequestListenEventAccess()
             postEventAccess = CGRequestPostEventAccess()
+        } else if let snapshot = SystemPermissionStatusCache.latest {
+            inputMonitoring = snapshot.inputMonitoring
+            postEventAccess = snapshot.postEvents
         } else {
             inputMonitoring = CGPreflightListenEventAccess()
             postEventAccess = CGPreflightPostEventAccess()
@@ -164,18 +149,31 @@ final class VoiceRelayService: ObservableObject {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             accessibility = AXIsProcessTrustedWithOptions(options)
         } else {
-            accessibility = AXIsProcessTrusted()
+            accessibility = SystemPermissionStatusCache.latest?.accessibility ?? AXIsProcessTrusted()
+        }
+
+        let accessibilityReady = accessibility && postEventAccess
+        let granted = inputMonitoring && accessibilityReady
+        if onlyIfChanged, inputMonitoringGranted == inputMonitoring,
+           accessibilityGranted == accessibilityReady, postEventAccessGranted == postEventAccess {
+            if granted, !isListening || eventTap.map({ CGEvent.tapIsEnabled(tap: $0) }) != true {
+                DispatchQueue.main.async { self.ensureMonitorsIfPossible() }
+            } else if !granted, isListening {
+                DispatchQueue.main.async { self.stopMonitors() }
+            }
+            return
         }
 
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         let lastCheckSummary =
-            String(format: NSLocalizedString("输入监控 %@ · 辅助功能 %@ · 检查于 %@", comment: ""), inputMonitoring ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), (accessibility && postEventAccess) ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
+            String(format: NSLocalizedString("输入监控 %@ · 辅助功能 %@ · 检查于 %@", comment: ""), inputMonitoring ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), accessibilityReady ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
 
         DispatchQueue.main.async {
             self.inputMonitoringGranted = inputMonitoring
-            self.accessibilityGranted = accessibility && postEventAccess
+            self.accessibilityGranted = accessibilityReady
+            self.postEventAccessGranted = postEventAccess
             self.lastPermissionCheckSummary = lastCheckSummary
-            self.showsPermissionOnboarding = !(inputMonitoring && accessibility && postEventAccess) && !self.isPermissionOnboardingSuppressed
+            self.showsPermissionOnboarding = !granted && !self.isPermissionOnboardingSuppressed
             self.refreshStatusMessage()
         }
 
@@ -200,13 +198,13 @@ final class VoiceRelayService: ObservableObject {
 
     func requestInputMonitoringPermission() {
         _ = CGRequestListenEventAccess()
-        performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+        performPermissionRead(requestIfNeeded: false)
     }
 
     func requestAccessibilityPermission() {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
-        performPermissionRead(requestIfNeeded: false, preferRequestAPI: true)
+        performPermissionRead(requestIfNeeded: false)
     }
 
     func suppressPermissionOnboarding(for seconds: TimeInterval = 4.0) {
@@ -230,7 +228,7 @@ final class VoiceRelayService: ObservableObject {
         guard let route else {
             appendDiagnostic("inspector simulate: no route for mode=\(mode.rawValue)")
             Task { @MainActor in
-                lastInspectorSimulateHint = NSLocalizedString("当前模式没有语音路由：Fn 请选 Fn/Globe，或把「自定义快捷键」设为 F19。", comment: "")
+                lastInspectorSimulateHint = NSLocalizedString("当前模式没有 App 语音路由。Fn 请选 Fn/Globe；自定义快捷键由键盘直接发送。", comment: "")
             }
             return
         }
@@ -255,19 +253,18 @@ final class VoiceRelayService: ObservableObject {
         appendDiagnostic("inspector simulate mode=\(mode.rawValue) action=\(route.action.title)")
     }
 
-    func updateRoutes(from draft: AhaKeyStudioDraft) {
+    func updateRoutes(from draft: AhaKeyStudioDraft, deviceID: String?) {
         let builtRoutes = Self.buildRoutes(from: draft)
         let needsDoubaoPreparation = builtRoutes.contains { $0.action == .doubaoPassThrough }
 
-        // 只有路由集合真的变化时才释放"按住"状态，避免 SwiftUI 频繁重建/无关 onChange
-        // 间接把 functionRelay 的 hold 状态冲掉（典型表现：微信按住说话过几秒自动结束）。
-        let routesChanged: Bool = routeQueue.sync { self.routes != builtRoutes }
-        if routesChanged {
-            releaseFunctionRelayHoldIfNeeded()
-        }
-
         routeQueue.async {
+            let deviceChanged = self.routesDeviceID != deviceID
+            let activeMode = self.activeHardwareMode
+            let activeChanged = self.routes.filter { $0.mode == activeMode } != builtRoutes.filter { $0.mode == activeMode }
+            if deviceChanged || activeChanged { self.invalidateRoutingLocked() }
+            self.routesDeviceID = deviceID
             self.routes = builtRoutes
+            self.reconcileHIDFunctionKey()
             let summary = builtRoutes.isEmpty
                 ? NSLocalizedString("未配置语音软件。", comment: "")
                 : builtRoutes.map { route in
@@ -290,20 +287,72 @@ final class VoiceRelayService: ObservableObject {
         }
     }
 
+    func updateHardwareMode(_ reportedMode: Int?, deviceID: String?) {
+        routeQueue.async {
+            let mode = reportedMode.flatMap(AhaKeyModeSlot.init(rawValue:))
+            guard self.keyboardWorkMode != mode || self.keyboardDeviceID != deviceID else { return }
+            self.invalidateRoutingLocked()
+            self.keyboardWorkMode = mode
+            self.keyboardDeviceID = deviceID
+            self.reconcileHIDFunctionKey()
+            self.appendDiagnostic("keyboard work mode (hardware) → \(mode.map { String($0.rawValue) } ?? "unknown")")
+        }
+    }
+
+    private func invalidateRoutingLocked() {
+        routingGeneration &+= 1
+        pressRouter.invalidateRoutedPresses()
+        releaseFunctionRelayHoldLocked()
+        DispatchQueue.main.async { NativeSpeechTranscriptionService.shared.cancelPendingVoiceKeyPress() }
+    }
+
+    private func reconcileHIDFunctionKey() {
+        let enabled = activeHardwareMode.map { mode in
+            routes.contains {
+                $0.mode == mode && $0.action.isFunctionRelay && $0.compatibilityLabel == nil &&
+                    $0.binding == VoiceTriggerBinding(keyCode: 80, modifiers: [])
+            }
+        } ?? false
+        let active = hidFnBridge.reconcile(enabled: enabled)
+        if hidFnActive != active {
+            hidFnActive = active
+            appendDiagnostic("scoped HID F19→Fn active=\(active)")
+        }
+    }
+
+    func hasPreparedRoutes(for draft: AhaKeyStudioDraft) -> Bool {
+        let expected = Self.buildRoutes(from: draft)
+        return routeQueue.sync { routes == expected }
+    }
+
+    /// The sync barrier runs after updateRoutes' queued assignment.
+    var hasPreparedNativeF18Routes: Bool {
+        routeQueue.sync {
+            AhaKeyModeSlot.allCases.allSatisfy { mode in
+                routes.contains { $0.mode == mode && $0.action == .macOSDictation && $0.binding == VoiceTriggerBinding(keyCode: 79, modifiers: []) }
+            }
+        }
+    }
+
     // MARK: - Event Monitoring (CGEventTap)
 
     private func ensureMonitorsIfPossible() {
         guard eventTap == nil else {
-            isListening = true
-            refreshStatusMessage()
+            if let eventTap, !CGEvent.tapIsEnabled(tap: eventTap) {
+                CGEvent.tapEnable(tap: eventTap, enable: true)
+            }
+            let listening = eventTap.map { CGEvent.tapIsEnabled(tap: $0) } ?? false
+            if isListening != listening { isListening = listening; refreshStatusMessage() }
             return
         }
 
-        guard inputMonitoringGranted, accessibilityGranted else {
-            isListening = false
-            refreshStatusMessage()
+        guard inputMonitoringGranted, accessibilityGranted, postEventAccessGranted else {
+            if isListening { isListening = false; refreshStatusMessage() }
             return
         }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastMonitorAttempt >= 2 else { return }
+        lastMonitorAttempt = now
 
         // 关注 keyDown / keyUp。flagsChanged 不需要，因为 voice key 都映射为非 modifier 键。
         let mask: CGEventMask =
@@ -325,9 +374,11 @@ final class VoiceRelayService: ObservableObject {
             callback: callback,
             userInfo: refcon
         ) else {
-            appendDiagnostic(NSLocalizedString("event tap create failed (缺辅助功能或输入监控权限?)", comment: ""))
-            isListening = false
-            refreshStatusMessage()
+            if !reportedMonitorCreationFailure {
+                appendDiagnostic(NSLocalizedString("event tap create failed (缺辅助功能或输入监控权限?)", comment: ""))
+                reportedMonitorCreationFailure = true
+            }
+            if isListening { isListening = false; refreshStatusMessage() }
             return
         }
 
@@ -335,6 +386,7 @@ final class VoiceRelayService: ObservableObject {
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
+        reportedMonitorCreationFailure = false
         self.eventTap = tap
         self.runLoopSource = source
         isListening = true
@@ -352,10 +404,17 @@ final class VoiceRelayService: ObservableObject {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             self.runLoopSource = nil
         }
-        releaseFunctionRelayHoldIfNeeded()
+        resetPressedRoutes()
         isListening = false
         appendDiagnostic("cg event tap stopped")
         refreshStatusMessage()
+    }
+
+    private func resetPressedRoutes() {
+        routeQueue.sync {
+            invalidateRoutingLocked()
+            pressRouter.reset()
+        }
     }
 
     /// CGEventTap 回调。返回 `nil` 表示吞掉事件（不让它抵达前台 App）；返回 passUnretained
@@ -363,6 +422,7 @@ final class VoiceRelayService: ObservableObject {
     private func handleTappedEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // 1. 系统可能因为我们耗时过长临时禁用了 tap，这里补救重启一下。
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            resetPressedRoutes()
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
                 appendDiagnostic("cg event tap re-enabled after \(type == .tapDisabledByTimeout ? "timeout" : "user input")")
@@ -393,24 +453,34 @@ final class VoiceRelayService: ObservableObject {
             return nil
         }
 
-        // 5. 匹配语音路由。没匹配就一律放行。
-        guard let route = matchingRoute(forKeyCode: keyCode, flags: flags) else {
-            return Unmanaged.passUnretained(event)
-        }
-
+        // 5. Resolve once at keyDown; matching keyUp follows that captured route.
         let isAutoRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        let (decision, generation) = routeQueue.sync {
+            let decision = type == .keyDown
+                ? pressRouter.keyDown(code: keyCode, modifiers: flags, isRepeat: isAutoRepeat, mode: activeHardwareMode, routes: routes)
+                : pressRouter.keyUp(code: keyCode)
+            return (decision, routingGeneration)
+        }
+        let route: VoiceRoute
+        switch decision {
+        case .passThrough: return Unmanaged.passUnretained(event)
+        case .suppressRepeat, .suppressStalePress: return nil
+        case .route(let selected): route = selected
+        }
         appendDiagnostic("matched keyCode=\(keyCode) type=\(type.rawValue) autorepeat=\(isAutoRepeat) route=\(route.action.title) mode=\(route.mode.rawValue)")
 
         switch route.action {
         case .macOSDictation:
             if isAutoRepeat { return nil }
             if type == .keyDown {
-                Task { @MainActor in
-                    NativeSpeechTranscriptionService.shared.handleVoiceKeyDown()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.routeQueue.sync(execute: { self.routingGeneration == generation }) else { return }
+                    NativeSpeechTranscriptionService.shared.handleVoiceKeyDown(trigger: keyCode, policy: route.processingPolicy)
                 }
             } else if type == .keyUp {
-                Task { @MainActor in
-                    NativeSpeechTranscriptionService.shared.handleVoiceKeyUp()
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.routeQueue.sync(execute: { self.routingGeneration == generation }) else { return }
+                    NativeSpeechTranscriptionService.shared.handleVoiceKeyUp(trigger: keyCode)
                 }
             }
             // keyDown/keyUp 都吞掉，避免硬件发出的 F17/F18 漏到前台 App（比如 Claude CLI
@@ -434,6 +504,7 @@ final class VoiceRelayService: ObservableObject {
             }
             if type == .keyDown {
                 routeQueue.sync {
+                    guard routingGeneration == generation else { return }
                     cancelPendingFnReleaseLocked()
                     if holdingRoute != nil { return }
                     holdingRoute = route
@@ -448,6 +519,7 @@ final class VoiceRelayService: ObservableObject {
                 }
             } else if type == .keyUp {
                 let releasePlan: (title: String, delay: TimeInterval, elapsed: TimeInterval)? = routeQueue.sync {
+                    guard routingGeneration == generation else { return nil }
                     cancelPendingFnReleaseLocked()
                     guard holdingRoute == route else { return nil }
                     holdingRoute = nil
@@ -459,8 +531,11 @@ final class VoiceRelayService: ObservableObject {
                 }
                 guard let releasePlan else { return nil }
                 if releasePlan.delay < 0.001 {
-                    routeQueue.sync { syntheticFnRelayHeld = false }
-                    postFunctionKey(isKeyDown: false)
+                    routeQueue.sync {
+                        guard routingGeneration == generation else { return }
+                        syntheticFnRelayHeld = false
+                        postFunctionKey(isKeyDown: false)
+                    }
                     appendDiagnostic("function relay keyUp → release (\(releasePlan.title))")
                 } else {
                     appendDiagnostic(
@@ -468,7 +543,7 @@ final class VoiceRelayService: ObservableObject {
                     )
                     let title = releasePlan.title
                     let work = DispatchWorkItem { [weak self] in
-                        guard let self else { return }
+                        guard let self, self.routingGeneration == generation else { return }
                         self.postFunctionKey(isKeyDown: false)
                         // 已在 routeQueue 上执行，禁止再 routeQueue.sync，否则同队列嵌套会死锁并在调试下 EXC_BREAKPOINT。
                         self.syntheticFnRelayHeld = false
@@ -476,9 +551,10 @@ final class VoiceRelayService: ObservableObject {
                         self.appendDiagnostic("function relay delayed Fn release (\(title))")
                     }
                     routeQueue.sync {
+                        guard routingGeneration == generation else { return }
                         pendingFnReleaseWorkItem = work
+                        routeQueue.asyncAfter(deadline: .now() + releasePlan.delay, execute: work)
                     }
-                    routeQueue.asyncAfter(deadline: .now() + releasePlan.delay, execute: work)
                 }
             }
             return nil
@@ -516,62 +592,39 @@ final class VoiceRelayService: ObservableObject {
     }
 
     /// 在服务停止监听、路由变化或权限失效时，保证不会把 Fn「按住」悬挂在系统键盘里。
-    private func releaseFunctionRelayHoldIfNeeded() {
-        let needsFnUp: Bool = routeQueue.sync {
-            cancelPendingFnReleaseLocked()
-            holdingRoute = nil
-            functionRelayKeyDownUptime = nil
-            let wasHeld = syntheticFnRelayHeld
+    private func releaseFunctionRelayHoldLocked() {
+        cancelPendingFnReleaseLocked()
+        holdingRoute = nil
+        functionRelayKeyDownUptime = nil
+        if syntheticFnRelayHeld {
             syntheticFnRelayHeld = false
-            return wasHeld
-        }
-        if needsFnUp {
             postFunctionKey(isKeyDown: false)
             appendDiagnostic("function relay force release")
         }
     }
 
-    private func matchingRoute(forKeyCode keyCode: CGKeyCode, flags: Set<ShortcutModifier>) -> VoiceRoute? {
-        routeQueue.sync {
-            let candidates = routes.filter { $0.binding.keyCode == keyCode && $0.binding.modifiers == flags }
-            if candidates.isEmpty { return nil }
-            if let hit = candidates.first(where: { $0.mode == keyboardWorkMode }) {
-                return hit
-            }
-            return candidates.first
-        }
-    }
-
     // MARK: - Posting
+
+    static func postFunctionKeyEdge(isKeyDown: Bool, currentFlags: CGEventFlags, userData: Int64,
+                                    post: (CGEvent, CGEventTapLocation) -> Void) {
+        guard let event = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState),
+                                  virtualKey: CGKeyCode(kVK_Function), keyDown: isKeyDown) else { return }
+        var flags = currentFlags
+        if isKeyDown { flags.insert(.maskSecondaryFn) } else { flags.remove(.maskSecondaryFn) }
+        event.type = .flagsChanged
+        event.flags = flags
+        event.setIntegerValueField(.eventSourceUserData, value: userData)
+        // A HID-tap event already travels through the session event stream.
+        // Posting again at the session tap duplicates the transition for IMEs.
+        post(event, .cghidEventTap)
+    }
 
     private func postFunctionKey(isKeyDown: Bool) {
         appendDiagnostic("post fn keyDown=\(isKeyDown)")
-        let flags: CGEventFlags = isKeyDown ? .maskSecondaryFn : []
-        postFnRelayKeyboardEvents(keyCode: fnKeyCode, keyDown: isKeyDown, flags: flags)
+        Self.postFunctionKeyEdge(isKeyDown: isKeyDown, currentFlags: CGEventSource.flagsState(.combinedSessionState),
+                                 userData: syntheticEventUserData) { $0.post(tap: $1) }
         routeQueue.async {
             self.shadowSuppressUntil = Date().timeIntervalSinceReferenceDate + self.shadowSuppressSeconds
-        }
-    }
-
-    /// Typeless 等 IME 有时只从 session 或 HID 一侧吃全 Fn；分两路投递（各用独立 CGEvent），提高「长按 Fn」被识别的概率。
-    private func postFnRelayKeyboardEvents(keyCode: CGKeyCode, keyDown: Bool, flags: CGEventFlags) {
-        if let event = CGEvent(
-            keyboardEventSource: CGEventSource(stateID: .combinedSessionState),
-            virtualKey: keyCode,
-            keyDown: keyDown
-        ) {
-            event.flags = flags
-            event.setIntegerValueField(.eventSourceUserData, value: syntheticEventUserData)
-            event.post(tap: .cgSessionEventTap)
-        }
-        if let event = CGEvent(
-            keyboardEventSource: CGEventSource(stateID: .hidSystemState),
-            virtualKey: keyCode,
-            keyDown: keyDown
-        ) {
-            event.flags = flags
-            event.setIntegerValueField(.eventSourceUserData, value: syntheticEventUserData)
-            event.post(tap: .cghidEventTap)
         }
     }
 
@@ -658,7 +711,7 @@ final class VoiceRelayService: ObservableObject {
 
     private func refreshStatusMessage() {
         if !inputMonitoringGranted || !accessibilityGranted {
-            statusMessage = NSLocalizedString("还缺系统权限：请为 AhaKey Studio 打开“输入监控”和“辅助功能”，授权后回到软件点“重新检查权限”。", comment: "")
+            statusMessage = NSLocalizedString("还缺系统权限：请为 AhaKey Studio 打开“输入监控”和“辅助功能”。授权状态会自动更新，也可点“重新检查权限”。", comment: "")
             return
         }
 
@@ -675,7 +728,7 @@ final class VoiceRelayService: ObservableObject {
         statusMessage = NSLocalizedString("后台监听已启动。Fn/Globe 语音走 F19；macOS 原生与旧版 F18 会继续兼容。", comment: "")
     }
 
-    private static func buildRoutes(from draft: AhaKeyStudioDraft) -> [VoiceRoute] {
+    static func buildRoutes(from draft: AhaKeyStudioDraft) -> [VoiceRoute] {
         var orderedRoutes: [VoiceRoute] = []
         let factoryF18 = VoiceTriggerBinding(keyCode: 79, modifiers: [])
         let fnF19 = VoiceTriggerBinding(keyCode: 80, modifiers: [])
@@ -693,7 +746,8 @@ final class VoiceRelayService: ObservableObject {
                     binding: binding,
                     action: action,
                     mode: mode,
-                    compatibilityLabel: nil
+                    compatibilityLabel: nil,
+                    processingPolicy: voiceKey.voiceProcessingPolicy
                 )
             )
 
@@ -703,7 +757,8 @@ final class VoiceRelayService: ObservableObject {
                         binding: fnF19,
                         action: action,
                         mode: mode,
-                        compatibilityLabel: NSLocalizedString("Fn F19 兼容", comment: "")
+                        compatibilityLabel: NSLocalizedString("Fn F19 兼容", comment: ""),
+                        processingPolicy: voiceKey.voiceProcessingPolicy
                     )
                 )
             }
@@ -714,7 +769,8 @@ final class VoiceRelayService: ObservableObject {
                         binding: factoryF18,
                         action: action,
                         mode: .mode0,
-                        compatibilityLabel: NSLocalizedString("旧版 F18 兼容", comment: "")
+                        compatibilityLabel: NSLocalizedString("旧版 F18 兼容", comment: ""),
+                        processingPolicy: voiceKey.voiceProcessingPolicy
                     )
                 )
             }
@@ -725,6 +781,8 @@ final class VoiceRelayService: ObservableObject {
 
     private static func action(for preset: VoicePreset, shortcut: ShortcutBinding) -> VoiceRouteAction? {
         switch preset {
+        case .systemDictation: nil
+        case .ahaTypeCloud: .macOSDictation
         case .macOSNative:
             .macOSDictation
         case .typeless:
@@ -740,9 +798,9 @@ final class VoiceRelayService: ObservableObject {
         case .doubao:
             .functionRelay(appName: "Fn/Globe")
         case .custom:
-            shortcut.keyCode == HIDUsage.f19 && shortcut.modifiers.isEmpty
-                ? .functionRelay(appName: "Fn / Globe")
-                : nil
+            // A custom shortcut is physical passthrough, including F18/F19.
+            // Fn translation remains available only through an explicit preset.
+            nil
         case .codex:
             nil
         }

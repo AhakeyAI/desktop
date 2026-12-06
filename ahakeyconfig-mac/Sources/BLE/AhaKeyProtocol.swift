@@ -1,4 +1,5 @@
 import Foundation
+import AhaKeyConfigShared
 
 /// AhaKey-X1 BLE 协议编解码
 ///
@@ -37,6 +38,14 @@ enum AhaKeyCommand {
     static let cmdSetBrightness: UInt8 = 0x85    // 全局 WS2812 亮度 1-100
     static let cmdSetWorkMode: UInt8 = 0x92      // 远程切换工作模式 0-3
 
+    // WS2 CP4D read-only queries. Callers still need a matching catalog
+    // profile and a fresh response from the connected device.
+    static let cmdReadOrdinaryKey: UInt8 = 0x87
+    static let cmdReadStandby: UInt8 = 0x95
+    static let cmdReadVoiceOnboarding: UInt8 = 0x96
+    static let cmdReadSideSwitch: UInt8 = 0x97
+    static let cmdReadFirmwareCatalog: UInt8 = 0x9F
+
     static func oledStartIndex(forMode mode: UInt8) -> UInt16 {
         UInt16(oledFactoryReservedSlots + Int(min(3, mode)) * oledMaxFramesPerMode)
     }
@@ -49,6 +58,27 @@ enum AhaKeyCommand {
     /// 设备状态查询 → AA BB 00 CC DD
     static func queryDeviceStatus() -> Data {
         Data(header + [0x00] + trailer)
+    }
+
+    static func queryFirmwareCatalog() -> Data {
+        Data(header + [cmdReadFirmwareCatalog] + trailer)
+    }
+
+    static func queryOrdinaryKey(mode: UInt8, keyIndex: UInt8) -> Data? {
+        guard mode < 4, keyIndex < 4 else { return nil }
+        return Data(header + [cmdReadOrdinaryKey, mode, keyIndex] + trailer)
+    }
+
+    static func queryStandby() -> Data {
+        Data(header + [cmdReadStandby] + trailer)
+    }
+
+    static func queryVoiceOnboarding() -> Data {
+        Data(header + [cmdReadVoiceOnboarding] + trailer)
+    }
+
+    static func querySideSwitch() -> Data {
+        Data(header + [cmdReadSideSwitch] + trailer)
     }
 
     /// 保存配置到设备 Flash → AA BB 04 CC DD
@@ -84,20 +114,10 @@ enum AhaKeyCommand {
     }
 
     /// 设备名 UTF-8 字节上限：固件可存 21 字节，但 BLE 广播只显示前 15 字节，超出部分会乱码。
-    static let deviceNameMaxBytes = 15
-
-    enum DeviceNameValidationError: Error, Equatable {
-        case empty
-        case tooLong(byteCount: Int)
-    }
-
-    /// 去掉首尾空白后校验设备名；空名或超过 `deviceNameMaxBytes` 字节时返回错误，不做静默截断。
+    static let deviceNameMaxBytes = DeviceNameSubmission.maximumBytes
+    typealias DeviceNameValidationError = DeviceNameSubmission.ValidationError
     static func validateDeviceName(_ raw: String) -> Result<String, DeviceNameValidationError> {
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return .failure(.empty) }
-        let byteCount = name.utf8.count
-        guard byteCount <= deviceNameMaxBytes else { return .failure(.tooLong(byteCount: byteCount)) }
-        return .success(name)
+        DeviceNameSubmission.validate(raw)
     }
 
     /// 修改设备名称 → AA BB 01 [utf8...] CC DD；调用方需先经 `validateDeviceName` 校验。
@@ -275,7 +295,9 @@ enum AhaKeyResponseParser {
         guard payload.count >= 8, payload[payload.startIndex] == 0x00 else { return nil }
 
         let base = payload.startIndex + 1 // skip cmd echo
-        let brightness = payload.count >= 9 ? Int(payload[base + 7]) : 35
+        // A missing brightness byte belongs to an older status contract; it
+        // must not advertise configurable lighting support.
+        let brightness = payload.count >= 9 ? Int(payload[base + 7]) : 0
         return AhaKeyDeviceStatus(
             battery: Int(payload[base]),
             signal: Int(Int8(bitPattern: payload[base + 1])),

@@ -8,8 +8,448 @@ import json
 # Keys are the current Chinese UI strings; values are the English translations.
 # For zh-Hans, values are equal to keys so the fallback behavior is explicit.
 TRANSLATIONS = {
-    "AhaType 登录状态已变化，已写入原始转写。": "AhaType login changed; raw transcript written.",
-    "图片第 %d 帧无法解码，文件可能已损坏。请重新导出图片后再试。": "Image frame %d cannot be decoded. The file may be damaged. Export the image again and retry.",
+    "素材请求超时，正在核对键盘接收状态。": "The artwork request timed out. Checking the keyboard accepted offset.",
+    "键盘未确认支持快速素材上传。": "The keyboard has not confirmed support for fast artwork uploads.",
+    "素材事务未确认。请重新连接并读取画面信息后重试；不要直接重复写入。": "The artwork transaction is unconfirmed. Reconnect and read display information before retrying.",
+    "素材回复与本次上传不一致，未确认成功。": "The artwork reply does not match this upload. Success is not confirmed.",
+    "已自动压缩至 %d×%d，保留 %d 帧": "Automatically resized to %d×%d, retaining %d frames",
+    "当前固件使用兼容上传，速度可能较慢。": "This firmware uses compatible uploads, which may take longer.",
+    "后台服务已被系统停用。": "The background service is disabled by macOS.",
+    "后台服务已被系统停用。请点击“启用并重试”恢复运行。": "The background service is disabled by macOS. Click Enable and Retry to resume it.",
+    "启用并重试": "Enable and Retry",
+    "无法启用后台服务，请检查系统后台运行设置后重试。": "Unable to enable the background service. Check the system background settings and try again.",
+    "App 本地转写": "Local App Transcription",
+    "技术支持": "Technical support",
+    "查看大图": "View full-size image",
+    "适应窗口": "Fit to window",
+    "原始大小": "Actual size",
+    "暂时无法载入帮助内容": "Help content is unavailable.",
+    "开源社区": "Open-source community",
+    "在 GitHub 打开 AhaKey 开源社区": "Open the AhaKey community on GitHub",
+
+    "AhaType 转写": "AhaType Transcription",
+    "AhaType 转写（本地）": "AhaType Transcription (Local)",
+    "AhaType 转写（含云端整理）": "AhaType Transcription (with Cloud Editing)",
+    "键盘发送 Consumer Voice，由 macOS 系统听写处理。需先在系统中开启听写。": "The keyboard sends Consumer Voice to macOS Dictation. Enable Dictation in System Settings first.",
+    "F18 触发 Studio 本地转写。可分别为短按和长按开启云端整理。": "F18 starts local transcription in Studio. Cloud editing can be enabled separately for a tap and a hold.",
+    "支持 Fn/Globe（F19）和其他快捷键，可用于 Typeless、微信语音等输入法。": "Use Fn/Globe (F19) or another shortcut with input methods such as Typeless and WeChat Voice.",
+    "Consumer Voice 使用 macOS 原生转写。F18 使用 AhaType 转写，Fn/Globe（F19）属于自定义快捷键。": "Consumer Voice uses macOS Dictation. F18 uses AhaType Transcription. Fn/Globe (F19) is a custom shortcut.",
+    "\n                • macOS 原生转写：键盘发送 Consumer Voice，由系统听写处理。\n                • AhaType 转写：F18 启动 Studio 转写。短按和长按可分别开启云端整理，开启后需要登录。\n                • 自定义快捷键：可选 Fn/Globe（F19）或其他快捷键。使用 Typeless、微信语音等输入法时，在对应软件中设置触发键。\n                ": "\n                • macOS Dictation: the keyboard sends Consumer Voice to the system.\n                • AhaType Transcription: F18 starts transcription in Studio. A tap and a hold can each enable cloud editing, which requires signing in.\n                • Custom Shortcuts: choose Fn/Globe (F19) or another shortcut. Set the trigger in the input method you use, such as Typeless or WeChat Voice.\n                ",
+    "复制最后的转写": "Copy last transcript",
+    "复制": "Copy",
+    "保留的转写": "Saved transcripts",
+    "%d 条转写": "%d transcripts",
+    "核对": "Review",
+    "收起": "Collapse",
+    "查看全文": "Show full transcript",
+    "对照此前内容，补全后再复制。": "Check the earlier text and complete the transcript before copying.",
+    "转写已保留，可复制后粘贴。": "Transcript kept for copying and pasting.",
+    "云端整理超时，已保留原文。": "Cloud editing timed out. The original transcript was kept.",
+    "已发送粘贴": "Paste sent",
+    "已发送原文粘贴": "Original transcript sent for paste",
+    "当前使用 App 本地转写，保存其他选择后才切换方案。": "Local App Transcription is active. Another method takes effect only after saving.",
+    "%d 步 · %d / %d 字节": "%d steps · %d / %d bytes",
+    "有未写入的改动": "Changes not yet written",
+    "自动批准仅在拨杆在上且保留出厂自动绑定时启用。": "Automatic approval requires the lever to be up with its factory automatic binding.",
+    "拨动时执行": "Action on lever movement",
+    '拨动动作': 'Lever Actions',
+    '重新读取键盘绑定': 'Refresh lever bindings',
+    '两档独立设置，适用于所有模式。': 'Configure both positions independently. Applies to all modes.',
+    '位置1：拨杆在上': 'Position 1: Lever Up',
+    '位置2：拨杆在下': 'Position 2: Lever Down',
+    '不执行': 'No Action',
+    '拨到此位置不发送按键动作。': 'Moving to this position sends no key action.',
+    '写入后将暂停自动批准，拨杆只执行你设置的动作。': 'Writing this setting pauses automatic approval. The lever will only perform your configured actions.',
+    'Agent 审批策略': 'Agent Approval Policy',
+    '所有模式': 'All modes',
+    '审批工具': 'Approval tool',
+    '自动档由后台处理审批。': 'In automatic position, the background agent handles approval requests.',
+    '手动档沿用应用原有审批。': 'In manual position, the application uses its original approval flow.',
+    '授权后：自动档完全访问，下一轮生效。': 'Once authorized: automatic position enables full access from the next turn.',
+    '授权后：手动档请求批准，下一轮生效。': 'Once authorized: manual position requests approval from the next turn.',
+    '自动档完全自动。': 'Automatic position enables fully automatic approval.',
+    '手动档请求批准。': 'Manual position requests approval.',
+    "待完成写入": "Writing incomplete",
+    "已完成画面也用于键盘默认画面。": "The Completed image is also used as the keyboard’s default screen.",
+    "写入所选模式的图片并启用该模式，灯条与 LCD 联动。": "Writes images for the selected mode and enables it for both the light bar and LCD.",
+    "图片暂不可回看": "Image preview unavailable",
+    "展示模式": "Display mode",
+
+    "音频处理未能完整完成，请重试。": "Audio processing could not finish completely. Please try again.",
+    "Mac 本地识别，AhaType 云端整理后回填。需要登录、开启 AhaType，并保持客户端运行。兼容设备优先使用新版转写；旧系统或缺少模型时沿用原转写，可能将“换行”等词作为口令。": "Local Mac recognition followed by AhaType cloud editing. Sign in, enable AhaType and keep Studio running. Compatible devices prefer the new transcriber. Older systems or missing models use the existing recognizer, which may interpret spoken words such as “new line” as commands.",
+    "调用苹果原生语音转写，结束后回填当前输入框。兼容设备优先使用新版转写；旧系统或缺少模型时沿用原转写，可能将“换行”等词作为口令。": "Uses Apple speech recognition and pastes into the current field when recording ends. Compatible devices prefer the new transcriber. Older systems or missing models use the existing recognizer, which may interpret spoken words such as “new line” as commands.",
+
+    "展示方式与 LCD 联动，写入后对本次连接生效。": "Lighting and LCD share the display mode. Apply it for this connection.",
+    "同时更新灯条和 LCD 展示方式": "Also update the lighting and LCD display mode",
+    "灯条与 LCD 展示方式已更新。": "The lighting and LCD display mode has been updated.",
+    "保留配置升级": "Upgrade Keeping Settings",
+    "清空配置刷写": "Flash and Clear Settings",
+    "仅重写程序，不主动擦除 DataFlash。配置是否兼容由目标固件决定；升级前仍请备份。": "Rewrites the program without explicitly erasing DataFlash. Settings compatibility depends on the target firmware; back up before upgrading.",
+    "清空程序及 DataFlash，包括键盘配置与蓝牙绑定。仅在明确需要重置或固件要求时使用。": "Erases the program and DataFlash, including keyboard settings and Bluetooth pairings. Use only for an intended reset or when required by the firmware.",
+    "确认固件文件及 SHA-256 无误，并确保烧录期间不会拔线或退出 App。": "Verify the firmware file and SHA-256. Do not unplug or quit the app during flashing.",
+    "CH582M · USB ISP": "CH582M · USB ISP",
+    "烧录准备": "Flashing Preparation",
+    "烧录方式": "Flashing Method",
+    "开始烧录": "Start Flashing",
+    "我已确认目标、固件及备份，允许清空键盘配置和蓝牙绑定。": "I have checked the target, firmware and backup, and allow keyboard settings and Bluetooth pairings to be erased.",
+    "我已确认目标、固件及备份，并核对目标固件的升级说明。": "I have checked the target, firmware, backup and target firmware upgrade instructions.",
+    "Code Desktop 已授权会话跟随拨杆；CLI 默认供重启后新建会话使用，运行中的 TUI 不跟随。": "Authorized Code Desktop sessions follow the lever. CLI defaults apply to new sessions after restarting; a running TUI does not follow the lever.",
+    "固件标识": "Firmware identity",
+    "硬件版本": "Hardware revision",
+    "设备协议标识：%@": "Device protocol identity: %@",
+    "状态版本：%@": "Status version: %@",
+    "灯效范围": "Lighting scope",
+    "单任务灯效": "Single task",
+    "多任务灯效": "Multiple tasks",
+    "多任务灯效为所有模式共用": "Multitask lighting is shared across modes",
+    "分段示意 · 每段对应一个会话，最多四个": "Illustration \u00b7 One segment per session, up to four",
+    "空位": "Empty",
+    "颜色随任务自动变化，当前固件不支持自定义多任务灯效。": "Colors follow task status automatically. This firmware does not support custom multitask effects.",
+    "在屏幕画面的展示方式中启用多任务，屏幕与灯条会同步切换。": "Enable multiple tasks in Screen display settings to switch both the screen and light strip.",
+    "全局亮度已写入，单任务灯效草稿保留。": "Global brightness saved. Single-task effect drafts are retained.",
+
+    "键盘切换模式时，LCD会先短暂显示按键描述，然后回到模式动图。": "When the keyboard switches modes, the LCD briefly shows the key descriptions, then returns to the mode animation.",
+    "\u6b63\u5728\u6062\u590d\u539f\u6743\u9650": "Restoring previous permissions",
+    "\u5c1a\u672a\u540c\u6b65\uff0c\u4ee5 Kimi \u5f53\u524d\u6743\u9650\u4e3a\u51c6": "Not synchronized; current Kimi permissions apply",
+    "\u5c1a\u672a\u6dfb\u52a0\u4f1a\u8bdd": "No sessions added",
+
+    "\u5141\u8bb8\u62e8\u6746\u7ba1\u7406 Codex\uff1f": "Allow the lever to manage Codex?",
+    "\u7ba1\u7406\u672c\u673a\u5df2\u8bc6\u522b\u7684 Codex \u684c\u9762\u4f1a\u8bdd\u3002\u81ea\u52a8\u6863\u5b8c\u5168\u8bbf\u95ee\uff0c\u624b\u52a8\u6863\u8bf7\u6c42\u6279\u51c6\uff1b\u4e0b\u4e00\u8f6e\u751f\u6548\u3002\u65ad\u8fde\u6216\u505c\u6b62\u540e\u53f0\u65f6\u6062\u590d\u539f\u6743\u9650\u3002": "Manage recognized local Codex desktop sessions. Auto enables full access; Manual requests approval, starting next turn. Disconnecting or stopping the background service restores previous permissions.",
+    "\u5df2\u63a5\u7ba1\u7684\u4f1a\u8bdd": "Managed sessions",
+    "\u8bf7\u4f7f\u7528\u5b9e\u4f53\u62e8\u6746\u5207\u6362\uff0c\u4e0d\u80fd\u5728\u8f6f\u4ef6\u4e2d\u5207\u6863\u3002": "Use the physical lever to switch positions.",
+    "\u540e\u53f0\u672a\u8fde\u63a5\uff0c\u6743\u9650\u5c1a\u672a\u540c\u6b65\u3002": "Background disconnected; permissions are not synchronized.",
+    "\u540e\u53f0\u8fde\u63a5\u2026": "Background connection\u2026",
+    "\u5ba1\u6279": "Approvals",
+    "\u81ea\u52a8\u6863\u7531\u540e\u53f0\u5904\u7406\u5ba1\u6279\uff1b\u624b\u52a8\u6863\u6cbf\u7528\u5e94\u7528\u539f\u6709\u5ba1\u6279\u3002": "Auto handles approvals in the background; Manual uses the application's own approval flow.",
+    "\u914d\u7f6e\u81ea\u52a8\u6279\u51c6\u2026": "Set up automatic approval\u2026",
+    "Codex \u6743\u9650": "Codex permissions",
+    "\u6388\u6743\u540e\uff1a\u81ea\u52a8\u6863\u5b8c\u5168\u8bbf\u95ee\uff0c\u624b\u52a8\u6863\u8bf7\u6c42\u6279\u51c6\uff1b\u4e0b\u4e00\u8f6e\u751f\u6548\u3002": "Once authorized: Auto enables full access; Manual requests approval, starting next turn.",
+    "\u7ba1\u7406\u4f1a\u8bdd\u6743\u9650\u2026": "Manage session permissions\u2026",
+    "\u62e8\u6746\u5bf9\u6240\u6709\u5df2\u63a5\u7ba1\u4f1a\u8bdd\u751f\u6548\uff0c\u8fd9\u91cc\u4ec5\u663e\u793a\u5f53\u524d\u6a21\u5f0f\u3002": "The lever affects all managed sessions. Only the current mode is shown here.",
+    "\u7b49\u5f85\u8bc6\u522b\u4f1a\u8bdd": "Waiting for a session",
+    "\u6b63\u5728\u540c\u6b65\u6743\u9650": "Synchronizing permissions",
+    "\u672a\u63a5\u7ba1\uff0c\u6cbf\u7528 Codex \u5f53\u524d\u6743\u9650\u3002": "Not managed; keeping current Codex permissions.",
+    "\u5c1a\u672a\u540c\u6b65\uff0c\u4ee5 Codex \u5f53\u524d\u6743\u9650\u4e3a\u51c6": "Not synchronized; current Codex permissions apply",
+    "\u5df2\u4fdd\u7559\u4f60\u4fee\u6539\u7684\u6743\u9650": "Your permission changes have been kept",
+    "\u6b63\u5728\u8bfb\u53d6\u6743\u9650\u72b6\u6001\u2026": "Reading permission status\u2026",
+    "Kimi \u6743\u9650": "Kimi permissions",
+    "Code Desktop \u5df2\u6388\u6743\u4f1a\u8bdd\u8ddf\u968f\u62e8\u6746\uff1bCLI \u4ec5\u8bbe\u7f6e\u65b0\u4f1a\u8bdd\u9ed8\u8ba4\u6743\u9650\u3002": "Authorized Code Desktop sessions follow the lever; CLI defaults affect new sessions only.",
+    "\u81ea\u52a8\u6863\u5b8c\u5168\u81ea\u52a8\uff0c\u624b\u52a8\u6863\u8bf7\u6c42\u6279\u51c6\u3002": "Auto runs fully automatically; Manual requests approval.",
+    "\u6838\u5bf9\u4e2d\u2026": "Checking\u2026",
+    "\u6dfb\u52a0\u4f1a\u8bdd\u2026": "Add a session\u2026",
+    "\u5237\u65b0\u6388\u6743\u8bb0\u5f55": "Refresh authorizations",
+    "\u5df2\u6388\u6743": "Authorized",
+    "\u666e\u901a Kimi \u6682\u4e0d\u652f\u6301\u6743\u9650\u63a5\u7ba1\u3002": "Permission management is not yet supported for the regular Kimi app.",
+    "\u4ec5\u7ba1\u7406\u6b64\u4f1a\u8bdd\uff1a\u81ea\u52a8\u6863\u5b8c\u5168\u81ea\u52a8\uff0c\u624b\u52a8\u6863\u8bf7\u6c42\u6279\u51c6\uff1b\u505c\u6b62\u63a5\u7ba1\u65f6\u6062\u590d\u539f\u6743\u9650\u5e76\u4fdd\u7559\u5df2\u8bc6\u522b\u7684\u7528\u6237\u4fee\u6539\u3002\u5141\u8bb8\u5b98\u65b9\u5e94\u7528\u52a0\u8f7d\u6b64\u4f1a\u8bdd\uff0c\u6b63\u5728\u6267\u884c\u7684\u64cd\u4f5c\u4e0d\u8ffd\u6eaf\u6539\u53d8\u3002": "Manage only this session: Auto runs fully automatically; Manual requests approval. Stopping management restores previous permissions while preserving detected user changes. The official app may load this session. Operations already running are not changed retroactively.",
+    "\u81ea\u52a8\u6863": "Auto",
+    "\u624b\u52a8\u6863": "Manual",
+    "\u5ba1\u6279\u8bf7\u6c42\u7531\u540e\u53f0\u81ea\u52a8\u5904\u7406\u3002": "Approval requests are handled automatically in the background.",
+    "\u5c1a\u672a\u914d\u7f6e\u81ea\u52a8\u6279\u51c6\uff0c\u8bf7\u5728\u62e8\u6746\u8bbe\u7f6e\u4e2d\u5b8c\u6210\u914d\u7f6e\u3002": "Automatic approval is not configured. Set it up in the lever settings.",
+    "\u5df2\u505c\u6b62\u4ee3\u6279\uff0c\u6cbf\u7528\u5e94\u7528\u539f\u6709\u5ba1\u6279\u3002": "Automatic approval stopped; the application's own approval flow applies.",
+    "\u5df2\u8bf7\u6c42\u5b8c\u5168\u8bbf\u95ee\uff0c\u4e0b\u4e00\u8f6e\u751f\u6548\u3002": "Full access requested, starting next turn.",
+    "\u5df2\u8bf7\u6c42\u6279\u51c6\u6a21\u5f0f\uff0c\u4e0b\u4e00\u8f6e\u751f\u6548\u3002": "Approval mode requested, starting next turn.",
+    "\u5df2\u6388\u6743\u684c\u9762\u4f1a\u8bdd\u8ddf\u968f\u62e8\u6746\uff1bCLI \u4ec5\u5f71\u54cd\u65b0\u4f1a\u8bdd\u3002": "Authorized desktop sessions follow the lever; CLI changes affect new sessions only.",
+    "\u62e8\u6746\u5df2\u5207\u6362\uff1b\u8bf7\u67e5\u770b\u5f53\u524d\u6a21\u5f0f\u7684\u6743\u9650\u72b6\u6001\u3002": "Lever switched. Check permission status for the current mode.",
+
+    "键盘切换模式时，LCD会先短暂显示这里的描述，然后回到模式动图。": "When the keyboard switches modes, the LCD briefly shows these key descriptions, then returns to the mode animation.",
+    "\u4e0a\u4f20\u4e2d\u9014\u53d6\u6d88\u540e\uff0c\u952e\u76d8\u53ef\u80fd\u6682\u65f6\u65e0\u6cd5\u8bfb\u53d6\u6216\u7ee7\u7eed\u4e0a\u4f20\uff0c\u9700\u8981\u6b63\u5e38\u5173\u673a\u518d\u5f00\u673a\u3002": "Cancelling an upload may leave the keyboard unable to read settings or upload again until you turn it off and on.",
+    "\u5df2\u505c\u6b62\u540e\u7eed\u4e0a\u4f20\uff0c\u4f46\u5df2\u53d1\u9001\u7684\u7d20\u6750\u65e0\u6cd5\u64a4\u56de\u3002\u82e5\u65e0\u6cd5\u8bfb\u53d6\u8bbe\u7f6e\u6216\u518d\u6b21\u4e0a\u4f20\uff0c\u8bf7\u6b63\u5e38\u5173\u95ed\u518d\u5f00\u542f\u952e\u76d8\uff0c\u91cd\u65b0\u8fde\u63a5\u540e\u5237\u65b0\u753b\u9762\u4fe1\u606f\u3002\u539f\u7d20\u6750\u4e0d\u4fdd\u8bc1\u6062\u590d\u3002": "Further uploading has stopped, but data already sent cannot be undone. If reading settings or uploading again fails, turn the keyboard off and on, reconnect, and refresh the display information. The previous artwork may not be recoverable.",
+    "\u7d20\u6750\u5199\u5165\u672a\u786e\u8ba4\u3002\u82e5\u65e0\u6cd5\u8bfb\u53d6\u8bbe\u7f6e\u6216\u7ee7\u7eed\u4e0a\u4f20\uff0c\u8bf7\u6b63\u5e38\u5173\u95ed\u518d\u5f00\u542f\u952e\u76d8\uff0c\u91cd\u65b0\u8fde\u63a5\u540e\u5237\u65b0\u753b\u9762\u4fe1\u606f\u3002\u539f\u7d20\u6750\u4e0d\u4fdd\u8bc1\u6062\u590d\u3002": "The artwork write is unconfirmed. If reading settings or uploading fails, turn the keyboard off and on, reconnect, and refresh the display information. The previous artwork may not be recoverable.",
+    "\u5df2\u53d6\u6d88\u672c\u6b21\u4e0a\u4f20": "Upload cancelled",
+    "\u77e5\u9053\u4e86": "OK",
+
+    '屏幕亮度': 'Screen brightness',
+    '拨杆绑定': 'Lever bindings',
+    '当前模式为 Mode %d（默认 Mode 1）': 'Current mode: Mode %d (default: Mode 1)',
+    '平台选择': 'Platform selection',
+    '语音键绑定': 'Voice key bindings',
+    '按键与描述': 'Keys and descriptions',
+    '与默认值不同：%@': 'Different from defaults: %@',
+    '已读取当前设置：': 'Current settings:',
+    '尚未读取当前设置': 'Current setting has not been read',
+    '恢复出厂设置…': 'Reset keyboard…',
+    '2 / 2 · 准备恢复': '2 / 2 · Prepare to reset',
+    '1 / 2 · 确认恢复范围': '1 / 2 · Review what will reset',
+    '恢复整把键盘，应用于所有模式': 'Reset the entire keyboard, across all modes',
+    '键位与语音、待机与拨杆、屏幕与灯光将恢复默认设置。': 'Keys, voice routing, standby, lever, screen, and lighting will return to defaults.',
+    '自定义画面将停用，原素材无法从键盘导出。': 'Custom images will be disabled. Original assets cannot be exported from the keyboard.',
+    '本地草稿保留，不会自动写入键盘。': 'Local drafts are kept and will not be written automatically.',
+    '仅清除蓝牙配对，请使用键盘的“忘记主机”。': 'To clear only Bluetooth pairing, use Forget PC on the keyboard.',
+    '键盘恢复状态': 'Keyboard reset status',
+    '恢复设置已核对': 'Reset settings verified',
+    '请先核对恢复结果': 'Verify the reset result first',
+    '建议连接充电器供电，并保持蓝牙连接。恢复期间请勿断电或操作键盘。': 'Use a USB charger and keep Bluetooth connected. Keep power connected and do not operate the keyboard during reset.',
+    '将恢复所有模式的键盘设置并停用自定义画面。本地草稿保留，请保持 USB 供电。': 'Reset keyboard settings across all modes and disable custom images. Local drafts are kept. Keep USB power connected.',
+    '正在读取键盘…': 'Reading keyboard…',
+    '尚未读取键盘': 'Keyboard has not been read',
+    '键盘报告恢复已完成，请先核对设置。再次恢复需重新确认，不会自动执行。': 'The keyboard reports the reset completed. Verify the settings first. Repeating it requires new confirmation and never starts automatically.',
+    '再次恢复需要支持该功能的新固件；旧版本可能拒绝。每次操作都需重新确认。': 'Repeating a reset requires firmware that supports it; older versions may refuse. Confirm each operation separately.',
+    '本次恢复结果尚未核对，请先读取状态，再明确选择是否重试。': 'This reset result has not been verified. Read the status before explicitly choosing whether to retry.',
+    '键盘未接受本次恢复，请检查 USB 供电和固件支持后重新读取状态。': 'The keyboard refused this reset. Check USB power and firmware support, then read the status again.',
+    'AhaType 登录状态已变化，已写入原始转写。': 'AhaType login changed; raw transcript written.',
+    '图片第 %d 帧无法解码，文件可能已损坏。请重新导出图片后再试。': 'Image frame %d cannot be decoded. The file may be damaged. Export the image again and retry.',
+    '允许拨杆管理 Codex 权限？': 'Let the lever manage Codex permissions?',
+    '管理已识别的本机桌面会话：自动档为完全访问，手动档为请求批准，同一会话下一轮生效。暂停或断连时恢复接管前权限。': 'Manage recognized local desktop sessions: automatic uses Full Access and manual requests approval, starting next turn in the same session. Pausing or disconnecting restores the previous permissions.',
+    '暂不接管': 'Keep current permissions',
+    '允许拨杆管理': 'Allow lever control',
+    '未启用权限接管': 'Permission control disabled',
+    '已有接管由后台恢复，继续 Codex 原有审批流程': 'The background service restores managed permissions; Codex keeps its normal approval flow',
+    '已允许拨杆管理权限': 'Lever permission control allowed',
+    '等待后台同步；当前轮权限不变': 'Waiting for background sync; the current turn is unchanged',
+    '未能更新权限管理选择': 'Could not update permission control',
+    '请稍后重试，未确认已同步': 'Try again later; synchronization is not confirmed',
+    'Codex 会话权限': 'Codex session permissions',
+    '拨杆权限管理…': 'Manage lever permissions…',
+    '授权后，已识别的本机桌面会话随拨杆切换权限，从同一会话下一轮生效。当前正在执行的一轮保持原权限。': 'Once authorized, recognized local desktop sessions follow the lever starting next turn. The running turn keeps its current permissions.',
+    '等待识别 Codex 桌面会话': 'Waiting for a Codex desktop session',
+    '正在同步会话权限': 'Synchronizing session permissions',
+    '已同步，下一轮生效': 'Synchronized; applies next turn',
+    '未接管，沿用 Codex 原有权限': 'Not managed; keeping Codex permissions',
+    '尚未同步，请以 Codex 当前权限为准': 'Not synchronized; check the current permissions in Codex',
+    '已保留你在 Codex 中修改的权限': 'Your permission changes in Codex were preserved',
+    '等待后台同步状态': 'Waiting for background status',
+    '后台未运行': 'Background service is not running',
+    '实体拨杆控制批准方式，与键盘当前工作模式无关。': 'The physical lever controls approvals independently of the keyboard mode.',
+    'Claude／Cursor 自动批准需要后台与 Hook。Codex 未接管的会话继续原有审批流程，不会因键盘未授权而被拒绝。Kimi 原生终端审批仍由自身管理。': 'Claude and Cursor auto-approval requires the background service and hooks. Unmanaged Codex sessions keep their normal approval flow. Native Kimi manages its own approvals.',
+    '后台未就绪': 'Background service is not ready',
+    'Claude／Cursor 可由后台接管批准；Codex 会话权限同步请查看下方状态。Kimi 原生终端仍由自身管理。': 'The background service can handle Claude and Cursor approvals. See below for Codex permission sync. Native Kimi manages its own approvals.',
+    '正在启动麦克风': 'Starting microphone',
+    '就绪后说话，再按可取消': 'Wait for recording; press to cancel',
+    '正在启动麦克风，显示录音中后开始说话。': 'Starting the microphone. Speak when recording starts.',
+    '已取消启动录音。': 'Recording startup cancelled.',
+    '已取消录音': 'Recording cancelled',
+    '尚未开始采集语音': 'Audio capture had not started',
+    '当前麦克风不可用，请检查输入设备。': 'The microphone is unavailable. Check your input device.',
+    '无法开始录音': 'Cannot start recording',
+    '云端整理超时，已使用原始转写。': 'Cloud processing timed out. The original transcript was used.',
+    '已写入原文': 'Original text inserted',
+    '云端整理超时，请稍后重试': 'Cloud timed out. Try again later.',
+    '取消启动': 'Cancel startup',
+    'Kimi 任务状态同步已配置。请重新打开 Kimi；原生版的审批仍由 Kimi 管理。': 'Kimi task-state synchronization is configured. Reopen Kimi to load it. Native Kimi continues to manage its own approvals.',
+    '后台已就绪': 'Background connection ready',
+    '实体拨杆对 Claude、Cursor、Codex 的审批生效，与键盘 Mode 无关。Kimi 原生版当前仅同步任务状态，审批仍由 Kimi 自身管理。': 'The physical lever controls Claude, Cursor and Codex approvals regardless of keyboard mode. Native Kimi currently synchronizes task status and manages its own approvals.',
+    'Claude、Cursor、Codex 需要后台与 Hook 保持连接。Kimi 原生版当前仅同步任务状态，审批仍由 Kimi 自身管理。': 'Claude, Cursor and Codex require the background connection and hooks. Native Kimi currently synchronizes task status and manages its own approvals.',
+    'Claude、Cursor、Codex 可随实体拨杆审批。Kimi 原生版当前仅同步任务状态，审批仍由 Kimi 自身管理。': 'Claude, Cursor and Codex can follow the physical lever. Native Kimi currently synchronizes task status and manages its own approvals.',
+    '跟随当前终端': 'Follow the active terminal',
+    '适用于 Terminal 和 iTerm；需要 Studio 保持运行。无法确认会话时不突出显示。': 'For Terminal and iTerm. Keep Studio running; ambiguous sessions are not highlighted.',
+    '允许读取终端状态': 'Allow reading terminal status',
+    '当前终端任务': 'Active terminal task',
+    '切换到 Terminal 或 iTerm 后可识别当前任务。': 'Switch to Terminal or iTerm to identify its current task.',
+    '需要辅助功能权限以跟随终端窗口变化。': 'Accessibility permission is needed to follow terminal window changes.',
+    '需要允许 Studio 读取终端标签状态。': 'Allow Studio to read the selected terminal tab.',
+    '暂时无法确认当前终端，任务保持普通显示。': 'The active terminal could not be confirmed. Tasks use the normal display.',
+    '当前终端已识别；会话不明确时保持普通显示。': 'Active terminal identified. Ambiguous sessions use the normal display.',
+    '当前连接暂不能跟随前台任务。': 'This connection cannot currently follow foreground tasks.',
+    '当前连接的新任务事件会自动同步。': 'New task events are synchronized automatically for this connection.',
+    '部分实时事件未纳入，已清理旧任务；请以实际任务为准。': 'Some live events were missed and previous tasks were cleared. Check the actual task status.',
+    '可用版本': 'Available versions',
+    '重新读取键盘': 'Read keyboard again',
+    '去升级': 'Upgrade',
+    '尚未确认当前固件支持这项只读查询。': 'Support for this read-only query could not be confirmed on the current firmware.',
+    '旧固件可设置各模式的默认动图，键盘上的素材无法回读。': 'Older firmware can set the default animation for each mode. Artwork stored on the keyboard cannot be read back.',
+    '刷新列表': 'Refresh list',
+    '暂无经过验证的公开固件版本。可保留当前固件；手动 HEX 仅用于已确认的测试或恢复。': 'No verified public firmware is available. You can keep your current firmware; use a local HEX only for a confirmed test or recovery.',
+    '选择此版本': 'Select version',
+    '需要客户端 %@ 或更新版本': 'Requires desktop %@ or later',
+    '已读取当前设置：硬件 %@ · 固件 %@。': 'Current settings: hardware %@ · firmware %@.',
+    '当前为旧版固件。': 'The keyboard is running legacy firmware.',
+    '尚未读取到键盘版本，普通版本安装暂不可用。': 'The keyboard version has not been read. Release installation is unavailable.',
+    '键盘版本尚未收录；可主动刷新版本列表。': 'This keyboard version is not listed. You can refresh the release list.',
+    '固件目录暂不可用。': 'The firmware catalog is unavailable.',
+    '此固件需要客户端 %@ 或更新版本。': 'This firmware requires desktop %@ or later.',
+    '此固件与当前客户端不兼容。': 'This firmware is incompatible with this desktop client.',
+    '推荐': 'Recommended',
+    '最新': 'Latest',
+    '稳定恢复': 'Stable recovery',
+    '固件准备失败，未访问设备。请重新选择或稍后重试。': 'Firmware preparation failed before accessing the device. Select it again or retry later.',
+    '文件格式已核对': 'File format checked',
+    '先选择上方版本；有明确测试或恢复需要时，也可手动选择 HEX。': 'Select a release above, or choose a local HEX for a confirmed test or recovery.',
+    '使用内置工程固件': 'Use bundled engineering firmware',
+    '键盘已正常开机，重新连接核验': 'Keyboard restarted: reconnect and verify',
+    '此本地／工程 HEX 未关联可信发布目录，无法确认其适用版本，也不属于已验证的稳定恢复版本。': 'This local or engineering HEX is not linked to a trusted release catalog. Its compatibility and suitability for stable recovery are unverified.',
+    '固件版本列表已更新。': 'Firmware release list updated.',
+    '版本列表更新失败，已保留原列表。': 'The release list could not be updated. The previous list is retained.',
+    '新固件已重新连接，设备状态及版本标识与目标一致。': 'The new firmware reconnected. Its device status and version identity match the target.',
+    '已读到设备，但此 HEX 没有可信目录中的预期版本标识，无法确认完整升级结果。': 'The device responded, but this HEX has no expected identity in the trusted catalog. The complete upgrade result remains unverified.',
+    '设备版本与预期不一致，尚未确认升级成功。请核对所选固件和连接的键盘。': 'The device version does not match the target. The upgrade is unverified. Check the selected firmware and keyboard.',
+    '暂未完成新固件连接核验：%@': 'New firmware connection verification is incomplete: %@',
+    '请拔掉 USB 并松开按键，再正常无线开机；重新连接核验后才能确认完整结果。': 'Unplug USB and release the keys, then power on wirelessly. Reconnect and verify to confirm the complete result.',
+    '写入校验通过，待重连确认': 'Write verified; awaiting reconnect',
+    '正在核对新固件连接': 'Verifying new firmware connection',
+    '升级验证通过': 'Upgrade verified',
+    '准备烧录器': 'Preparing programmer',
+    '正在校验固件': 'Validating firmware',
+    '固件已校验，可以开始': 'Firmware validated; ready to start',
+    '等待 CH582 USB ISP': 'Waiting for CH582 USB ISP',
+    '正在清空 DataFlash': 'Erasing DataFlash',
+    '正在清空 CodeFlash': 'Erasing CodeFlash',
+    '正在写入、校验并复位': 'Writing, verifying and resetting',
+    '已取消，未执行擦除': 'Cancelled before erase',
+    '烧录失败': 'Flashing failed',
+    '无法读取图片或 GIF。': 'Unable to read this image or GIF.',
+    '素材位置容量无效，请重新读取键盘。': 'Invalid artwork slot capacity. Read the keyboard again.',
+    '已自动抽帧：%d→%d 帧，时长可能缩短': 'Automatically adapted: %d → %d frames; playback may be shorter.',
+    '已自动适配键盘屏幕': 'Automatically adapted to the keyboard screen',
+    '图片会自动适配屏幕；长动图自动抽帧到最多 70 帧。': 'Images automatically fit the screen; long animations are sampled to at most 70 frames.',
+    '画面类型': 'Artwork type',
+    '已设置 · %d 帧': 'Set · %d frames',
+    '已选中': 'Selected',
+    '待核对': 'Needs verification',
+    '未写入': 'Not written',
+    '更多操作': 'More actions',
+    '更换': 'Replace',
+    '核对素材': 'Verify artwork',
+    '正在写入画面…': 'Writing artwork…',
+    '只读核对所选文件，不会上传。': 'Compare the selected file without uploading.',
+    '只写入“%@”画面，其他状态不变。': 'Only writes the “%@” artwork. Other states stay unchanged.',
+    '素材不同，尚未写入键盘': 'The artwork differs and has not been written.',
+    '素材与键盘一致': 'The artwork matches the keyboard.',
+    '编辑此状态的画面': 'Edit artwork for this state',
+    '键盘上的图片暂不支持回看': 'Artwork stored on the keyboard cannot be previewed here.',
+    '取消素材选择': 'Clear artwork selection',
+    '仅清除本地选择，不改变键盘。': 'Only clears the local selection. The keyboard is unchanged.',
+    '正在处理所选画面…': 'Processing the selected artwork…',
+    '当前读值一致，但上次保存未确认；请重启键盘后再核对，未清除待确认标记。': 'The current value matches, but the previous save was not confirmed. Verify after a keyboard restart; the unconfirmed marker is retained.',
+    '模式与待机': 'Mode and standby',
+    '工作模式与全局待机': 'Working mode and global standby',
+    '屏幕素材': 'Screen artwork',
+    '画面状态': 'Screen state',
+    '多任务画面': 'Multitask artwork',
+    '最多 %d 帧 · 10 FPS': 'Up to %d frames · 10 FPS',
+    '默认画面最多 8 帧，其他位置最多 12 帧；固定 10 FPS。': 'Default artwork supports 8 frames; other slots support 12. Playback is fixed at 10 FPS.',
+    '默认显示': 'Default artwork',
+    '自定义素材 · %d 帧': 'Custom artwork · %d frames',
+    '点击修改可读取键盘画面，选择图片或 GIF。': 'Click Edit to read artwork information and choose an image or GIF.',
+    '只写入所选画面。开始上传后可能覆盖原素材；取消不保证恢复。': 'Only the selected slot is written. Uploading may overwrite its artwork; cancellation does not guarantee recovery.',
+    '此位置上次写入未确认，请重新读取后核对。': 'The last write to this slot was not confirmed. Read it again to verify.',
+    '请先读取当前素材位置。': 'Read the current artwork slot first.',
+    '已读取当前设置：键盘素材信息。': 'Keyboard artwork information read.',
+    '键盘当前素材已变化': 'Keyboard artwork has changed',
+    '键盘内容与开始编辑时不同，草稿已保留。确认后仍会重新核对。': 'The keyboard has changed since editing began. Your draft is retained. It will be checked again after confirmation.',
+    '高级动作绑定': 'Advanced action bindings',
+    '位置 %d': 'Position %d',
+    '位置 %d · 当前：%@': 'Position %d · Current: %@',
+    '未知绑定': 'Unknown binding',
+    '仅修改拨动时的动作，不切换实体档位。自定义绑定可能关闭自动批准。': 'Only actions triggered by moving the physical lever are changed. Custom bindings may disable automatic approval.',
+    '待机时间': 'Standby time',
+    '全局设置，应用到所有模式。': 'Global setting, applied to all modes.',
+    '%d 分钟': '%d minutes',
+    '待写入：': 'To write: ',
+    '重新读取': 'Read again',
+    '已保存并读回一致；断电保持性尚未验证。': 'Saved and verified by readback. Power-cycle persistence has not been tested.',
+    '已发出的修改可能生效，请重新读取后核对。': 'Changes already sent may have applied. Read again to verify.',
+    '写入后读回值不一致，请重新读取后核对。': 'Readback differs from the requested value. Read again to verify.',
+    '键盘已确认切换到 Mode %d。': 'The keyboard confirmed Mode %d.',
+    '只切换工作模式，不保存其他组件。': 'Only switches the working mode; other components are not saved.',
+    '浏览模式不会改变键盘。点击修改可设置全局待机时间；切换模式使用底部按钮。': 'Browsing modes does not change the keyboard. Click Edit to set global standby time; use the bottom button to switch modes.',
+    '请在当前组件右侧读取并写入键盘。': 'Read and write this component in the right-hand editor.',
+    '转写内容尚未完整确认，已保留供核对，未自动粘贴。': 'The full transcription is not verified. It was kept for review and was not pasted automatically.',
+    '请核对转写内容': 'Review transcription',
+    '文字已保留在语音设置中': 'The text is kept in voice settings.',
+    '识别尚未确认完整内容。请结合此前内容核对并补全后复制，不会自动粘贴。': 'The full transcription is not verified. Compare it with the earlier text and complete it before copying. It will not be pasted automatically.',
+    '此前识别的内容': 'Earlier recognized text',
+    '待核对的转写': 'Transcription to review',
+    '复制核对后的文字': 'Copy reviewed text',
+    '当前配置已核对一致，无需写入。': 'The current configuration matches. No write is needed.',
+    '已确认': 'Verified',
+    '当前改动尚未生效，写入键盘后启用。': 'These changes are not active yet. Write to keyboard to apply them.',
+    '写入成功': 'Written to keyboard',
+    '完成编辑': 'Finish editing',
+    '当前配置已核对并生效。': 'The current configuration is verified and active.',
+    '当前按键已写入键盘。': 'This key has been written to the keyboard.',
+    '当前语音设置已确认生效。': 'The current voice settings are verified and active.',
+    '当前系统听写设置已确认。': 'The current system Dictation settings are verified.',
+    '已写入当前模式的灯条修改。': 'This mode’s lighting changes have been written.',
+    '本模式的灯效修改已写入；其他模式的灯效草稿保留。': 'This mode’s lighting changes have been written. Other modes’ lighting drafts are retained.',
+    '全局亮度修改已对全部模式生效。': 'Global brightness changes now apply to all modes.',
+    '部分修改可能已生效，草稿与待确认标记已保留；请重新核对后写入。': 'Some changes may have applied. Drafts and unconfirmed markers are retained; verify again before writing.',
+    '灯光修改请在画布选中灯条，点击“修改”后使用底部“写入键盘”。': 'To edit lighting, select the light bar on the canvas, click Edit, then use Write to keyboard at the bottom.',
+    '默认 Fn/Globe，可修改为其他快捷键，适用于豆包、Typeless 等输入法。': 'Defaults to Fn/Globe. You can choose another shortcut for Doubao, Typeless, or another input app.',
+    '原普通键位（只读）': 'Underlying binding (read-only)',
+    '旧固件无法确认 Consumer 系统听写，本次未写入；请保留原方案或使用受支持的普通快捷键。': 'This older firmware cannot confirm Consumer Dictation. Nothing was written; keep the existing scheme or choose a supported keyboard shortcut.',
+    '撤销此键草稿': "Discard this key's draft",
+    'AhaType 云端转写': 'AhaType cloud transcription',
+    'App 原生转写（旧方案）': 'App transcription (legacy)',
+    '出厂默认：键盘发送 Consumer 事件，由 macOS 系统听写处理。需在系统中启用听写。': 'Factory default: the keyboard sends Consumer events for macOS Dictation. Enable Dictation in system settings.',
+    'Mac 识别语音，AhaType 云端整理文字后回填。需要登录、开启 AhaType，并保持客户端运行。': 'Your Mac recognizes speech; AhaType refines the text in the cloud and inserts it. Sign in, enable AhaType, and keep the client running.',
+    '适用于豆包、Typeless 等输入法；请与目标软件的快捷键设置一致。Fn/Globe 可在此选择。': 'For Doubao, Typeless and other input tools. Match the shortcut configured in that app. Fn/Globe is also available here.',
+    '仅修改当前模式键位；退出 Consumer 会全局生效，其他模式改发各自已保存的普通键位。': "Only this mode's binding changes. Disabling Consumer affects all modes; other modes send their existing ordinary bindings.",
+    '键盘当前：系统听写（Consumer，全局）': 'Keyboard: system Dictation (Consumer, global)',
+    '键盘当前：普通键绑定': 'Keyboard: ordinary key bindings',
+    '当前键盘已退出系统听写，此固件暂不支持客户端一键恢复。': 'The keyboard has left system Dictation. This firmware cannot restore it from the client.',
+    '当前保留旧版 App 原生转写，保存新选择前行为不变。': 'Legacy App transcription remains active until you save a new choice.',
+    '快捷键类型': 'Shortcut type',
+    '普通组合键': 'Keyboard shortcut',
+    'Fn/Globe 通过 F19 和客户端桥接，需要保持客户端运行。': 'Fn/Globe uses F19 and a client bridge. Keep the client running.',
+    '在目标输入法中启用 Fn/Globe 语音快捷键，并保持 Studio 运行。': 'Enable the Fn/Globe voice shortcut in your input method and keep Studio running.',
+    '按住 Fn/Globe，松手结束': 'Hold Fn/Globe and release to stop',
+    'Studio 将 F19 的按下和松开转为 Fn/Globe，不需要另设长按绑定。': 'Studio translates F19 press and release into Fn/Globe. No separate long-press binding is needed.',
+    '不支持独立长按绑定': 'Separate long-press binding unavailable',
+    '当前按键协议只写入一组绑定。按住同一个键与为长按设置不同动作是两种功能。': 'The current key protocol stores one binding. Holding that key is different from assigning a separate long-press action.',
+    '上次语音切换未确认，部分设置可能已生效；请暂缓使用语音键，重新读取并保存核对。': 'The last voice change is unconfirmed and may have partially applied. Pause voice-key use, then read and save again to verify.',
+    '退出系统听写将全局生效': 'Leaving system Dictation affects all modes',
+    '核对语音设置': 'Verify voice settings',
+    '确认全局退出，仅修改当前键位': 'Disable globally; change only this binding',
+    '确认核对并保存当前键位': 'Verify and save this binding',
+    '已读取当前设置：Consumer（系统听写）': 'Current settings: Consumer (system Dictation)',
+    '未启用 Consumer，当前为普通键绑定': 'Consumer is not active; ordinary binding in use',
+    '请先开启 AhaType 总开关，再保存当前模式的云端整理方案。': "Enable AhaType first, then save this mode's cloud refinement scheme.",
+    '请先松开语音键并结束正在进行的语音输入。退出 Consumer 将对全部模式生效；仅修改当前模式键位，其他模式改发各自原有普通键位，可能不再触发语音。当前固件不能从客户端一键恢复 Consumer。': "Release the voice key and stop voice input first. Disabling Consumer affects every mode. Only this mode's binding changes; other modes send their existing ordinary bindings, which may not start voice input. This firmware cannot restore Consumer from the client.",
+    '核对上次未确认的切换；仅修改当前模式的语音键，其他模式键位不变。': "Verify the last unconfirmed change. Only this mode's voice binding changes; other bindings stay as they are.",
+    '当前模式：%@，快捷键：%@': 'This mode: %@; shortcut: %@',
+    '已核对：全局退出 Consumer，仅当前模式键位改变；其他模式保留原普通键位。': "Verified: Consumer is disabled globally. Only this mode's binding changed; other modes keep their ordinary bindings.",
+    '已确认键盘当前的系统听写，本次未写入键位或描述。': "Confirmed the keyboard's current system Dictation. No bindings or labels were written.",
+    '语音配置无法校验，未启用本次改动；请重新读取并保存当前模式。': 'Voice settings could not be validated. These edits were not activated; read and save this mode again.',
+    '已启用的语音配置无法读取，App 语音接管已暂停；请重新读取并保存当前模式。': 'Applied voice settings could not be read. App voice routing is paused; read and save the current mode again.',
+    '保存后，当前模式的语音键由 App 在后台转写并回填。': "After saving, the App transcribes and inserts speech for this mode's voice key in the background.",
+    '仅保存当前模式的语音键；其他模式保持原方案。': "Save only this mode's voice key. Other modes keep their settings.",
+    '当前固件仍由系统听写预设接管；逐模式混用需固件支持，本次不改写或接管其他模式。': 'This firmware still uses the system dictation preset. Mixing schemes by mode requires firmware support; other modes will not be changed or taken over.',
+    '当前模式语音方案已启用，键位本次未写入；此前未确认的保存记录仍保留。': "This mode's voice scheme is active; no key binding was written. Earlier unconfirmed saves remain recorded.",
+    '此模式的语音方案已启用。': "This mode's voice scheme is active.",
+    '当前改动为草稿，保存此键后才启用。': 'These edits are a draft. Save this key to activate them.',
+    '上一段转写稍晚完成，已保留，可复制后自行粘贴。': 'The previous transcription finished later and was kept. Copy it to paste manually.',
+    '复制已完成的转写': 'Copy completed transcription',
+    '录音开始时确定是否使用 AhaType；本段录音不随之后的模式或开关变化。': 'Whether to use AhaType is set when recording starts. Later mode or toggle changes do not affect this recording.',
+    '直接发送所选快捷键；使用 Fn/Globe 请选对应预设。': 'Send the selected shortcut directly. For Fn/Globe, choose its preset.',
+    '当前模式没有 App 语音路由。Fn 请选 Fn/Globe；自定义快捷键由键盘直接发送。': 'No App voice route is configured for this mode. Choose Fn/Globe for Fn; custom shortcuts are sent directly by the keyboard.',
+    '已读取当前设置：%@': 'Current settings: %@',
+    '尚未读取': 'Not read yet',
+    '正在处理当前组件，请完成或取消后再操作。': 'Finish or cancel the current operation before continuing.',
+    '未能取得键盘配置连接；未开始本次操作，已尝试交还后台。': 'Could not acquire the keyboard configuration connection. The operation did not start; returning it to the background was requested.',
+    '连接归属已改变，本次操作未确认。': 'Connection ownership changed. This operation is unconfirmed.',
+    '连接的键盘已改变，请重新读取后操作。': 'The connected keyboard changed. Read it again before continuing.',
+    '键盘连接已更新，本次操作未确认；已发出的修改可能生效。': 'The keyboard connection changed. This operation is unconfirmed; changes already sent may have taken effect.',
+    '键盘当前值已变化': 'The keyboard value has changed',
+    '确认修改': 'Confirm change',
+    '采用这次读回值': 'Use this readback',
+    '键盘当前：': 'Keyboard value: ',
+    '准备修改为：': 'Change to: ',
+    '键盘读回': 'Keyboard readback',
+    '这是上次读取的设备值；保存前会重新核对。': 'This is the last readback. It will be checked again before saving.',
+    '此动作无法在当前编辑器中完整表示，保持只读。': 'This action cannot be fully represented in this editor and remains read only.',
+    '上次保存未确认，已发出的修改可能生效；请重新读取并核对。': 'The previous save is unconfirmed. Changes already sent may have taken effect; read again and check.',
+    '重新读取此键': 'Read this key again',
+    '编辑草稿时后台保持连接；读写期间自动批准可能短暂不可用。': 'The background connection remains active while editing drafts. Automatic approval may be briefly unavailable during reads and writes.',
+    '草稿与读回值一致，本次未写入；此前未确认的保存记录仍保留。': 'The draft matches the readback. Nothing was written; earlier unconfirmed saves remain recorded.',
+    '已保存并读回一致': 'Saved and readback matches',
+    '已采用这次读回值，未写入键盘。': 'Adopted this readback. Nothing was written to the keyboard.',
+    '保存此键': 'Save this key',
+    '保存前会重新读取并核对，只修改当前选中的按键。': 'Read and check again before saving. Only the selected key will change.',
+    '亮度保存尚未确认；已发出的更改可能生效。请重新读取，再明确保存核对。': 'Brightness saving is unconfirmed; changes already sent may have taken effect. Read again, then explicitly save and verify.',
+    '%@ · %@：灯效保存尚未确认；请重新读取，再明确保存核对。': '%@ · %@: lighting saving is unconfirmed. Read again, then explicitly save and verify.',
+    '临时预览请求已接受，未保存。固件预览时长约 10 秒，实际显示请在键盘上确认。': 'Temporary preview accepted, without saving. Firmware previews last about 10 seconds; check the actual display on the keyboard.',
+    '亮度已保存并读回一致；断电保持性仍需验证。': 'Brightness saved and readback matches; power-cycle persistence still needs verification.',
+    '%@ · %@：灯效已保存并读回一致；断电保持性仍需验证。': '%@ · %@: lighting saved and readback matches; power-cycle persistence still needs verification.',
+    '灯效总览回复不完整，未确认完整结果，请重新读取。': 'The lighting overview reply is incomplete. Read it again to confirm all settings.',
+    '当前固件不支持完整灯效读回。': 'This firmware does not support complete lighting readback.',
+    '键盘拒绝了灯效总览读取，请重新读取。': 'The keyboard rejected the lighting overview request. Read it again.',
+    '四模式灯效总览': 'Lighting overview for all modes',
+    '读取全部 36 项灯效（只读）': 'Read all 36 lighting settings (read only)',
+    '正在读取灯效总览…': 'Reading lighting overview…',
+    '只读取键盘保存值，不切换工作模式、不播放灯效，也不覆盖草稿。未知灯效保持只读。': 'Reads saved values without switching modes, playing effects or replacing drafts. Unknown effects remain read only.',
+    '已读取当前设置：四个模式共 36 项灯效，未写入键盘。': 'Read 36 lighting settings across four modes. Nothing was written to the keyboard.',
+    '上次素材上传未确认完成。请重新连接并读取；若读取被拒绝，请正常重启键盘。原素材不保证恢复。': 'The previous resource upload was not confirmed. Reconnect and read back; if rejected, restart the keyboard normally. The original resource may not be recoverable.',
+    '键盘仍有未完成的素材上传。请正常重启键盘，重新连接并读取显示信息后再试。': 'The keyboard still has an unfinished resource upload. Restart the keyboard normally, reconnect and read display information before trying again.',
     "USB 接口": "USB Interface",
     "USB HID 写入失败（%d）": "USB HID write failed (%d)",
     "USB HID 有线配置通道已断开，配置写入回退 BLE": "USB HID configuration disconnected; configuration writes fell back to BLE",
@@ -116,6 +556,7 @@ TRANSLATIONS = {
     "AhaType 未注册登录": "AhaType Not Logged In",
     "AhaType 状态": "AhaType Status",
     "AhaType 服务已到期，直接写入原始转写。": "AhaType service period ended; writing raw transcript directly.",
+    "AhaType 订阅已过期，请续费后重试。": "AhaType subscription expired. Renew it and try again.",
     "AhaType 登录已过期，直接写入原始转写。": "AhaType login expired; writing raw transcript directly.",
     "AhaType 无法识别登录有效期，直接写入原始转写。请重新登录或更新客户端。": "AhaType could not read the login expiry; writing raw transcript directly. Please log in again or update the app.",
     "AhaType 已开启，但无法识别登录有效期。": "AhaType is on but the login expiry could not be read.",
@@ -400,7 +841,7 @@ TRANSLATIONS = {
     "在「隐私与安全性 > 蓝牙」中允许 AhaKey Studio 使用蓝牙。": "Allow AhaKey Studio to use Bluetooth in “Privacy & Security > Bluetooth”.",
     "在系统设置 > Siri 与聚焦里开启 Siri。": "Turn on Siri in System Settings > Siri & Spotlight.",
     "在系统设置 > 键盘 > 听写里开启听写。": "Turn on Dictation in System Settings > Keyboard > Dictation.",
-    "在系统设置中修改权限后，需重启本应用，检测才会与系统一致。": "After changing permissions in System Settings, restart this app for detection to match the system state.",
+    "权限状态会自动刷新；仍无法使用时，可尝试重启应用。": "Permissions refresh automatically. If a feature still does not work, you can try restarting the app.",
     "在这台 Mac 上设置 AhaKey": "Set Up AhaKey on This Mac",
     "备份 %@ 失败：%@": "Backup of %@ failed: %@",
     "复制全部": "Copy All",
@@ -432,7 +873,7 @@ TRANSLATIONS = {
     "实时档位": "Real-time gear",
     "实验功能": "Experimental",
     "密码": "Password",
-    "将先退出本应用，再自动重新打开。重新打开后「重新检查权限」会读取最新系统状态。": "This app will quit first, then automatically reopen. After reopening, “Recheck Permissions” will read the latest system state.",
+    "将先退出本应用，再自动重新打开。权限状态也可自动刷新或手动重新检查。": "The app will quit and reopen. Permissions can also refresh automatically or be rechecked manually.",
     "尚无记录。触发 Codex 后应在此追加 JSON 行。若终端 Codex 有记录、Codex 客户端没有记录，说明客户端未加载当前 `~/.codex/config.toml` hook，通常需要重启 Codex 客户端/新开终端后再测。": "No records yet. JSON lines should be appended here after triggering Codex. If Codex in the terminal has records but the Codex client does not, the client has not loaded the current `~/.codex/config.toml` hook; usually you need to restart the Codex client or open a new terminal and test again.",
     "尚未查询": "Not queried yet",
     "尚未检查权限。": "Permissions not checked yet.",
@@ -587,6 +1028,7 @@ TRANSLATIONS = {
     "按住": "Hold",
     "按住录音，松手即发送": "Hold to record, release to send",
     "按住键盘录音键不松手开始录音，松手后直接将 ASR 结果写入，响应更快。": "Hold the keyboard record key to start recording; releasing writes the ASR result directly for faster response.",
+    "按住语音键录音。松手后按下方设置整理并写入。": "Hold the voice key to record. Release to apply the setting below and insert the text.",
     "按季订阅": "Quarterly Subscription",
     "按年订阅": "Yearly Subscription",
     "按月订阅": "Monthly Subscription",
@@ -939,7 +1381,7 @@ TRANSLATIONS = {
     "返回": "Back",
     "还没有选择图片": "No image selected yet",
     "还缺%@权限。请先在系统设置里打开后，再按一次语音键。": "Missing %@ permission. Please enable it in System Settings, then press the voice key again.",
-    "还缺系统权限：请为 AhaKey Studio 打开“输入监控”和“辅助功能”，授权后回到软件点“重新检查权限”。": "Still missing system permissions: please enable \"Input Monitoring\" and \"Accessibility\" for AhaKey Studio, then return to the app and tap \"Recheck Permissions\".",
+    "还缺系统权限：请为 AhaKey Studio 打开“输入监控”和“辅助功能”。授权状态会自动更新，也可点“重新检查权限”。": "Enable Input Monitoring and Accessibility for AhaKey Studio. Permission status updates automatically; you can also click Recheck Permissions.",
     "还缺苹果原生语音权限，请先打开麦克风、语音转写、Siri 与听写。": "Still missing Apple native voice permissions: please enable Microphone, Voice Transcription, Siri, and Dictation first.",
     "这会立即释放所有合盖运行断言和虚拟显示器。": "This will immediately release all lid-close running assertions and the virtual display.",
     "这里会显示实时识别或最近写入的内容。": "Live recognition or the most recently inserted text will appear here.",
@@ -1004,7 +1446,7 @@ TRANSLATIONS = {
     "需清除": "Needs Clear",
     "需要固件 v2+ 支持": "Requires firmware v2+ support",
     "需要重启": "Restart Required",
-    "需要重启以刷新权限": "Restart required to refresh permissions",
+    "重新启动应用": "Restart the app",
     "需要重置语音识别权限才能继续。点击「重置」后需重启应用才能重新授权。": "Voice recognition permission must be reset to continue. After tapping \"Reset\", the app must be restarted to re-authorize.",
     "需要重置麦克风权限才能重新授权。": "Microphone permission must be reset to re-authorize.",
     "预览到键盘": "Preview to Keyboard",
@@ -1235,9 +1677,20 @@ TRANSLATIONS.update({
     "选择 HEX…": "Choose HEX",
     "恢复内置 1.4.6": "Restore Bundled 1.4.6",
     "固件文件": "Firmware File",
-    "实体 KEY0 接在 PB0，不是 ROM BOOT 引脚；仅按 KEY0 通常无法进入烧录模式。": "Physical KEY0 is connected to PB0, not the ROM BOOT pin. Pressing KEY0 alone usually cannot enter flash mode.",
+    "已按连接缓存的HW1.0显示烧录步骤。HW2.0需同时按下语音键和电源键": "Flashing steps use the cached HW1.0 identity. HW2.0 requires holding both the voice key and the power key.",
+    "已按连接缓存的HW2.0显示烧录步骤。HW1.0仅需按下语音键": "Flashing steps use the cached HW2.0 identity. HW1.0 only requires holding the voice key.",
+    "按住语音键。": "Hold the voice key.",
+    "同时按住语音键和电源键。": "Hold both the voice key and the power key.",
+    "按住语音键后，接入支持数据传输的 USB 线供电。": "Hold the voice key, then connect a data-capable USB cable to supply power.",
+    "同时按住语音键和电源键后，接入支持数据传输的 USB 线供电。": "Hold both the voice and power keys, then connect a data-capable USB cable to supply power.",
+    "尚未读取到此设备的硬件版本。请先正常开机并连接键盘，点击“重新读取键盘”，读取后再按提示进入烧录模式。": "This device's hardware revision has not been read. Power on and connect the keyboard normally, click Read Keyboard Again, then follow the instructions to enter flashing mode.",
+    "180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。": "No CH582 ISP detected within 180 seconds. Check the USB data cable and repeat this device's flashing preparation steps.",
+    "等待 USB ISP（%@）：%@": "Waiting for USB ISP (%@): %@",
+    "等待 USB ISP：请按此设备的烧录准备步骤接入 USB。": "Waiting for USB ISP: connect USB according to this device's flashing preparation steps.",
     "进入 USB ISP": "Enter USB ISP",
-    "最长等待 60 秒；在检测和确认 CH582 之前不会擦除任何数据。": "Wait up to 60 seconds. No data is erased before CH582 is detected and confirmed.",
+    "最长等待 180 秒；在检测和确认 CH582 之前不会擦除任何数据。": "Wait up to 180 seconds. No data is erased before CH582 is detected and confirmed.",
+    '180 秒内未检测到 CH582 ISP。请检查 USB 数据线及按键供电顺序：HW1 按住语音键后接入 USB；HW2 同时按住语音键和电源键后接入 USB。': 'No CH582 ISP detected within 180 seconds. Check the USB data cable and power-on sequence: for HW1, hold the voice key before connecting USB; for HW2, hold both the voice and power keys before connecting USB.',
+    "重试烧录": "Retry Flashing",
     "请勿拔线、关闭窗口或退出 App。": "Do not unplug the device, close the window, or quit the app.",
     "烧录状态": "Flash Status",
     "烧录工具：wchisp 0.3.0 · GPL-2.0": "Flashing tool: wchisp 0.3.0 · GPL-2.0",
@@ -1539,6 +1992,154 @@ TRANSLATIONS.update({
     "移开光标即可收起": "Move cursor away to collapse",
 })
 
+# WS1/WS2 keyboard settings and transaction messages.
+TRANSLATIONS.update({
+    "键盘设置": "Keyboard Settings",
+    "键盘设置…": "Keyboard Settings…",
+    "关闭并回到画布": "Close and Return to Canvas",
+    "关闭并返回日常连接": "Close and Return to Daily Connection",
+    "打开和浏览不会保存。先读取键盘当前值，再明确应用；重新连接后需重新读取。": "Opening and browsing do not save changes. Read the keyboard first, then apply explicitly. Read again after reconnecting.",
+    "设置连接已就绪": "Settings connection ready",
+    "后台已连接，进入编辑后可读取和保存": "Background connected; enter editing to read and save",
+    "等待设置连接": "Waiting for settings connection",
+    "返回日常连接": "Return to Daily Connection",
+    "进入设置编辑": "Edit Keyboard Settings",
+    "按键": "Keys",
+    "实体拨杆": "Physical Lever",
+    "语音方案": "Voice",
+    "显示与灯光": "Display and Lighting",
+    "画布中的素材和预览仍保留。新固件的显示、灯光保存尚未适配完成，当前不能在此应用。": "Your canvas assets and previews are retained. Display and lighting saves for the new firmware are not available here yet.",
+    "旧版设备继续使用画布原有保存流程。": "Legacy devices continue using the canvas save workflow.",
+    "此设备支持分别确认按键、待机、拨杆与语音设置；未开放显示与灯光保存。": "This device supports confirmed key, standby, lever and voice settings. Display and lighting saves are not available yet.",
+    "这是旧版设备，请关闭此面板后使用画布原有保存流程。": "This is a legacy device. Close this panel and use the canvas save workflow.",
+    "读取当前项目后识别设备能力；未知设备不会开放新设置写入。": "Read a setting to identify device capabilities. New settings cannot be written to unknown devices.",
+    "未确认": "Not Confirmed",
+    "键盘当前模式：%@": "Current keyboard mode: %@",
+    "待切换模式": "Target Mode",
+    "请选择": "Select an Option",
+    "切换并核对模式": "Switch and Verify Mode",
+    "所选模式": "the selected mode",
+    "键盘已确认切换到 %@。": "The keyboard confirmed switching to %@.",
+    "切换未确认：%@": "Switch not confirmed: %@",
+    "只切换工作模式，不保存按键或显示配置；实体拨杆档位仍由键盘决定。": "Changes only the work mode, without saving keys or display settings. The physical keyboard still controls the lever position.",
+    "键盘当前待机时间": "Current Keyboard Standby Time",
+    "不自动待机": "Never Sleep",
+    "%@ 分钟": "%@ minutes",
+    "待应用设置": "Pending Setting",
+    "读取中…": "Reading…",
+    "读取当前待机": "Read Current Standby",
+    "应用中…": "Applying…",
+    "应用待机设置": "Apply Standby Setting",
+    "键盘已确认不自动待机。": "The keyboard confirmed that automatic standby is off.",
+    "键盘已确认待机时间为 %@ 分钟。": "The keyboard confirmed a standby time of %@ minutes.",
+    "设置未确认：%@；待应用选项已保留。": "Setting not confirmed: %@. Your pending selection is retained.",
+    "只修改待机时间，不覆盖键位、语音和显示配置。": "Changes only the standby time, without replacing keys, voice or display settings.",
+    "键盘待机设置": "Keyboard Standby Settings",
+    "模式": "Mode",
+    "键盘当前：%@": "Current keyboard value: %@",
+    "待应用描述（英文，最多 20 字节）": "Pending description (ASCII, up to 20 bytes)",
+    "动作与描述读回共占用 %@ / 64 字节": "Action and description readback uses %@ / 64 bytes",
+    "从画布载入此键草稿（不写入）": "Load This Key’s Canvas Draft (No Write)",
+    "已载入待应用草稿，键盘当前值未改变；核对后点击应用。": "The pending draft is loaded. The keyboard is unchanged; review it before applying.",
+    "处理中…": "Working…",
+    "读取当前按键": "Read Current Key",
+    "应用此键改动": "Apply This Key’s Changes",
+    "只编辑所选键，不切换模式或导入旧草稿。Voice 预设未移交时不能改其动作。超长或未知动作保持只读；失败可能已改变键盘临时值，不表示已回滚。保存后的断电保持性仍需验证。": "Edits only the selected key, without switching modes or importing old drafts. Voice actions cannot change while firmware presets own the key. Oversized or unknown actions stay read-only. A failed save may have changed temporary keyboard values; it does not mean rollback occurred. Power-cycle persistence still needs verification.",
+    "普通键 · 差量保存": "Individual Key Changes",
+    "无按键动作": "No Key Action",
+    "宏（%@ 步）": "Macro (%@ steps)",
+    "未识别宏，保留原数据": "Unrecognized macro; original data retained",
+    "未识别动作，保留原数据": "Unrecognized action; original data retained",
+    "无法显示，保留原描述": "Cannot display; original description retained",
+    "%@ · 描述 %@": "%@ · Description %@",
+    "超过固件读回容量，只读": "Exceeds firmware readback capacity; read-only",
+    "读取被拒绝（%@）": "Read rejected (%@)",
+    "格式未确认": "Format Not Confirmed",
+    "此键改动已保存并读回一致；断电保持性尚未验证。": "This key was saved and read back consistently. Power-cycle persistence is not yet verified.",
+    "设置未确认：%@；待应用改动已保留。": "Setting not confirmed: %@. Your pending changes are retained.",
+    "出厂自动": "Factory Auto",
+    "出厂手动": "Factory Manual",
+    "禁用": "Disabled",
+    "自定义": "Custom",
+    "位置 %@ · 键盘当前绑定": "Position %@ · Current Keyboard Binding",
+    "位置 %@ · 待应用": "Position %@ · Pending Binding",
+    "保留位置 %@ 的当前绑定": "Keep Position %@’s Current Binding",
+    "读取当前拨杆绑定": "Read Current Lever Bindings",
+    "应用两档绑定": "Apply Both Lever Bindings",
+    "两档绑定已读回一致；断电后的保存结果仍需重启验证。": "Both bindings match the readback. Persistence after power-off still needs verification.",
+    "绑定未确认：%@；待应用设置已保留。": "Bindings not confirmed: %@. Your pending settings are retained.",
+    "两档动作占用 %@ / 52 字节": "Both actions use %@ / 52 bytes",
+    "只自定义一边时，未明确设置的另一边默认禁用。可点“保留当前绑定”明确保留另一边。自定义动作只在实体拨动时执行；只有位置 1 的出厂自动绑定允许自动批准。": "When customizing only one side, the other side defaults to disabled unless explicitly set. Use “Keep Current Binding” to retain it. Custom actions run only when the physical lever moves; only the factory auto binding at position 1 permits automatic approval.",
+    "实体拨杆绑定": "Physical Lever Bindings",
+    "动作类型": "Action Type",
+    "当前宏包含无法表示的步骤，保留原始数据。": "This macro contains steps that cannot be represented. Original data is retained.",
+    "重新创建宏": "Create a New Macro",
+    "当前组合无法完整表示，保留原始数据。": "This shortcut cannot be fully represented. Original data is retained.",
+    "重新设置快捷键": "Set a New Shortcut",
+    "请设置有效快捷键，或检查宏中的按下/松开是否配对。": "Choose a valid shortcut, or check that macro key presses and releases are paired.",
+    "动作": "Action",
+    "添加按键步骤": "Add Key Step",
+    "添加全部松开": "Add Release All Keys",
+    "键盘当前语音：%@": "Current keyboard voice: %@",
+    "上次读取 Mode %@ · Voice：%@ / %@": "Last read Mode %@ · Voice: %@ / %@",
+    "读取四模式语音状态（只读）": "Read All Four Voice Modes (Read-Only)",
+    "明确切换到": "Explicitly Switch To",
+    "保留键盘当前方案": "Keep Current Keyboard Voice Setup",
+    "接管四个模式的 Voice 键…": "Take Over Voice in All Four Modes…",
+    "识别后的文字会发送给 AhaType 整理，需要已登录账号；云端可用性在实际转写时验证。": "Recognized text is sent to AhaType for editing. Sign-in is required; cloud availability is checked during actual transcription.",
+    "保持当前方案不会写入键盘。App 接管需要 App 运行以及麦克风、语音识别、输入监控和辅助功能权限。切换会覆盖四个模式的 Voice 绑定并关闭固件系统听写；当前固件不支持在客户端一键切回 Consumer。其他按键不变。": "Keeping the current setup does not write to the keyboard. App takeover requires the App to run, plus microphone, speech recognition, Input Monitoring and Accessibility permissions. Switching replaces all four Voice bindings and disables firmware system dictation. This firmware cannot switch back to Consumer through the client. Other keys are unchanged.",
+    "语音方案 · 显式接管": "Voice · Explicit Takeover",
+    "确认切换全部四个模式的 Voice？": "Switch Voice in All Four Modes?",
+    "确认切换至 %@": "Confirm Switch to %@",
+    "识别文字将发送给 AhaType 整理。": "Recognized text will be sent to AhaType for editing.",
+    "将先准备 App 语音与四个 Voice 绑定并读回，再关闭固件系统听写。当前固件不支持客户端一键恢复 Consumer。原 Voice 绑定会本地备份；失败可能已有部分变更。%@": "The App voice route and all four bindings will be prepared and read back before disabling firmware system dictation. This firmware cannot restore Consumer through the client. Original Voice bindings are backed up locally; a failure may leave partial changes.%@",
+    "固件平台未选择": "Firmware Platform Not Selected",
+    "固件 Windows 语音预设": "Firmware Windows Voice Preset",
+    "固件 Mac 系统听写（Consumer）": "Firmware Mac System Dictation (Consumer)",
+    "桌面接管，四个 F18 绑定已确认": "Desktop takeover; all four F18 bindings confirmed",
+    "桌面接管，Voice 绑定未确认": "Desktop takeover; Voice bindings not confirmed",
+    "固件语音预设已跳过": "Firmware Voice Preset Skipped",
+    "键盘接管和四个触发绑定已读回确认。请在文本框短按开始、再次短按停止，验证实际语音输入；读回不能证明系统已转写。": "Keyboard takeover and all four trigger bindings were read back successfully. In a text field, tap to start, then tap again to stop and verify actual voice input. Readback does not prove transcription works.",
+    "切换未确认：%@；App 路由或键盘可能已有部分变更，请重新读取核对。": "Switch not confirmed: %@. The App route or keyboard may be partially changed; read again to check.",
+    "App 原生转写": "App Native Transcription",
+    "App 转写 + AhaType": "App Transcription + AhaType",
+    "请先登录 AhaType；有效账号及额度在实际转写时验证。": "Sign in to AhaType first. Account validity and quota are checked during actual transcription.",
+    "画布描述必须为英文字符，最多 20 字节；请修改后再载入。": "The canvas description must use ASCII and fit within 20 bytes. Edit it before loading.",
+    "画布动作无法完整保存和读回，请检查宏释放及动作容量。": "The canvas action cannot be saved and read back completely. Check macro releases and action capacity.",
+    "设备返回的模式无效。": "The device returned an invalid mode.",
+    "键盘读回为 Mode %@，未确认切换到 Mode %@。": "The keyboard returned Mode %@; switching to Mode %@ is not confirmed.",
+    "待机时间只支持 0、30、60、120 分钟。": "Standby supports only 0, 30, 60 or 120 minutes.",
+    "键盘读回 %@ 分钟，未确认设置为 %@ 分钟。": "The keyboard returned %@ minutes; setting %@ minutes is not confirmed.",
+    "拨杆绑定无效：两档动作合计最多 52 字节，宏必须松开所有按键。": "Invalid lever bindings: both actions may use up to 52 bytes total, and macros must release all keys.",
+    "键盘绑定已变化，请重新读取后编辑。": "Keyboard bindings changed. Read them again before editing.",
+    "保存后读回的绑定不一致，设置未确认。": "Saved bindings do not match the readback. The setting is not confirmed.",
+    "当前蓝牙命令最多发送 %@ 字节，请缩短动作或重新连接。": "This Bluetooth command supports up to %@ bytes. Shorten the action or reconnect.",
+    "键位无法安全保存：请检查动作、宏释放、20 字节英文描述及读回容量。": "This key cannot be saved safely. Check the action, macro releases, 20-byte ASCII description and readback capacity.",
+    "键盘该键已变化，请重新读取后编辑。": "This keyboard key changed. Read it again before editing.",
+    "保存后键位读回不一致，设置未确认。": "Saved key settings do not match the readback. The setting is not confirmed.",
+    "Voice 键仍由固件平台预设接管；完成语音接管前不能修改其动作。": "Firmware platform presets still own Voice. Complete voice takeover before changing its action.",
+    "四个模式的 Voice 绑定尚未完整确认，不能接管。": "Voice bindings for all four modes are not fully confirmed; takeover is unavailable.",
+    "语音预设或 Voice 绑定已变化，请重新读取。": "The voice preset or Voice bindings changed. Read them again.",
+    "Voice 绑定读回不一致，未完成接管。": "Voice bindings do not match the readback. Takeover is incomplete.",
+    "语音所有权读回不一致，接管结果未确认。": "Voice ownership does not match the readback. Takeover is not confirmed.",
+    "请先完成 App 语音权限设置，并结束当前录音。": "Complete App voice permissions and finish the current recording first."
+})
+
+TRANSLATIONS.update({
+    "\u53d6\u6d88\u5f53\u524d\u64cd\u4f5c": "Cancel Current Operation",
+    "\u53d6\u6d88\u540e\u9700\u91cd\u65b0\u8fde\u63a5\u5e76\u8bfb\u53d6\uff1b\u5df2\u53d1\u51fa\u7684\u66f4\u6539\u53ef\u80fd\u5df2\u751f\u6548\uff0c\u8349\u7a3f\u4ecd\u4fdd\u7559\u3002": "Reconnect and read again after cancelling. Changes already sent may have taken effect; your draft is retained."
+})
+
+TRANSLATIONS.update({"\u64cd\u4f5c\u5df2\u53d6\u6d88\uff1b\u5df2\u53d1\u51fa\u7684\u66f4\u6539\u53ef\u80fd\u5df2\u751f\u6548\uff0c\u8bf7\u91cd\u65b0\u8fde\u63a5\u5e76\u8bfb\u53d6\u3002": "Operation cancelled. Changes already sent may have taken effect; reconnect and read again."})
+
+TRANSLATIONS.update({
+    "\u8bfb\u53d6\u663e\u793a\u4fe1\u606f\uff08\u53ea\u8bfb\uff09": "Read Display Information (Read-Only)",
+    "\u53ea\u8bfb\u53d6\u4eae\u5ea6\u548c\u8d44\u6e90\u5143\u6570\u636e\uff0c\u4e0d\u4e0a\u4f20\u3001\u6e05\u7a7a\u6216\u4fdd\u5b58\u3002\u5143\u6570\u636e\u4e0d\u7b49\u4e8e\u5b9e\u9645\u56fe\u50cf\u5185\u5bb9\u6821\u9a8c\u3002": "Reads brightness and resource metadata only, without uploading, clearing or saving. Metadata is not a verification of actual image contents.",
+    "\u952e\u76d8\u62a5\u544a\u4eae\u5ea6\uff1a%@%%": "Keyboard-reported brightness: %@%%",
+    "\u952e\u76d8\u62a5\u544a\u6709\u6548\u7684\u81ea\u5b9a\u4e49\u7d20\u6750\uff1a%@ / 19": "Keyboard reports valid custom resources: %@ / 19",
+    "\u5f53\u524d\u56fa\u4ef6\u672a\u63d0\u4f9b WS3 \u663e\u793a\u8bfb\u56de\uff0c\u672a\u4fee\u6539\u952e\u76d8\u663e\u793a\u914d\u7f6e\u3002": "This firmware does not provide WS3 display readback. The keyboard display configuration was not changed."
+})
+
 ZH_OVERRIDES = {
     "Breathing": "呼吸",
     "Close": "关闭",
@@ -1546,6 +2147,653 @@ ZH_OVERRIDES = {
     "Solid": "常亮"
 }
 
+
+# WS3 CP2 display preview and confirmed item saves.
+TRANSLATIONS.update({
+    "显示设置超出当前固件支持范围。": "The display setting is outside this firmware’s supported range.",
+    "键盘当前显示设置已变化，请重新读取后再应用。": "The keyboard display setting has changed. Read it again before applying.",
+    "显示设置读回不一致，未确认保存；已发出的更改可能已生效。": "Display readback does not match. Save is unconfirmed; changes already sent may have taken effect.",
+    "读取不会保存。预览和保存只在本次连接读回确认后开放。素材上传、清空和恢复仍未开放。": "Reading does not save. Preview and save require verified readback on this connection. Resource upload, clearing and restore are not available yet.",
+    "全局灯光亮度": "Global Light Brightness",
+    "预览亮度（10 秒）": "Preview Brightness (10 Seconds)",
+    "保存亮度并核对": "Save and Verify Brightness",
+    "预览请求已接受，未保存；键盘将在约 10 秒后结束预览，实际显示请在键盘上确认。": "Preview request accepted without saving. The keyboard ends preview after about 10 seconds; check the result on the keyboard.",
+    "此项已保存并读回一致；断电保持性仍需验证。": "This item was saved and read back consistently. Power-cycle persistence still needs verification.",
+    "单任务模式灯效": "Single-Task Mode Light Effect",
+    "工作状态": "Workflow State",
+    "键盘当前灯效：%@": "Current Keyboard Light Effect: %@",
+    "未知灯效 %@（只读）": "Unknown Effect %@ (Read-Only)",
+    "读取此模式状态灯效": "Read This Mode and State’s Effect",
+    "待保存灯效": "Pending Light Effect",
+    "预览灯效（10 秒）": "Preview Light Effect (10 Seconds)",
+    "保存此灯效并核对": "Save and Verify This Effect",
+    "灯效保存只修改所选模式与状态，不会立即播放或切换工作模式。熄灭可以保存，不支持预览。": "Saving an effect changes only the selected mode and state. It does not immediately play the effect or switch modes. Off can be saved but cannot be previewed.",
+    "停止临时预览": "Stop Temporary Preview",
+    "停止预览请求已接受，未修改保存配置。": "Stop preview request accepted. Saved settings are unchanged.",
+    "元数据不等于实际图像内容校验。保存失败或取消不代表回滚；重新连接后须重新读取。": "Metadata does not verify image contents. Failed or cancelled saves do not imply rollback; read again after reconnecting.",
+    "此设备支持分别确认按键、待机、拨杆与语音设置；显示与灯光需单独读回确认，素材写入未开放。": "This device supports confirmed keys, standby, lever and voice settings. Display and lighting require separate verified readback; resource writes are unavailable."
+})
+
+
+# Bounded pending BLE connections and manual pairing recovery.
+TRANSLATIONS.update({
+    "连接等待超时": "Connection Attempt Timed Out",
+    "等待系统配对": "Waiting for System Pairing",
+    "新设备连接等待超时，已取消待连接请求并暂停自动重试；请先在 macOS 蓝牙中完成配对，再点击连接设备。": "The new device connection timed out. The pending request was cancelled and automatic retries paused. Pair in macOS Bluetooth first, then click Connect Device.",
+    "新设备连接未完成，已暂停自动重试。请先在 macOS 蓝牙设置完成配对，再点击连接设备。": "The new device connection did not complete. Automatic retries are paused. Pair in macOS Bluetooth settings first, then click Connect Device."
+})
+
+
+TRANSLATIONS.update({
+    "任务概览": "Task overview",
+    "查看后台收到的会话任务；此处不会开启键盘多任务显示。": "View observed session tasks. This does not enable multi-task display on the keyboard.",
+    "读取当前任务（只读）": "Read current tasks (read-only)",
+    "键盘未连接，旧任务已清除。": "Keyboard disconnected. Previous tasks have been cleared.",
+    "尚未收到可识别的任务会话。": "No identifiable task sessions received yet.",
+    "位置 %d · %@ · %@": "Slot %d · %@ · %@",
+    "本次连接有新任务事件因位置占满而未纳入；列表可能不完整。": "Some task events were omitted because all slots were occupied during this connection. This list may be incomplete.",
+    "以上为读取时的快照；任务变化后请重新读取。": "Snapshot at the time of reading. Read again after tasks change.",
+    "未获得任务信息，请确认后台已更新并运行后重试。": "Task information unavailable. Update and start the background service, then retry.",
+    "请先返回日常连接，再读取后台任务。": "Return to the daily connection before reading background tasks.",
+    "进行中": "Running",
+    "等待处理": "Waiting",
+    "已完成": "Done"
+})
+
+TRANSLATIONS.update({
+    "请先连接键盘并返回日常连接。": "Connect the keyboard and return to the daily connection first.",
+    "键盘正在处理请求，请稍后重试。": "The keyboard is processing a request. Try again shortly.",
+    "此固件尚未确认支持新的显示方式，未切换。": "This firmware has not been verified to support the new display modes. No mode switch was sent.",
+    "连接已变化，显示请求未确认，请重新读取并应用。": "The connection changed. Read again and reapply the unconfirmed display request.",
+    "显示请求未确认；已发出的更改可能已生效，请重新读取并应用。": "Display request unconfirmed. Changes already sent may have taken effect; read again and reapply.",
+    "显示请求超时，已停止同步；请重新连接后再试。": "The display request timed out and sync stopped. Reconnect and try again.",
+    "读取不会切换显示；新的显示方式需要明确选择并应用。": "Reading does not change the display. Explicitly select and apply a new display mode.",
+    "显示方式": "Display mode",
+    "单任务": "Single task",
+    "多任务": "Multiple tasks",
+    "处理中…": "Processing…",
+    "应用显示方式": "Apply display mode",
+    "显示方式请求已接受；任务从新事件开始同步，实际画面请在键盘上确认。": "Display mode request accepted. Tasks will sync from new events; verify the actual display on the keyboard.",
+    "本次连接已请求：%@": "Requested for this connection: %@",
+    "当前连接尚未设置显示方式。": "No display mode has been requested for this connection.",
+    "正在应用显示方式，请稍后重新读取。": "Applying display mode. Read again shortly.",
+    "后台尚不支持设置显示方式，请更新并重启后台。": "Update and restart the background service to set display modes.",
+    "仅作用于当前连接，断线后需重新应用。多任务只显示能识别会话的任务；旧版事件请使用单任务模式。": "Applies to this connection only; reapply after disconnecting. Multiple tasks require identifiable sessions. Use single task for older events."
+})
+
+TRANSLATIONS.update({"显示方式尚未读取。": "Display mode has not been read yet."})
+
+TRANSLATIONS.update({'正在校验安装包…': 'Verifying installer…', '正在下载更新…': 'Downloading update…', '安装更新': 'Install update', '打开文件位置': 'Show in Finder', '下载更新': 'Download update', '重试检查': 'Check again', '下载完成。点击安装，按提示将应用拖入“应用程序”。': 'Download complete. Click Install, then drag the app to Applications.', '无法打开安装包，请打开文件所在位置后手动安装。': 'Could not open the installer. Show it in Finder to install manually.', '登录已失效，请重新登录。': 'Your session has expired. Please sign in again.', '请先登录。': 'Please sign in first.'})
+
+TRANSLATIONS.update({'上传到这个素材位置？': 'Upload to this resource slot?',
+ '上传后素材元数据不一致，未确认成功，请重新连接并读取。': 'Resource metadata did not match after upload. Reconnect and read '
+                                'again.',
+ '上传并核对素材': 'Upload and verify resource',
+ '上传并覆盖此位置': 'Upload and replace this slot',
+ '只上传所选位置，不修改其他设置。预览为首帧；上传后仍需在键盘确认实际显示。中断不代表恢复原素材。': 'Only the selected slot is uploaded. Preview '
+                                                     'shows the first frame; confirm the image on '
+                                                     'the keyboard. Interrupting does not restore '
+                                                     'the previous resource.',
+ '已确认 %d / %d 个分块；完成后还会核对元数据。': 'Acknowledged %d / %d chunks; metadata is checked afterward.',
+ '帧': 'frames',
+ '开始上传后可能覆盖原素材；失败或取消不保证回滚。其他素材和键位不变。': 'Uploading may replace the previous resource. Failure or '
+                                       'cancellation does not guarantee rollback. Other resources '
+                                       'and key bindings are unchanged.',
+ '当前蓝牙通道不能发送素材分块，请重新连接。': 'The Bluetooth channel cannot send resource chunks. Reconnect and try '
+                          'again.',
+ '打开显示素材设置…': 'Open display resource settings…',
+ '新固件请在显示素材设置中选择位置并上传；画布草稿不会自动覆盖键盘素材。': 'For new firmware, choose a slot and upload in display '
+                                        'resource settings. Canvas drafts do not automatically '
+                                        'replace keyboard resources.',
+ '显示素材上传': 'Display resource upload',
+ '正在准备素材…': 'Preparing resource…',
+ '此位置最多 %d 帧；播放速度由当前固件固定为 10 帧/秒。': 'This slot supports up to %d frames. Current firmware plays at '
+                                    'a fixed 10 fps.',
+ '此素材位置最多支持 %d 帧，请缩短动画后重试。': 'This resource slot supports up to %d frames. Shorten the animation '
+                             'and try again.',
+ '此设备支持分别确认按键、待机、拨杆与语音设置；显示与灯光需单独读回确认，素材上传只修改明确选择的位置。': 'Confirm keys, standby, switch and voice '
+                                                        'settings separately. Read display '
+                                                        'settings first; resource uploads change '
+                                                        'only the selected slot.',
+ '素材上传回复无效，上传未确认。': 'Invalid resource upload reply; upload is unconfirmed.',
+ '素材上传完成，帧数、长度和 CRC 元数据已核对一致；请在键盘确认画面并验证重启保持。': 'Upload complete; frame count, length and CRC '
+                                                'metadata match. Confirm the image and restart '
+                                                'persistence on the keyboard.',
+ '素材上传未确认完成。已写入内容可能生效，请重新连接并读取；如仍不可读，请正常重启键盘。原素材不保证恢复。': 'Upload is unconfirmed. Written data may '
+                                                         'have taken effect. Reconnect and read '
+                                                         'again; restart the keyboard if needed. '
+                                                         'The previous resource may not be '
+                                                         'recoverable.',
+ '素材位置': 'Resource slot',
+ '素材格式无效，请重新选择图片或 GIF。': 'Invalid resource format. Choose an image or GIF again.',
+ '请在当前连接重新读取显示信息，再上传素材。': 'Read display information on this connection before uploading.',
+ '读取不会保存。预览和保存只在本次连接读回确认后开放。素材上传需单独选择并确认；清空和恢复仍未开放。': 'Reading does not save. Preview and save '
+                                                      'require readback on this connection. Choose '
+                                                      'and confirm resource uploads separately; '
+                                                      'clear and restore remain unavailable.',
+ '选择图片或 GIF…': 'Choose image or GIF…',
+ '键盘当前没有有效自定义素材，使用固件默认显示。': 'No valid custom resource is reported; firmware default display is '
+                            'used.',
+ '键盘当前：自定义素材，%d 帧。': 'Current keyboard resource: custom, %d frames.',
+ '键盘拒绝了素材请求，上传未完成。': 'The keyboard rejected the resource request. Upload is incomplete.',
+ '键盘素材已变化，请重新读取后再上传。': 'The keyboard resource changed. Read again before uploading.',
+ '默认画面': 'Default display'})
+
+TRANSLATIONS.update({'已重新读取此位置并核对元数据，未写入键盘。': 'Read and compared this slot again without writing to the keyboard.',
+ '恢复后的素材状态不一致，尚未确认成功；请重新连接并读取。': 'Resource status did not match after restoring. Reconnect and '
+                                 'read again.',
+ '恢复未确认完成。已发出的更改可能生效，请重新读取；原自定义素材不保证恢复。': 'Restoration is unconfirmed. Sent changes may have taken '
+                                          'effect; read again. The previous custom resource may '
+                                          'not be recoverable.',
+ '恢复此位置的默认显示…': 'Restore default display for this slot…',
+ '恢复这个位置的默认显示？': 'Restore default display for this slot?',
+ '所选文件与最近读回的素材元数据一致；实际画面仍需在键盘确认。': 'The selected file matches the latest resource metadata. '
+                                   'Confirm the actual image on the keyboard.',
+ '所选文件与最近读回的素材元数据不同；本次核对未更改键盘。': 'The selected file differs from the latest resource metadata. '
+                                 'This check did not change the keyboard.',
+ '核对只比较键盘最近读回的元数据，不会上传。恢复仅停用此处自定义素材，不能找回以前的图片或恢复其他设置。': 'Checking compares reported metadata '
+                                                        'without uploading. Restoring disables '
+                                                        'only this custom resource; it cannot '
+                                                        'recover previous images or reset other '
+                                                        'settings.',
+ '此位置仍在上传中，不能恢复默认显示。': 'This slot is still uploading and cannot be restored yet.',
+ '此位置已恢复默认显示，空素材标记读回一致；请在键盘确认实际显示。': 'Default display restored for this slot and the empty marker '
+                                     'confirmed. Check the actual display on the keyboard.',
+ '此位置未读到有效自定义素材；选择文件不会自动上传。': 'No valid custom resource was reported for this slot. Selecting a '
+                              'file does not upload it.',
+ '此位置的素材已变化，未执行恢复；请重新读取。': 'This resource changed. Nothing was restored; read again.',
+ '此位置的自定义图片将不再使用；失败不保证回滚。其他素材、按键和语音不变。': 'The custom image in this slot will no longer be used. '
+                                         'Failure does not guarantee rollback. Other resources, '
+                                         'keys and voice are unchanged.',
+ '确认恢复此位置': 'Restore this slot',
+ '素材读回无效，当前状态未确认。': 'Invalid resource readback; current status is unconfirmed.',
+ '请在当前连接重新读取完整显示信息。': 'Read all display information again on this connection.',
+ '读取不会保存。预览和保存只在本次连接读回确认后开放。素材上传与恢复默认需分别确认，仅作用于所选位置。': 'Reading does not save. Preview and save '
+                                                       'require readback on this connection. '
+                                                       'Upload and restore require separate '
+                                                       'confirmation and affect only the selected '
+                                                       'slot.',
+ '重新核对所选素材（只读）': 'Recheck selected resource (read-only)',
+ '键盘拒绝恢复默认显示，请重新读取后再试。': 'The keyboard rejected restoring the default display. Read again before '
+                         'retrying.'})
+
+TRANSLATIONS.update({'键盘当前：默认显示（无自定义素材）。': 'Current keyboard slot: default display (no custom resource).',
+ '键盘当前：素材上传中，暂不能恢复默认。': 'Current keyboard slot: upload in progress; restoring is unavailable.',
+ '键盘当前：自定义素材不可用，按固件规则回退显示。': 'The custom resource is unavailable; firmware fallback display is '
+                             'used.'})
+
+# Component lighting inspector
+TRANSLATIONS.update({'状态灯效': 'Status lighting',
+ '灯效': 'Effect',
+ '只保存当前模式的所选状态，不切换实体模式。': 'Save only the selected state in this mode. The keyboard mode does not change.',
+ '全局亮度': 'Global brightness',
+ '亮度对全部模式生效，单独保存，不会带存其他草稿。': 'Brightness affects all modes. Save it separately without saving other drafts.',
+ '四模式灯效总览（只读）': 'All-mode lighting overview (read-only)',
+ '四模式灯效总览': 'All-mode lighting overview',
+ '读取全部 36 项灯效': 'Read all 36 lighting settings',
+ '上次完整读回；不代表当前连接已确认。': 'Last complete reading; it does not verify the current connection.',
+ '状态': 'State',
+ '读取不会播放、保存或覆盖未保存的草稿。': 'Reading does not play effects, save settings, or replace unsaved drafts.',
+ '%@ · %@：保存尚未确认，请重新读取并保存核对。': '%1$@ · %2$@: save unconfirmed. Read and save again to verify.',
+ '正在核对键盘…': 'Verifying keyboard…',
+ '清除本地灯光草稿…': 'Clear local lighting drafts…',
+ '仅读取、保存或预览时临时连接；结束后交还后台。读回一致不代表已验证断电保持。': 'The app connects only to read, save, or preview, then returns control to '
+                                           'the background agent. Matching readback does not verify power-cycle '
+                                           'persistence.',
+ '采用键盘当前值': 'Use current keyboard value',
+ '%@\n键盘当前：%@\n你的草稿：%@\n确认后仍会重新读取并核对。': '%1$@\n'
+                                        'Keyboard: %2$@\n'
+                                        'Your draft: %3$@\n'
+                                        'The value will be read and checked again after confirmation.',
+ '清除本地灯光草稿和读回记录？': 'Clear local lighting drafts and readings?',
+ '清除本地灯光草稿': 'Clear local lighting drafts',
+ '清除全部模式的本地灯光草稿和读回记录，以便重新读取或更换键盘；不会修改键位、语音或键盘保存值。': 'Clear local lighting drafts and readings for all modes to read '
+                                                    'again or change keyboards. Bindings, voice settings, and saved '
+                                                    'keyboard values stay unchanged.',
+ '上次读回：%@': 'Last read: %@',
+ '读取': 'Read',
+ '未知灯效（只读）': 'Unknown effect (read-only)',
+ '采用键盘读回值': 'Use last-read keyboard value',
+ '预览（10 秒）': 'Preview (10 seconds)',
+ '保存亮度': 'Save brightness',
+ '保存灯效': 'Save effect',
+ '本项保存尚未确认，已发出的修改可能生效；请重新读取并核对保存。': 'This save is unconfirmed and may have applied. Read and save again to verify.',
+ '临时预览': 'Temporary preview',
+ '已读取当前设置，未写入键盘。': 'Read completed; nothing was written.',
+ '键盘当前值无法安全编辑，保持只读。': 'The current keyboard value cannot be edited safely and remains read-only.',
+ '已保存并读回一致；未修改其他灯效或按键。': 'Saved and read back successfully. Other lighting settings and keys were not changed.',
+ '与键盘当前值一致，本次未写入。': 'Matches the current keyboard value; nothing was written.',
+ '停止预览请求已接受，未保存设置。': 'Stop-preview request accepted. No settings were saved.',
+ '临时预览请求已接受，约 10 秒后恢复；未保存设置。': 'Preview request accepted; it expires in about 10 seconds. No settings were saved.',
+ '已读取当前设置：四模式全部灯效，未保存或播放。': 'All lighting settings in four modes were read. Nothing was saved or played.',
+ '本地灯光草稿已清除，请重新读取；未重置键盘，也不会撤销已发送的修改。': 'Local lighting drafts cleared. Read again. The keyboard was not reset, and '
+                                       'changes already sent were not undone.',
+ '%@：%@': '%@: %@',
+ '显示本地草稿或上次读回值；修改后需分别保存所选灯效和全局亮度。': 'Shows local drafts or last-read values. Save the selected effect and global '
+                                    'brightness separately.',
+ '未读取': 'Not read'})
+
+# Flat lighting choices and concise feedback
+TRANSLATIONS.update({'在键盘上预览 %@': 'Preview %@ on the keyboard', '读取键盘设置': 'Read keyboard settings', '未保存': 'Unsaved',
+ '保存结果待确认，请重新读取后保存。': 'Save unconfirmed. Read again, then save.',
+ '操作未完成，请重试。': 'Could not finish. Please try again.',
+ '选择灯效': 'Choose an effect',
+ '%@\n键盘当前：%@\n你的选择：%@': '%1$@\nKeyboard: %2$@\nYour selection: %3$@',
+ '放弃所有未保存的灯光修改？': 'Discard all unsaved lighting changes?',
+ '放弃灯光修改': 'Discard lighting changes',
+ '清除全部模式的本地灯光修改；已经写入键盘的更改不会撤销。': 'Discard local lighting changes in all modes. Changes already written to the keyboard '
+                                 'will not be undone.',
+ '预览 %@': 'Preview %@',
+ '全部模式': 'All modes',
+ '灯光亮度': 'Light brightness',
+ '亮度保存结果待确认，请重新读取后保存。': 'Brightness save unconfirmed. Read again, then save.',
+ '查看全部模式灯效': 'View lighting in all modes',
+ '%@ · %@：待确认': '%1$@ · %2$@: unconfirmed',
+ '放弃未保存的灯光修改…': 'Discard unsaved lighting changes…',
+ '预览': 'Preview',
+ '停止灯效预览': 'Stop lighting preview',
+ '已读取当前设置。': 'Current settings read.',
+ '已保存。': 'Saved.',
+ '已是当前设置。': 'Already matches the keyboard.',
+ '预览已停止。': 'Preview stopped.',
+ '已发送预览，约 10 秒后结束。': 'Preview sent. It ends in about 10 seconds.',
+ '已读取当前设置：全部灯效。': 'All lighting settings read.'})
+
+# Unified screen inspector
+TRANSLATIONS.update({'屏幕画面': 'Screen display', '图片与动图': 'Images & GIFs', '单任务画面': 'Single-task artwork', '多任务画面': 'Multi-task artwork', '画面范围': 'Artwork scope', '本次连接': 'This connection', '断线后需重新应用展示方式。': 'Reapply the display mode after reconnecting.', '显示最新任务状态': 'Show the latest task status', '同时追踪多个会话': 'Track multiple sessions', '识别 Terminal 或 iTerm 当前窗口与标签；无法唯一匹配会话时不突出显示。': 'Uses the selected Terminal or iTerm window and tab. Ambiguous sessions are not highlighted.', '优先显示当前聚焦的会话': 'Prioritize the currently focused session', '写入后启用跟随': 'Following starts after applying', '授权': 'Authorize', '需要辅助功能权限': 'Accessibility permission required', '需要终端读取权限': 'Terminal access required', '切换到 Terminal 或 iTerm 后跟随': 'Switch to Terminal or iTerm to follow', '暂未识别到当前会话': 'Current session not identified', '当前任务': 'Current tasks', '刷新任务（只读）': 'Refresh tasks (read-only)', '%@ · 会话 %d': '%1$@ · Session %2$d', '当前': 'Current', '部分任务未纳入显示': 'Some tasks are not shown', '暂无任务，可刷新查看': 'No tasks yet. Refresh to check.', '未能读取当前连接，请刷新后重试。': 'Could not read the current connection. Refresh and try again.', '键盘连接已改变，请重新读取后写入。': 'The keyboard connection changed. Read again before applying.', '画面尚未确认，请处理素材区的提示后重试。': 'Artwork is not confirmed. Resolve the message in the artwork section and try again.', '请更新并重启后台后重试。': 'Update and restart the background service, then try again.', '屏幕设置已更新，请在键盘上确认效果。': 'Screen settings updated. Check the result on the keyboard.', '已完成：%@。其余改动仍保留，请核对后重试。': 'Completed: %@. Other changes are retained. Check and retry.', '操作已停止，已发出的改动可能生效，请刷新核对。': 'Stopped. Changes already sent may have taken effect. Refresh to check.', '多任务画面为所有模式共用': 'Multi-task artwork is shared by all keyboard modes', '使用默认素材': 'Use default artwork', '选择默认素材，写入后生效。': 'Choose the default artwork; applying makes it effective.', '待恢复默认': 'Default pending', '已选择默认素材，写入后生效。': 'Default artwork selected. Apply to use it.', '默认素材（待写入）': 'Default artwork (pending)', '键盘：自定义素材 · %d 帧': 'Keyboard: custom artwork · %d frames', '键盘：默认素材': 'Keyboard: default artwork', '键盘素材暂不可用': 'Keyboard artwork unavailable', '此画面已恢复默认，请在键盘上确认效果。': 'Default artwork restored. Check the result on the keyboard.', '画面已写入，请在键盘上确认效果。': 'Artwork applied. Check the result on the keyboard.', '写入屏幕设置？': 'Apply screen settings?', '确认写入': 'Apply changes', '开始后可能覆盖原素材；失败或取消不保证恢复。其他模式草稿保留。': 'Starting may overwrite existing artwork. Failure or cancellation does not guarantee recovery. Drafts in other modes are retained.'})
+
+# Optional Codex setup; no Hook policy override
+TRANSLATIONS.update({'撤销默认素材选择': 'Undo default artwork selection',
+ '体验 Codex 自动批准？': 'Try automatic approval in Codex?',
+ '将默认权限设为请求批准。当前会话需在 Codex 中切换权限或新建会话；保留完全访问仍可正常执行。': 'Set the default to request approval. Change '
+                                                      'permissions in Codex or start a new session to use '
+                                                      'it. Keeping Full Access preserves normal execution.',
+ '保留当前权限': 'Keep current permissions',
+ '设置请求批准': 'Set request approval',
+ '已设置默认请求批准': 'Default set to request approval',
+ '当前会话请在 Codex 切换权限或新建会话': 'Change permissions in Codex or start a new session',
+ '未能修改 Codex 默认权限': 'Could not change Codex default permissions',
+ '原有权限保留，可在 Codex 中手动设置': 'Permissions unchanged. You can change them in Codex.',
+ 'Codex：设置请求批准…': 'Codex: Set request approval…',
+ 'Claude／Cursor 自动批准需要后台与 Hook。Codex 仅接管请求批准，完全访问保持原有执行方式；Kimi 原生版审批由自身管理。': 'Claude/Cursor automatic '
+                                                                             'approval requires the agent '
+                                                                             'and hooks. Codex only grants '
+                                                                             'native approval requests; Full '
+                                                                             'Access and native Kimi retain '
+                                                                             'their own behavior.',
+ '实体拨杆对 Claude／Cursor 与 Codex 的原生审批请求生效，与键盘 Mode 无关。Codex 完全访问和 Kimi 原生版仍由自身管理。': 'The physical switch '
+                                                                                  'applies to Claude/Cursor '
+                                                                                  'and native Codex approval '
+                                                                                  'requests, regardless of '
+                                                                                  'keyboard mode. Codex Full '
+                                                                                  'Access and native Kimi '
+                                                                                  'remain self-managed.',
+ 'Claude／Cursor 及 Codex 原生审批请求可随实体拨杆批准；Codex 完全访问及 Kimi 原生版保持原有行为。': 'The physical switch can grant '
+                                                                     'Claude/Cursor and native Codex '
+                                                                     'approval requests. Codex Full Access '
+                                                                     'and native Kimi keep their original '
+                                                                     'behavior.'})
+
+# Integration and explicit initialization-reset UI.
+TRANSLATIONS.update({'%d 键待核对': '%d keys awaiting comparison',
+ '上次恢复结果尚未核对，请先读取恢复状态。': 'The previous reset result is unverified. Read its status first.',
+ '准备好后，使用底部“写入键盘”；不会同时保存待机草稿。': 'When ready, use Write to Keyboard below. Pending sleep settings will not be '
+                                'saved at the same time.',
+ '将恢复所有模式的键位、语音路由、待机、拨杆与显示灯光，自定义画面将停止使用。本地草稿保留。请保持键盘 USB 供电；当前固件完成后暂不支持再次恢复。': 'This resets key bindings, '
+                                                                               'voice routes, sleep, switch '
+                                                                               'bindings, screen settings '
+                                                                               'and lighting across all '
+                                                                               'modes. Custom artwork will '
+                                                                               'stop being used. Local '
+                                                                               'drafts are kept. Keep USB '
+                                                                               'power connected. Current '
+                                                                               'firmware cannot repeat a '
+                                                                               'completed reset.',
+ '展示方式': 'Display mode',
+ '已连接键盘 USB 供电，并会保持连接': 'USB power is connected to the keyboard and will remain connected',
+ '当前固件不支持恢复初始化。': 'This firmware does not support initialization reset.',
+ '当前模式语音设置已确认生效，其他模式未修改。': 'Voice settings for this mode are confirmed. Other modes were not changed.',
+ '当前状态无法开始恢复，请读取并处理未完成提示。': 'A reset cannot start in this state. Read its status and address the unfinished '
+                            'operation.',
+ '恢复后的键位、语音路由、待机、拨杆和显示灯光已核对一致；断电保持仍待验证。本地草稿保留。': 'Key bindings, voice routes, sleep, switch bindings, screen '
+                                                 'settings and lighting match the expected defaults. '
+                                                 'Power-cycle persistence still needs verification. Local '
+                                                 'drafts are kept.',
+ '恢复尚未完成，请先读取状态，再明确选择是否重试。': 'The reset is unfinished. Read its status before explicitly choosing to retry.',
+ '恢复整把键盘的设置？': 'Reset settings for the entire keyboard?',
+ '恢复状态已变化，请重新读取后确认。': 'Reset status changed. Read it again before confirming.',
+ '恢复状态读回无效，请重新连接后核对。': 'Invalid reset status. Reconnect and check again.',
+ '恢复结果未确认，可能已执行；请重新连接并读取状态，不要重复恢复。': 'The reset result is unconfirmed and may have taken effect. Reconnect '
+                                     'and read its status; do not repeat the reset.',
+ '恢复键盘设置': 'Reset keyboard settings',
+ '本次选择恢复键盘设置': 'Reset keyboard settings with this submission',
+ '核对恢复后的设置': 'Verify settings after reset',
+ '正在恢复并核对设置，请保持 USB 供电。': 'Resetting and checking settings. Keep USB power connected.',
+ '正在核对恢复后的设置，本次不执行恢复。': 'Checking settings after reset. No reset is being performed.',
+ '此固件恢复完成后暂不支持再次发起；分模式语音设置仍可正常修改。': 'This firmware cannot repeat a completed reset. Per-mode voice settings '
+                                    'can still be changed.',
+ '此固件暂不支持再次恢复；分模式语音设置仍可反复修改。': 'This firmware cannot repeat the reset. Per-mode voice settings can still be '
+                               'changed repeatedly.',
+ '自定义画面将停止使用；键盘无法导出原素材。仅清除蓝牙配对请使用“忘记主机”，两者不同。': 'Custom artwork will stop being used, and original artwork '
+                                                'cannot be exported from the keyboard. Forget Host only '
+                                                'clears pairing and is a separate action.',
+ '请先确认恢复影响范围，本次尚未执行。': 'Confirm the reset scope first. No reset has been performed.',
+ '请连接键盘 USB 供电并确认后再恢复。': 'Connect USB power to the keyboard and confirm before resetting.',
+ '请重新读取恢复状态，不要直接重复恢复。': 'Read the reset status again instead of repeating the reset.',
+ '还有其他键盘的恢复结果待核对，请先完成核对。': 'Other keyboards have unverified reset results. Complete those checks first.',
+ '配置已成功写入键盘，并收到固件确认。': 'Settings were written to the keyboard and acknowledged by firmware.',
+ '重置整把键盘的键位、语音路由、待机、拨杆和显示灯光；本地草稿保留。': 'Reset key bindings, voice routes, sleep, switch bindings, screen '
+                                      'settings and lighting for the entire keyboard. Local drafts are kept.',
+ '键盘报告已恢复，但部分设置与预期默认值不同，请重新核对。': 'The keyboard reports a completed reset, but some settings differ from the '
+                                 'expected defaults. Check again.',
+ '键盘报告已恢复，但默认设置尚未完整核对。': 'The keyboard reports a completed reset, but the default settings are not fully '
+                         'verified.',
+ '键盘未接受本次恢复，请检查 USB 供电并重新读取状态。': 'The keyboard did not accept the reset. Check USB power and read its status '
+                                 'again.',
+ '尚未执行恢复': 'No reset has been performed',
+ '恢复尚在进行，请勿断电': 'Reset is in progress. Keep power connected',
+ '上次恢复未完成': 'The previous reset is unfinished',
+ '键盘报告恢复已完成': 'The keyboard reports a completed reset',
+ '暂时无法读取恢复记录': 'Reset record is temporarily unavailable',
+ '此固件不支持恢复初始化': 'This firmware does not support initialization reset',
+ 'AhaType 权益状态尚未确认，已写入原始转写。请刷新账户信息。': 'AhaType service entitlement is unconfirmed. The original transcript '
+                                      'was inserted. Refresh account information.',
+ 'Kimi 任务状态同步已配置。新进程的默认权限可随拨杆管理；已有会话的权限接管尚需单独核验，重新打开前请确认权限设置。': 'Kimi task status synchronization is '
+                                                                'configured. The switch can manage defaults '
+                                                                'for new processes. Control of existing '
+                                                                'sessions needs separate verification; check '
+                                                                'permission settings before reopening.'})
+
+TRANSLATIONS.update({
+    "请先停止录音或松开语音键，再恢复键盘设置。本次尚未执行。": "Stop recording or release the voice key before resetting keyboard settings. No reset has been performed.",
+})
+
+# Explicit four-mode voice bootstrap.
+TRANSLATIONS.update({'仅建立读到的方案，不同时保存当前按键草稿。使用底部“写入键盘”确认。': 'Only the scheme read from the keyboard is initialized. Current key '
+                                       'drafts are not saved at the same time. Confirm using Write to '
+                                       'Keyboard below.',
+ '先读取并确认四模式方案，再建立语音路由；不会使用默认键位覆盖未知动作。': 'Read and confirm the four-mode scheme before creating voice routes. '
+                                        'Unknown actions are not replaced with defaults.',
+ '分模式语音记录暂不可用': 'Per-mode voice records are unavailable',
+ '初始化后的四模式语音读回不一致，尚未确认成功。': 'The four voice routes do not match after initialization. Success is '
+                            'unconfirmed.',
+ '初始化四模式语音设置？': 'Initialize voice settings for all four modes?',
+ '四模式语音设置已变化，请重新读取方案后确认。': 'The four-mode voice settings changed. Read the scheme again before confirming.',
+ '四模式语音路由已建立并读回一致。按键草稿保留，请重新读取当前模式后编辑。': 'All four voice routes were created and verified. Key drafts are '
+                                         'kept. Read the current mode again before editing.',
+ '将按刚读取的方案建立四个模式的语音路由，不修改其他按键、画面或灯光，也不同时保存当前按键草稿。原有 Mac 系统听写会保留为四模式 Consumer；其他方案保留各模式读到的普通键位。': 'The scheme '
+                                                                                                 'just read '
+                                                                                                 'will '
+                                                                                                 'create '
+                                                                                                 'voice '
+                                                                                                 'routes for '
+                                                                                                 'all four '
+                                                                                                 'modes. '
+                                                                                                 'Other '
+                                                                                                 'keys, '
+                                                                                                 'artwork, '
+                                                                                                 'lighting '
+                                                                                                 'and '
+                                                                                                 'current '
+                                                                                                 'key drafts '
+                                                                                                 'are '
+                                                                                                 'unchanged. '
+                                                                                                 'Existing '
+                                                                                                 'Mac system '
+                                                                                                 'dictation '
+                                                                                                 'stays '
+                                                                                                 'Consumer '
+                                                                                                 'in all '
+                                                                                                 'four '
+                                                                                                 'modes; '
+                                                                                                 'other '
+                                                                                                 'schemes '
+                                                                                                 'retain '
+                                                                                                 'each '
+                                                                                                 "mode's "
+                                                                                                 'ordinary '
+                                                                                                 'binding.',
+ '已读取当前设置：四模式初始化方案，尚未写入键盘。': 'The four-mode initialization scheme was read. Nothing has been written.',
+ '无法完整读取现有语音键位，保持原设置，不使用默认值覆盖。': 'The existing voice bindings cannot be fully read. Settings are kept and '
+                                 'will not be replaced with defaults.',
+ '本次初始化四个模式的语音路由': 'Initialize voice routes for all four modes with this submission',
+ '正在初始化并核对四模式语音路由…': 'Initializing and checking all four voice routes…',
+ '系统听写（Consumer）': 'System dictation (Consumer)',
+ '语音初始化结果未确认，可能已生效；请重新连接后读取，不要重复提交。': 'Voice initialization is unconfirmed and may have taken effect. '
+                                      'Reconnect and read the settings instead of submitting again.',
+ '语音记录状态无法确认，本次未初始化。': 'Voice record status is unknown. No initialization was performed.',
+ '请先停止录音或松开语音键，再初始化语音设置。本次尚未写入。': 'Stop recording or release the voice key before initializing voice '
+                                  'settings. Nothing has been written.',
+ '请先确认四个模式的语音初始化方案，本次尚未写入。': 'Confirm the voice initialization scheme for all four modes first. Nothing has '
+                             'been written.',
+ '请重新读取键盘状态，不要直接重复初始化。': 'Read the keyboard status again instead of repeating initialization.',
+ '读取初始化方案': 'Read initialization scheme',
+ '键盘已有分模式语音记录，请重新读取后按模式修改，不要初始化覆盖。': 'Per-mode voice records already exist. Read them again and edit each '
+                                     'mode instead of overwriting them with initialization.',
+ '键盘的恢复尚未完成，请先在模式按钮的恢复区域处理。': "Keyboard recovery is unfinished. Resolve it in the mode button's reset "
+                              'section first.'})
+
+TRANSLATIONS.update({
+    "设备改名回包无法确认，请重新连接核对名称。": "The name-change reply could not be verified. Reconnect to check the name.",
+    "键盘未接受新名称，请稍后再试。": "The keyboard did not accept the new name. Try again later.",
+    "改名结果未确认，可能已生效；请重新连接核对，不要重复提交。": "The name change is unconfirmed and may have taken effect. Reconnect to check before submitting again.",
+    "键盘已接收新名称。请正常关机再开机后核对；当前显示仍是上次发现的名称。": "The keyboard accepted the new name. Turn it off normally and on again to verify. The name shown is still the last discovered name.",
+    "设备名称不能包含换行或控制字符，已保留原名称": "Device names cannot contain line breaks or control characters. The original name is retained."
+})
+
+TRANSLATIONS.update({
+    "未能恢复本地素材草稿，请重新选择文件。本次未更改键盘。": "Local artwork drafts could not be restored. Select the files again. This operation did not change the keyboard.",
+    "素材草稿未能保存到本机，请保留当前窗口并重试。": "Artwork drafts could not be saved locally. Keep this window open and try again.",
+    "另一把键盘仍有未确认的素材上传，请先连接原键盘核对。": "An artwork upload on another keyboard is still unconfirmed. Connect that keyboard to verify it first."
+})
+
+TRANSLATIONS.update({
+    "旧固件不支持此组件的确认写入，本次未修改键盘。": "This firmware does not support confirmed writes for this component. The keyboard was not changed.",
+    "当前按键无法安全写入，请检查快捷键、宏释放和英文描述。": "This key cannot be written safely. Check the shortcut, macro key releases and English description.",
+    "请先为当前模式选择图片或 GIF。": "Choose an image or GIF for the current mode first.",
+    "写入当前组件？": "Write this component?",
+    "确认覆盖": "Confirm Overwrite",
+    "旧固件无法回读当前按键。继续将覆盖下方模式与按键的设置。": "This firmware cannot read back the current key. Continuing overwrites the key binding shown below.",
+    "旧固件不能回读核对当前值。本次只写所选组件，其他草稿保留；灯条亮度是全局设置。收到确认不代表断电保持已验证。": "This firmware cannot read back the current value. Only the selected component will be written; other drafts are kept. Light brightness applies globally. An acknowledgment does not verify power-cycle persistence.",
+    "草稿保存在本地，写入时临时连接键盘。": "Drafts are saved locally. The keyboard is connected temporarily when writing.",
+    "所选组件已收到键盘确认；其他草稿保留，断电保持尚未验证。": "The keyboard acknowledged this component. Other drafts are kept. Power-cycle persistence has not been verified.",
+    "旧固件无法回读当前值，写入前需明确确认覆盖所选组件。": "This firmware cannot read back the current value. Confirm replacement of the selected component before writing.",
+    "已发送灯效预览；未保存灯效或亮度。": "Light preview sent. The effect and brightness were not saved."
+})
+
+TRANSLATIONS.update({"当前连接最多发送 %d 字节，请缩短按键描述或宏后重试。本次未写入。": "This connection accepts at most %d bytes. Shorten the key description or macro and try again. Nothing was written."})
+
+TRANSLATIONS.update({"%d 项写入待确认": "%d writes await confirmation"})
+
+TRANSLATIONS.update({
+    "Kimi Code Desktop 运行检查": "Kimi Code Desktop runtime check",
+    "检测运行实例（只读）": "Check running instances (read-only)",
+    "检测核对本机应用身份，不读取对话或改变权限。": "This check verifies the local application identity. It does not read conversations or change permissions.",
+    "已核对 %d 个官方运行实例。当前会话权限尚未接管。": "Verified %d official running instances. Current session permissions are not managed yet.",
+    "发现运行登记，但尚未完成官方 Code Desktop 身份核对。": "Runtime registrations were found, but the official Code Desktop identity could not be verified.",
+    "当前配置目录中未发现可核对的 Code Desktop 运行实例。": "No verifiable Code Desktop runtime was found in the current configuration directories.",
+    "本次仅检查了部分登记，请缩小配置目录范围后再试。": "Only some registrations were checked. Narrow the configuration directories and try again."
+})
+
+TRANSLATIONS.update({
+    "已检测到四个 AhaKey Hook 的配置。": "Configuration found for all four AhaKey Hooks.",
+    "部分 Hook 配置尚未确认，请查看下方详情。": "Some Hook configurations are unconfirmed. See the details below.",
+    "Hook 入口自检通过。": "The Hook entry passed its self-check.",
+    "找不到可执行的 Hook 程序。": "The Hook executable could not be found.",
+    "Hook 入口自检超时。": "The Hook entry self-check timed out.",
+    "Hook 入口自检失败，请确认安装的是完整的 Studio。": "The Hook entry failed its self-check. Verify that the full Studio app is installed.",
+    "Hook 安装未继续。%@": "Hook installation stopped. %@",
+    "Codex 配置刚刚发生变化，请重试安装。": "The Codex configuration just changed. Retry installation.",
+    "Codex Hook · 配置已写入": "Codex Hook · Configuration written",
+    "配置已写入": "Configuration written",
+    "配置待确认": "Configuration unconfirmed",
+    "Hook 入口自检通过": "Hook entry self-check passed",
+    "Hook 入口待检查": "Hook entry needs a check",
+    "已收到真实 Codex Hook，接入已验证": "Codex Hook received. Integration verified.",
+    "等待验证": "Waiting for verification",
+    "Hook 已更新。已打开的 Codex 会话需要重启所属终端或客户端进程。仅重新打开聊天页面可能无效。": "Hook updated. Restart the terminal or client process for any open Codex sessions. Reopening the chat alone may not reload the Hook.",
+    "复制恢复命令": "Copy resume command",
+    "已复制": "Copied",
+    "适用于 Codex CLI。运行后在列表中选择要继续的会话。": "Run in Codex CLI and choose the session to resume.",
+    "检测到 Codex Hook 配置。请点击「全部安装」检查入口，等待 Codex 回调验证。": "Codex Hook configuration found. Choose Install All to check the entry and wait for a Codex event."
+})
+
+TRANSLATIONS.update({
+    "Studio 直连": "Studio Direct",
+    "后台联动": "Background Sync",
+    "Studio 直连用于改键、调整灯效和上传画面。": "Use Studio Direct to edit keys, adjust lighting, and upload screen images.",
+    "后台联动用于同步任务状态，让拨杆管理已接入的工具。": "Use Background Sync to show task activity and let the lever manage connected tools.",
+    "连接状态": "Connection status",
+    "后台未运行": "Service stopped",
+    "后台服务未安装": "Service not installed",
+    "需要安装后台服务": "Background service required",
+    "在「智能代理」中点击「全部安装」，然后切换到后台联动。": "Choose Install All under AI Agents, then switch to Background Sync.",
+    "智能代理": "AI Agents",
+    "工具与 Hook": "Tools and Hooks",
+    "更多工具": "More tools",
+    "已配置 %d/%d": "%d of %d configured",
+    "已配置 %d/%d 个 Hook。": "%d of %d Hooks configured.",
+    "检测到 %d 个工具": "%d tools detected",
+    "后台运行中": "Service running",
+    "已配置": "Configured",
+    "未配置": "Not configured",
+    "已检测到": "Detected",
+    "未检测到": "Not detected",
+    "安装 Hook": "Install Hook",
+    "修复": "Repair",
+    "仅检测安装": "Installation detection only",
+    "由 Orca 启用": "Enabled through Orca",
+    "仅同步任务状态": "Task activity only",
+    "企业版通过管理后台配置 HTTP Hook": "Enterprise edition uses HTTP Hooks in the admin console",
+    "尚未确认本机 Hook 接口": "Local Hook interface unconfirmed",
+    "已有 Codex 会话需要重启所属进程以加载 Hook。": "Restart the process for existing Codex sessions to load the Hook.",
+    "后台服务已准备好。尚未检测到可安装 Hook 的工具。": "The background service is ready. No tools with installable Hooks were detected.",
+    "移除由 Studio 写入的联动配置。": "Remove integrations configured by Studio."
+})
+
+TRANSLATIONS.update({
+    "固件 %@": "Firmware %@",
+    "电量 %d%%": "%d%% battery",
+    "电量未读取": "Battery not read",
+    "未读取设备名": "Device name not read",
+    "状态钩子": "Agent Hooks",
+    "切换方式": "Switch Mode",
+    "配置键盘。用于改按键、调灯和上传屏幕画面。": "Configure keys, lighting, and screen artwork.",
+    "日常使用。同步任务状态，支持的工具可用拨杆审批。": "For everyday use. Sync task activity and use the lever with supported tools.",
+    "改按键、调灯、上传画面": "Edit keys, lighting, and artwork",
+    "同步任务状态、拨杆审批": "Sync task activity and lever approvals",
+    "安装并切换": "Install and Switch",
+    "后台联动需要 Studio 的本机后台服务。": "Background Sync requires Studio's local background service.",
+    "点「添加」选择要同步的工具。": "Choose Add to select a tool to sync.",
+    "卸载状态钩子？": "Uninstall agent hook?",
+    "卸载后，Studio 将停止同步 %@ 的任务状态。": "Studio will stop syncing task activity for %@.",
+    "没有匹配的工具": "No matching tools",
+    "搜索工具": "Search tools",
+    "待适配": "Integration pending",
+    "待安装": "Ready to install",
+    "修复 Hook": "Repair Hook",
+    "检测到 Codex Hook 配置。点击「修复 Hook」检查入口，等待 Codex 回调。": "Codex Hook configuration found. Choose Repair Hook to check the entry point and wait for a Codex event.",
+    "BLE 连接详情": "BLE connection details",
+    "配置读取": "Read configuration",
+    "Hook 日志": "Hook logs",
+    "日志来源": "Log source",
+    "Hook 安装与卸载": "Hook installation and removal",
+    "GATT 特征": "GATT characteristics",
+    "由 Studio 直连后读取": "Connect with Studio Direct to read",
+    "修改设备名": "Edit device name",
+    "Antigravity：检测到同名 Hook，未改动配置。": "Antigravity: A hook with the same name already exists. Configuration was preserved.",
+    "Antigravity：无法更新状态钩子。\n%@": "Antigravity: Could not update its status hook.\n%@",
+    "OpenCode：检测到同名插件，未改动配置。": "OpenCode: A plugin with the same name already exists. Configuration was preserved.",
+    "OpenCode：无法更新状态钩子。\n%@": "OpenCode: Could not update its status hook.\n%@"
+})
+
+TRANSLATIONS.update({
+    "仅同步本机 Gateway 的任务状态": "Local Gateway task status only",
+    "OpenClaw：插件已放到本机 Gateway 的扩展目录，请在 OpenClaw 启用 ahakey-studio-status。":
+        "OpenClaw: The plugin is in the local Gateway extensions folder. Enable ahakey-studio-status in OpenClaw.",
+    "%@：无法更新状态钩子。\n%@": "%@: Could not update the status hook.\n%@"
+})
+
+TRANSLATIONS.update({
+    "请登录 AhaType": "Sign in to AhaType",
+    "请开启 AhaType": "Turn on AhaType",
+    "登录或注册后，再写入此语音设置。": "Sign in or register, then write this voice setting.",
+    "在云端账号中开启云端整理，再写入此语音设置。": "Turn on cloud text cleanup in your account, then write this setting.",
+    "去登录": "Go to Sign In",
+    "去设置": "Open Settings",
+    "关闭提示": "Dismiss message"
+})
+
+# Model-specific USB ISP entry instructions.
+TRANSLATIONS.update({
+    '硬件版本尚未确认，默认显示 HW1 步骤。HW2 请同时按住语音键和电源键。': 'Hardware revision is unconfirmed. The HW1 steps are shown by default. For HW2, hold both the voice and power keys.',
+    '拔掉键盘 USB，并关闭键盘电源。': 'Unplug the keyboard USB cable and turn the keyboard off.',
+    '烧录步骤 · %@（上次读取）': 'Flashing steps · %@ (last read)',
+    '按住语音键。': 'Hold the voice key.',
+    '同时按住语音键和电源键。': 'Hold both the voice key and the power key.',
+    '按住语音键后，接入支持数据传输的 USB 线供电。': 'Hold the voice key, then connect a data-capable USB cable to supply power.',
+    '同时按住语音键和电源键后，接入支持数据传输的 USB 线供电。': 'Hold both the voice key and the power key, then connect a data-capable USB cable to supply power.',
+    '尚未读取到此设备的硬件版本。请先正常开机并连接键盘，点击“重新读取键盘”，读取后再按提示进入烧录模式。': 'The hardware revision is unknown. Power on and connect the keyboard, then click Read Keyboard Again and follow the flashing steps.',
+    '点击开始后，保持按键按下，再插入支持数据传输的 USB 线供电。': 'After clicking Start, keep holding the key or keys and connect a data-capable USB cable to supply power.',
+    'App 检测到 CH582 并开始擦除后，即可松开按键。': 'Release the key or keys once the app detects CH582 and starts erasing.',
+    '等待 USB ISP（%@）：%@': 'Waiting for USB ISP (%@): %@',
+    '等待 USB ISP：请按此设备的烧录准备步骤接入 USB。': 'Waiting for USB ISP. Follow the flashing preparation steps to connect USB.',
+    '180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。': 'No CH582 ISP detected within 180 seconds. Check the USB data cable and repeat the flashing preparation steps.',
+})
+
+TRANSLATIONS.update({
+    "暂未取得最新系统状态，请重新检查。": "Could not get the latest system status. Please recheck.",
+    "正在为这份应用检查权限": "Checking permissions for this app",
+    "系统设置中的应用名称、图标与这份应用保持一致；请勿开启旧副本的开关。": "Match this app’s name and icon in System Settings. Do not enable an old copy.",
+    "正在检查这份应用的系统权限…": "Checking system permissions for this app…",
+    "蓝牙权限已开启。键盘连接与系统蓝牙开关可在设备信息中查看。": "Bluetooth access is allowed. View the Bluetooth radio and keyboard connection in Device Info.",
+    "用于将语音键转换为 Fn/Globe，并把转写文字写入当前应用。": "Relays the voice key as Fn/Globe and inserts transcribed text into the current app.",
+    "用于在后台识别键盘的实体语音键。": "Detects the keyboard’s physical voice key in the background.",
+    "待开启": "Not enabled",
+    "拖动当前应用图标添加权限": "Drag the current app icon to add permission",
+    "打开设置 → 拖入应用 → 开启开关": "Open settings → Drag this app → Enable the switch",
+    "已有这份应用时，直接开启对应开关；没有时，拖入左侧图标或点系统列表的“+”。": "If this app is already listed, enable its switch. Otherwise drag the icon on the left into the list or click +.",
+    "打开设置并显示引导": "Open settings with guide",
+    "在 Finder 中显示": "Show in Finder",
+    "将图标拖到系统设置的应用列表": "Drag the icon into the app list in System Settings",
+    "然后开启右侧开关；如果已经存在，核对这份应用后直接开启。": "Then enable the switch. If already listed, verify this copy before enabling it.",
+    "等待系统确认": "Waiting for system confirmation"
+})
+
+TRANSLATIONS.update({
+    "先完成蓝牙、麦克风、语音转写授权，再开启 Siri、听写，并按可视化引导添加辅助功能与输入监控。": "Allow Bluetooth, microphone and speech recognition, enable Siri and Dictation, then follow the visual guides for Accessibility and Input Monitoring.",
+    "请开启 Siri、听写，并把当前应用加入辅助功能和输入监控列表。授权后会自动检查，也可手动重新检查。": "Enable Siri and Dictation, then add the current app to Accessibility and Input Monitoring. Permissions are checked automatically and can also be rechecked manually."
+})
+
+TRANSLATIONS.update({
+    "辅助功能设置": "Accessibility Settings",
+    "输入监控设置": "Input Monitoring Settings",
+    "拖入“%@”应用列表": "Drag into the %@ app list",
+    "已有应用时，开启对应开关": "If already listed, enable its switch"
+})
+
+# Keep current permission and HW-specific flashing copy in release builds.
+TRANSLATIONS.update({
+    "当前为HW1.0烧录步骤。HW2.0同时按下语音键+电源键即可": "These are the HW1.0 flashing steps. For HW2.0, hold the voice and power buttons together.",
+    "当前为HW2.0烧录步骤。HW1.0按下语音键即可": "These are the HW2.0 flashing steps. For HW1.0, hold only the voice button.",
+    "同时按住语音键和电源键后，接入支持数据传输的 USB 线供电。": "Hold both the voice and power keys, then connect a data-capable USB cable to supply power.",
+    "尚未读取到此设备的硬件版本。请先正常开机并连接键盘，点击“重新读取键盘”，读取后再按提示进入烧录模式。": "This device's hardware revision has not been read. Power on and connect the keyboard normally, click Read Keyboard Again, then follow the instructions to enter flashing mode.",
+    "180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。": "No CH582 ISP detected within 180 seconds. Check the USB data cable and repeat this device's flashing preparation steps.",
+    "等待 USB ISP：请按此设备的烧录准备步骤接入 USB。": "Waiting for USB ISP: connect USB according to this device's flashing preparation steps.",
+    "HW1：仅按住语音键。\nHW2：同时按住语音键和电源键。": "HW1: hold only the voice key.\nHW2: hold both the voice key and the power key.",
+    "等待 USB ISP：HW1 按住语音键；HW2 同时按住语音键和电源键；保持按键按下后接入 USB 供电。": "Waiting for USB ISP: for HW1, hold the voice key; for HW2, hold both the voice and power keys. Keep holding the key or keys while connecting USB power.",
+    "去开启": "Enable",
+    "开启权限": "Enable permissions",
+    "完成系统授权，使用键盘连接与语音功能。": "Enable system permissions to connect your keyboard and use voice features.",
+    "固件更新": "Firmware update",
+    "发现新版固件：%@": "New firmware available: %@",
+    "查看更新": "View update",
+    "正在检查…": "Checking…",
+    "检查完成": "Check complete",
+    "检查失败，重试": "Check failed, retry",
+    "开启对应开关": "Enable its switch",
+    "系统连接": "System connections"
+})
 
 def escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")

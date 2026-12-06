@@ -527,9 +527,9 @@ final class CodexConfigLeverSyncTests: XCTestCase {
 
     // MARK: - 两个 Hook 事件的生产接线（行为级 recording sink）
 
-    /// 记录 policy seam 的调用参数（拨杆是否自动档）。
+    /// Record native-policy preparation calls, independent of lever grants.
     private final class PolicyRecorder {
-        var values: [Bool] = []
+        var calls = 0
     }
 
     /// 替换 `CodexHookHandler` 的全部 IO 依赖：不读 stdin、不连 socket、不写诊断日志、
@@ -541,12 +541,13 @@ final class CodexConfigLeverSyncTests: XCTestCase {
         CodexHookHandler.Dependencies(
             readStdin: { Data() },
             parseContext: { _, _ in [:] },
-            sendRequest: { request, _ in reply(request).map { ["switchState": $0] } },
+            sendRequest: { request, _ in reply(request).map { ["switchState": $0, "physicalSwitchState": $0, "approvalPolicyVersion": 1, "approvalAutoVerified": $0 == 0] } },
             appendHookLog: { _, _, _, _, _, _, _ in },
             emitPermissionStderr: { _, _, _, _ in },
             appendDiagnostic: { _, _, _, _, _, _, _, _, _, _, _ in },
             writeStdout: { _ in },
-            policySink: { recorder.values.append($0) }
+            preparePolicy: { recorder.calls += 1 },
+            approvalControlDirectory: root.appendingPathComponent("approval-control")
         )
     }
 
@@ -561,35 +562,46 @@ final class CodexConfigLeverSyncTests: XCTestCase {
         body(recorder)
     }
 
-    func testCodexSessionStartRoutesLeverThroughSharedPolicySeam() {
+    func testCodexSessionStartDoesNotPreparePolicy() {
         withFakeHookDependencies(reply: { _ in 0 }) { recorder in
             CodexHookHandler.handleState(stateValue: 4)   // CodexSessionStart
-            XCTAssertEqual(recorder.values, [true], "SessionStart 必须经 seam 写入自动档")
+            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
         }
     }
 
     func testCodexSessionStartDoesNotSyncForOtherStateValues() {
         withFakeHookDependencies(reply: { _ in 0 }) { recorder in
             CodexHookHandler.handleState(stateValue: 2)   // CodexPostToolUse
-            XCTAssertTrue(recorder.values.isEmpty, "非 SessionStart 事件不得触碰 policy seam")
+            XCTAssertEqual(recorder.calls, 0, "PostToolUse does not prepare a session")
+        }
+    }
+
+    func testFixturePauseStillOverridesVerifiedAutomaticLever() throws {
+        let directory = root.appendingPathComponent("approval-control")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data([1]).write(to: directory.appendingPathComponent("codex.paused"))
+        withFakeHookDependencies(reply: { _ in 0 }) { recorder in
+            CodexHookHandler.handleState(stateValue: 4)
+            CodexHookHandler.handlePermissionRequest()
+            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
         }
     }
 
     func testCodexPermissionRequestRoutesLeverThroughSharedPolicySeam() {
         withFakeHookDependencies(reply: { _ in 1 }) { recorder in
             CodexHookHandler.handlePermissionRequest()
-            XCTAssertEqual(recorder.values, [false], "PermissionRequest 必须经 seam 写入手动档")
+            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
         }
     }
 
-    func testBothHookEventsUseTheSameSeamWithLeverDerivedValues() {
-        // state/status 查询给自动档(0)，permission 查询给手动档(1)。
+    func testBothHookEventsPreservePolicyRegardlessOfLever() {
+        // The policy preparation is identical for automatic and manual replies.
         withFakeHookDependencies(reply: { request in
-            (request["cmd"] as? String) == "status" ? 0 : 1
+            (request["cmd"] as? String) == "approval_status" ? 0 : 1
         }) { recorder in
-            CodexHookHandler.handleState(stateValue: 4)   // CodexSessionStart → 0 → true
-            CodexHookHandler.handlePermissionRequest()    // CodexPermissionRequest → 1 → false
-            XCTAssertEqual(recorder.values, [true, false], "两条生产路径必须都经同一 switchStateAuto seam")
+            CodexHookHandler.handleState(stateValue: 4)   // CodexSessionStart
+            CodexHookHandler.handlePermissionRequest()    // CodexPermissionRequest
+            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
         }
     }
 
@@ -597,18 +609,18 @@ final class CodexConfigLeverSyncTests: XCTestCase {
         withFakeHookDependencies(reply: { _ in nil }) { recorder in
             CodexHookHandler.handleState(stateValue: 4)
             CodexHookHandler.handlePermissionRequest()
-            XCTAssertTrue(recorder.values.isEmpty, "未观测到拨杆状态时不得触碰 config")
+            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
         }
     }
 
-    func testPermissionHookUpdatesFixturePolicyAndOnlyAllowsAutomaticLever() throws {
+    func testPermissionHookPreservesFixturePolicyAndOnlyAllowsAutomaticLever() throws {
         let original = CodexHookHandler.dependencies
         defer { CodexHookHandler.dependencies = original }
         for state: Int? in [0, 1, nil] {
             let url = try writeFixture("approval_policy = \"on-request\" # keep\n")
             var output = ""
             var dependencies = installFakeHookDependencies(recorder: PolicyRecorder(), reply: { _ in state })
-            dependencies.policySink = { _ = CodexConfigLeverSync.apply(switchStateAuto: $0, configURL: url) }
+            dependencies.preparePolicy = { _ = CodexConfigLeverSync.prepareHookManagedSession(configURL: url) }
             dependencies.writeStdout = { output = $0 }
             CodexHookHandler.dependencies = dependencies
             CodexHookHandler.handlePermissionRequest()
@@ -616,21 +628,21 @@ final class CodexConfigLeverSyncTests: XCTestCase {
             let hook = try XCTUnwrap(json["hookSpecificOutput"] as? [String: Any])
             let decision = hook["decision"] as? [String: String]
             XCTAssertEqual(decision?["behavior"], state == 0 ? "allow" : nil)
-            let policy = state == 0 ? "never" : "on-request"
+            let policy = "on-request"
             XCTAssertEqual(try text(of: url), "approval_policy = \"\(policy)\" # keep\n")
         }
     }
 
-    func testSessionStartWritesLeverPolicyThroughProductionWriter() throws {
+    func testSessionStartNeverInvokesProductionWriter() throws {
         let original = CodexHookHandler.dependencies
         defer { CodexHookHandler.dependencies = original }
         for state in [0, 1] {
             let url = try writeFixture("approval_policy = \"untrusted\" # keep\n")
             var dependencies = installFakeHookDependencies(recorder: PolicyRecorder(), reply: { _ in state })
-            dependencies.policySink = { _ = CodexConfigLeverSync.apply(switchStateAuto: $0, configURL: url) }
+            dependencies.preparePolicy = { _ = CodexConfigLeverSync.prepareHookManagedSession(configURL: url) }
             CodexHookHandler.dependencies = dependencies
             CodexHookHandler.handleState(stateValue: 4)
-            let policy = state == 0 ? "never" : "on-request"
+            let policy = "untrusted"
             XCTAssertEqual(try text(of: url), "approval_policy = \"\(policy)\" # keep\n")
         }
     }

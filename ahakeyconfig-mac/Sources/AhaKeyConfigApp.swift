@@ -6,7 +6,6 @@ import Speech
 import UserNotifications
 import VibeBar
 
-@main
 struct AhaKeyConfigApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var bleManager = AhaKeyBLEManager()
@@ -23,6 +22,11 @@ struct AhaKeyConfigApp: App {
             ContentView(bleManager: bleManager)
                 .frame(minWidth: 1180, minHeight: 680)
                 .onAppear {
+                    appDelegate.preparePresentationTermination = { [weak manager = bleManager] in
+                        guard let manager, manager.presentationRuntimeActive || manager.isChangingPresentation else { return }
+                        await manager.studioPresentation.quiesce()
+                    }
+                    TaskForegroundBridge.shared.attach(bleManager)
                     updateManager.checkAutomaticallyIfNeeded()
                     vibeBarBridge.attach(bleManager: bleManager) { [weak appDelegate] in
                         appDelegate?.reopenMainWindow()
@@ -65,10 +69,42 @@ struct AhaKeyConfigApp: App {
     }
 }
 
+@main
+enum AhaKeyEntryPoint {
+    @MainActor
+    static func main() {
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--permission-status-json" {
+            guard UUID(uuidString: CommandLine.arguments[2]) != nil else { exit(2) }
+            let snapshot = SystemPermissionSnapshot.capture(nonce: CommandLine.arguments[2])
+            guard let data = try? JSONEncoder().encode(snapshot) else { exit(1) }
+            FileHandle.standardOutput.write(data)
+            return
+        }
+        #if DEBUG
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--render-permission-guide" {
+            do { try renderPermissionGuidePreview(to: URL(fileURLWithPath: CommandLine.arguments[2])) }
+            catch { exit(1) }
+            return
+        }
+        #endif
+        AhaKeyConfigApp.main()
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    var preparePresentationTermination: (@MainActor () async -> Void)?
+    private var waitingForPresentationTermination = false
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard FirmwareFlashActivity.shared.preventsApplicationTermination else {
-            return .terminateNow
+            guard let preparePresentationTermination else { return .terminateNow }
+            guard !waitingForPresentationTermination else { return .terminateLater }
+            waitingForPresentationTermination = true
+            Task { @MainActor in
+                await preparePresentationTermination()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
         }
 
         let alert = NSAlert()
@@ -106,18 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
         }
 
-        // 检查签名是否变化，如果变化则自动重置麦克风权限
-        PermissionSignatureChecker.checkAndResetOnSignatureChange { success in
-            DispatchQueue.main.async {
-                if success {
-                    let alert = NSAlert()
-                    alert.messageText = NSLocalizedString("检测到应用签名变化", comment: "")
-                    alert.informativeText = NSLocalizedString("麦克风权限已自动重置，下次点击「申请」按钮时会弹出系统授权对话框。", comment: "")
-                    alert.addButton(withTitle: NSLocalizedString("确定", comment: ""))
-                    alert.runModal()
-                }
-            }
-        }
+        // Updating a build must never silently revoke the user's microphone grant.
 
         UNUserNotificationCenter.current().delegate = self
 
@@ -134,8 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        VoiceRelayService.shared.refreshPermissions()
-        NativeSpeechTranscriptionService.shared.refreshPermissions()
+        VoiceRelayService.shared.refreshPermissions(onlyIfChanged: true)
+        NativeSpeechTranscriptionService.shared.refreshPermissions(onlyIfChanged: true)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

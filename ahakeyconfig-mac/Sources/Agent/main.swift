@@ -1,3 +1,4 @@
+import AhaKeyConfigShared
 import Foundation
 
 // ahakeyconfig-agent
@@ -11,9 +12,22 @@ import Foundation
 
 let args = CommandLine.arguments
 
+if args.dropFirst().elementsEqual(["hook", HookEntrySelfCheck.argument]) {
+    let report = try JSONEncoder().encode(HookEntrySelfCheck.current)
+    print(String(decoding: report, as: UTF8.self))
+    exit(EXIT_SUCCESS)
+}
+
 if args.count >= 3, args[1] == "hook" {
     let event = args[2]
+    if event.hasPrefix("Codex") {
+        CodexHookHandler.dependencies.recordFixedEntryEvent = CodexHookInstallation().eventRecorder(executablePath: args[0])
+    }
     exit(HookClient.run(event: event))
+}
+
+if URL(fileURLWithPath: args[0]).lastPathComponent == HookEntrySelfCheck.executableName {
+    exit(EXIT_FAILURE)
 }
 
 // Daemon 模式
@@ -31,6 +45,25 @@ agent.onLog = { msg in
 }
 guard agent.startSocketListener() else {
     exit(EXIT_FAILURE)
+}
+
+// launchctl unload/stop can leave the system's HID connection alive. Allow a
+// bounded, proven-runtime cleanup before releasing this process's BLE lock.
+var terminating = false
+var terminationSources: [DispatchSourceSignal] = []
+for sig in [SIGTERM, SIGINT] {
+    signal(sig, SIG_IGN)
+    let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+    source.setEventHandler {
+        guard !terminating else { return }
+        terminating = true
+        Task { @MainActor in
+            await agent.prepareForTermination()
+            exit(EXIT_SUCCESS)
+        }
+    }
+    source.resume()
+    terminationSources.append(source)
 }
 
 // 保持运行

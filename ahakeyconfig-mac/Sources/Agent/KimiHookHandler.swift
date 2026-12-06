@@ -1,8 +1,22 @@
 import Foundation
+import AhaKeyConfigShared
 
 enum KimiHookHandler {
-    static func handlePreToolPermission() {
-        let stdinData = HookSupport.readAllStdinSilently()
+    static func handlePreToolPermission(stdin suppliedInput: Data? = nil,
+        layout suppliedLayout: KimiConfigPolicySync.Layout? = nil,
+        approvalObservations suppliedObservations: Bool? = nil,
+        send suppliedSend: (([String: Any], Double) -> [String: Any]?)? = nil) {
+        let stdinData = suppliedInput ?? HookSupport.readAllStdinSilently()
+        let send = suppliedSend ?? { HookSupport.sendJsonRequest($0, timeout: $1) }
+        if (suppliedLayout ?? KimiConfigPolicySync.productionLocation.layout) == .nativeV2 {
+            // An already-running TUI may still hold the previous seven-hook
+            // configuration. Only the new complete observation set opts in.
+            let observesApproval = suppliedObservations ?? (ProcessInfo.processInfo.environment["AHAKEY_KIMI_APPROVAL_OBSERVATIONS"] == "1")
+            let request = WS3TaskMetadata.enrich(["cmd": "state", "value": observesApproval ? 3 : 1],
+                client: .kimi, event: "KimiPreToolUse", stdin: stdinData)
+            _ = send(request, HookSupport.stateRequestTimeout)
+            return
+        }
         let ctx = HookSupport.parseStdinContext(stdinData, label: "Kimi")
         KimiHookDebugLog.append(event: "kimi_PreToolUse_start", details: [
             "stdinBytes": stdinData.count,
@@ -11,9 +25,10 @@ enum KimiHookHandler {
         ])
         KimiHookDebugLog.stderrLine("PreToolUse hook start bytes=\(stdinData.count); full log=\(KimiHookDebugLog.logPath)")
 
-        let request: [String: Any] = ["cmd": "permission", "value": Int(HookSupport.permissionLedValue)]
-        let reply = HookSupport.sendJsonRequest(request, timeout: HookSupport.permissionRequestTimeout)
-        let switchState = HookSupport.switchStateValue(reply?["switchState"])
+        let request = WS3TaskMetadata.enrich(["cmd": "permission", "value": Int(HookSupport.permissionLedValue)],
+            client: .kimi, event: "KimiPreToolUse", stdin: stdinData)
+        let reply = send(request, HookSupport.permissionRequestTimeout)
+        let switchState = HookSupport.approvalSwitchState(reply, client: .kimi)
         let isAuto = switchState == 0
 
         KimiHookDebugLog.append(event: "kimi_PreToolUse_agent_reply", details: [
@@ -49,7 +64,7 @@ enum KimiHookHandler {
         var leverSnapshotForLog = kimiProbeInitial
         if switchState == nil {
             KimiConfigLeverSync.synchronizeManaged(switchState: nil)
-            KimiHookDebugLog.stderrLine("no switchState from agent → reset managed Kimi defaults to manual for NEW sessions; existing/resumed sessions require /permission; kimiPreTool=\(kimiPreToolDecision)")
+            KimiHookDebugLog.stderrLine("no switchState from agent → restore owned Kimi defaults; existing/resumed sessions require separate live control; kimiPreTool=\(kimiPreToolDecision)")
         } else {
             KimiConfigLeverSync.apply(switchStateAuto: isAuto)
             leverSnapshotForLog = KimiConfigLeverSync.diagnosticSnapshotForLog()

@@ -45,7 +45,21 @@ final class AgentManager: ObservableObject {
     @Published private(set) var claudeHooksInstalled = false
     @Published private(set) var cursorHooksInstalled = false
     @Published private(set) var codexHooksInstalled = false
+    @Published private(set) var codexHookInstallationStatus: CodexHookInstallation.Status?
     @Published private(set) var kimiHooksInstalled = false
+    @Published private(set) var workBuddyHooksInstalled = false
+    @Published private(set) var copilotHooksInstalled = false
+    @Published private(set) var antigravityHooksInstalled = false
+    @Published private(set) var openCodeHooksInstalled = false
+    @Published private(set) var additionalStatusHooksInstalled: Set<StudioHookClient> = []
+    @Published private(set) var hookOperationLog = ""
+    struct HookVerification: Equatable {
+        let configurationChecked: Bool
+        let entryChecked: Bool
+        let eventReceived: Bool
+        let hosts: Set<HookExecutionHost>
+    }
+    @Published private(set) var kimiUsesNativeCLI = false
 
     /// 用户选择的蓝牙占用方（存 UserDefaults，启动时应用一次）
     @Published var bluetoothConnectionOwner: BluetoothConnectionOwner = .agentDaemon
@@ -55,9 +69,20 @@ final class AgentManager: ObservableObject {
 
     /// 正在执行安装或 launchctl 启停，用于界面显示进度，避免「点了没反应」。
     @Published private(set) var isAgentOperationInProgress = false
+    @Published private(set) var agentIsSystemDisabled = false
+
+    private weak var agentFallbackBLEManager: AhaKeyBLEManager?
 
     private let label = "lab.jawa.ahakeyconfig.agent"
-    private let socketPath = "/tmp/ahakey.sock"
+    private let hookInstallation = CodexHookInstallation()
+    private let socketPath: String
+    private var ownershipTransitionGeneration: UInt64 = 0
+    var bluetoothOwnershipRevision: UInt64 { ownershipTransitionGeneration }
+    private let connectionQuery: @Sendable (String) -> Bool
+    private var connectionHeartbeatTimer: Timer?
+    private var connectionQueryID: UUID?
+    private var revocationFeedbackTask: Task<Void, Never>?
+    private var connectionPublicationGeneration: UInt64 = 0
 
     private var launchAgentsDirectoryURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -116,19 +141,15 @@ final class AgentManager: ObservableObject {
             .appendingPathComponent(".codex/config.toml").path
     }
 
+    private var workBuddySettingsURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".workbuddy/settings.json")
+    }
+
     /// Kimi Code CLI 2.x 读 `~/.kimi-code/config.toml`；仅纯旧版 kimi-cli 回落 `~/.kimi/config.toml`。
     private var kimiConfigPath: String {
-        KimiConfigLocation.activeConfigURL().path
+        KimiConfigPolicySync.productionConfigURL.path
     }
-
-    private var kimiConfigIsLegacy: Bool {
-        KimiConfigLocation.isLegacy(URL(fileURLWithPath: kimiConfigPath))
-    }
-
-    private var kimiConfigDisplayPath: String {
-        (kimiConfigPath as NSString).abbreviatingWithTildeInPath
-    }
-
+    private var kimiConfigDisplayPath: String { (kimiConfigPath as NSString).abbreviatingWithTildeInPath }
     private var kimiCliFallbackRoot: String {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".local/share/uv/tools/kimi-cli").path
@@ -160,7 +181,12 @@ final class AgentManager: ObservableObject {
             .appendingPathComponent(".cursor/permissions.json").path
     }
 
-    init() {
+    init(startServices: Bool = true, socketPath: String = "/tmp/ahakey.sock",
+         connectionQuery: @escaping @Sendable (String) -> Bool = { AgentManager.querySocketBLEConnected(socketPath: $0) }) {
+        self.socketPath = socketPath
+        self.connectionQuery = connectionQuery
+        // Tests can exercise the production heartbeat without user files, launchd or sockets.
+        guard startServices else { return }
         // A rejected legacy policy can prevent Codex reaching SessionStart at all.
         CodexConfigLeverSync.migrateLegacyPolicy()
         if let raw = UserDefaults.standard.string(forKey: Self.bluetoothOwnerKey),
@@ -170,42 +196,219 @@ final class AgentManager: ObservableObject {
             bluetoothConnectionOwner = .agentDaemon
             UserDefaults.standard.set(BluetoothConnectionOwner.agentDaemon.rawValue, forKey: Self.bluetoothOwnerKey)
         }
+        startConnectionHeartbeat()
         refresh()
     }
 
     // MARK: - 状态刷新
 
     func refresh() {
+        kimiUsesNativeCLI = KimiConfigPolicySync.productionLocation.layout == .nativeV2
         isInstalled = FileManager.default.fileExists(atPath: plistPath)
         isRunning = checkRunning()
         claudeHooksInstalled = detectClaudeHooksInstalled()
         cursorHooksInstalled = detectCursorHooksInstalled()
         codexHooksInstalled = detectCodexHooksInstalled()
+        refreshCodexHookInstallationStatus()
         kimiHooksInstalled = detectKimiHooksInstalled()
-        hooksInstalled = claudeHooksInstalled || cursorHooksInstalled || codexHooksInstalled || kimiHooksInstalled
-        if isRunning {
-            let socketPath = socketPath
-            DispatchQueue.global(qos: .utility).async { [weak self, socketPath] in
-                let bleConnected = Self.querySocketBLEConnected(socketPath: socketPath)
-                DispatchQueue.main.async { self?.isAgentBLEConnected = bleConnected }
+        workBuddyHooksInstalled = detectWorkBuddyHooksInstalled()
+        copilotHooksInstalled = (try? copilotHooks().status()) == .configured
+        antigravityHooksInstalled = (try? antigravityHooks().isConfigured()) == true
+        openCodeHooksInstalled = (try? openCodeHooks().isConfigured()) == true
+        additionalStatusHooksInstalled = Set([StudioHookClient.cline, .pi, .openClaw].filter {
+            (try? additionalStatusHook($0).configuration.isConfigured()) == true
+        })
+        hooksInstalled = StudioHookClient.allCases.contains { hasHookConfiguration($0) }
+        refreshBLEConnectionStatus(shouldQuery: isRunning && bluetoothConnectionOwner == .agentDaemon)
+    }
+
+    /// Only the cheap socket heartbeat repeats, not hook/config/launchd discovery.
+    func startConnectionHeartbeat(interval: TimeInterval = 5,
+                                  shouldQuery: (@MainActor () -> Bool)? = nil) {
+        stopConnectionHeartbeat()
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            Task { @MainActor [weak self] in
+                guard let self else { timer.invalidate(); return }
+                let shouldRead: Bool
+                if let shouldQuery {
+                    shouldRead = shouldQuery()
+                } else {
+                    // launchd may publish its socket after the one-shot refresh.
+                    // Do not let cached false permanently disable the heartbeat.
+                    let running = self.checkRunning()
+                    if self.isRunning != running { self.isRunning = running }
+                    shouldRead = running && self.bluetoothConnectionOwner == .agentDaemon
+                }
+                self.refreshBLEConnectionStatus(shouldQuery: shouldRead)
             }
-        } else {
-            isAgentBLEConnected = false
+        }
+        connectionHeartbeatTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    func stopConnectionHeartbeat() {
+        connectionHeartbeatTimer?.invalidate()
+        connectionHeartbeatTimer = nil
+        connectionPublicationGeneration &+= 1
+    }
+
+    func refreshBLEConnectionStatus(shouldQuery: Bool) {
+        guard shouldQuery else {
+            connectionPublicationGeneration &+= 1
+            if isAgentBLEConnected { isAgentBLEConnected = false }
+            return
+        }
+        // Keep the actual IO slot occupied until its worker returns, including
+        // across stop/ownership changes; only its right to publish is revoked.
+        guard connectionQueryID == nil else { return }
+        let id = UUID(), generation = connectionPublicationGeneration
+        let ownership = ownershipTransitionGeneration
+        connectionQueryID = id
+        let query = connectionQuery, path = socketPath
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let connected = query(path)
+            Task { @MainActor [weak self] in
+                guard let self, self.connectionQueryID == id else { return }
+                self.connectionQueryID = nil
+                guard self.connectionPublicationGeneration == generation,
+                      self.ownershipTransitionGeneration == ownership else { return }
+                if self.isAgentBLEConnected != connected {
+                    // An overview read started on the old BLE connection must
+                    // not republish its facts after disconnect or reconnect.
+                    self.connectionPublicationGeneration &+= 1
+                    self.isAgentBLEConnected = connected
+                }
+            }
         }
     }
 
-    /// 向 agent socket 发 status 命令，switchState 非 null 即代表 BLE 已连上键盘。
-    /// 同步执行，需在后台线程调用。
-    nonisolated private static func querySocketBLEConnected(socketPath: String) -> Bool {
-        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
+    /// Snapshot only; never opens a configuration connection or writes device state.
+    func readCodexDesktopLeverStatus() async -> CodexDesktopLeverStatus? {
+        guard isRunning else { return nil }
+        let path = socketPath
+        return await Task.detached(priority: .utility) {
+            Self.querySocketData(socketPath: path, command: "codex_desktop_status").flatMap(CodexDesktopLeverStatus.decode)
+        }.value
+    }
 
-        var tv = timeval(tv_sec: 2, tv_usec: 0)
+    func readLeverAction(for position: Int) async -> (kind: LeverAssignedAction, bytes: Data?)? {
+        guard bluetoothConnectionOwner == .agentDaemon, isAgentBLEConnected else { return nil }
+        let ownership = ownershipTransitionGeneration, publication = connectionPublicationGeneration
+        let path = socketPath
+        let data = await Task.detached(priority: .utility) {
+            Self.querySocketData(socketPath: path, command: "lever_status", timeoutSeconds: 5)
+        }.value
+        guard !Task.isCancelled, ownership == ownershipTransitionGeneration,
+              publication == connectionPublicationGeneration, bluetoothConnectionOwner == .agentDaemon,
+              isAgentBLEConnected, let data,
+              let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              body["physicalSwitchState"] as? Int == position,
+              let action = ApprovalBindingPolicy.assignedAction(in: body) else { return nil }
+        let bytes = (body["leverActionBytes"] as? [UInt8]).map { Data($0) }
+        return (action, bytes)
+    }
+
+    /// Sample the existing Agent-owned link without taking over BLE.
+    func readConnectedKeyboardRSSI() async -> Int? {
+        guard bluetoothConnectionOwner == .agentDaemon, isAgentBLEConnected else { return nil }
+        let ownership = ownershipTransitionGeneration, publication = connectionPublicationGeneration
+        let path = socketPath
+        let data = await Task.detached(priority: .utility) {
+            Self.querySocketData(socketPath: path, command: "read_rssi")
+        }.value
+        guard !Task.isCancelled, ownership == ownershipTransitionGeneration,
+              publication == connectionPublicationGeneration, bluetoothConnectionOwner == .agentDaemon,
+              isAgentBLEConnected, let data,
+              let body = try? JSONDecoder().decode([String: Int].self, from: data),
+              let value = body["rssi"], (-127 ... -1).contains(value) else { return nil }
+        return value
+    }
+
+    /// Snapshot only; never opens a configuration connection or writes device state.
+    func readTaskOverview() async -> WS3TaskOverview? {
+        await readTaskOverview(shouldQuery: {
+            self.bluetoothConnectionOwner == .agentDaemon && self.isRunning
+        }, query: { path in
+            Self.querySocketData(socketPath: path, command: "presentation_tasks").flatMap(WS3TaskOverview.decode)
+        })
+    }
+
+    /// Same publication path with isolated IO/lifecycle inputs for race regressions.
+    func readTaskOverview(shouldQuery: @MainActor () -> Bool,
+                          query: @escaping @Sendable (String) -> WS3TaskOverview?) async -> WS3TaskOverview? {
+        guard shouldQuery() else { return nil }
+        let ownership = ownershipTransitionGeneration
+        let publication = connectionPublicationGeneration
+        let path = socketPath
+        let report = await Task.detached(priority: .utility) { query(path) }.value
+        guard ownershipTransitionGeneration == ownership, connectionPublicationGeneration == publication,
+              shouldQuery() else { return nil }
+        return report
+    }
+
+    /// Explicit user action only. It is not called by refresh, reconnect or a
+    /// saved preference. The Agent owns capability checks and serial BLE IO.
+    func applyPresentationMode(_ mode: WS3PresentationMode, expectedDeviceID: String? = nil,
+                               expectedGeneration: UInt64? = nil, restoreIfUnselected: Bool = false) async throws -> WS3TaskOverview {
+        guard bluetoothConnectionOwner == .agentDaemon, isRunning else { throw WS3PresentationError.unavailable }
+        let ownership = ownershipTransitionGeneration, publication = connectionPublicationGeneration
+        let path = socketPath
+        var parameters: [String: Any] = ["mode": Int(mode.rawValue)]
+        if let expectedDeviceID { parameters["deviceID"] = expectedDeviceID }
+        if let expectedGeneration { parameters["generation"] = expectedGeneration }
+        parameters["cmd"] = restoreIfUnselected ? "presentation_mode_restore" : "presentation_mode"
+        guard let requestData = try? JSONSerialization.data(withJSONObject: parameters) else { throw WS3PresentationError.invalidReply }
+        let data = await Task.detached(priority: .utility) {
+            Self.querySocketData(socketPath: path, requestData: requestData, timeoutSeconds: 25)
+        }.value
+        guard ownershipTransitionGeneration == ownership, connectionPublicationGeneration == publication,
+              bluetoothConnectionOwner == .agentDaemon, isRunning else { throw WS3PresentationError.connectionChanged }
+        guard let data else { throw WS3PresentationError.timedOut }
+        if let report = WS3TaskOverview.decode(data), report.connected, report.requestedMode == mode || (restoreIfUnselected && report.requestedMode != nil) { return report }
+        let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        throw (body?["error"] as? String).flatMap(WS3PresentationError.init(rawValue:)) ?? .invalidReply
+    }
+
+    func updatePresentationForeground(_ update: WS3ForegroundUpdate) async -> Bool {
+        guard bluetoothConnectionOwner == .agentDaemon, isRunning, let parameters = update.parameters else { return false }
+        let ownership = ownershipTransitionGeneration, publication = connectionPublicationGeneration, path = socketPath
+        let data = await Task.detached(priority: .utility) {
+            Self.querySocketData(socketPath: path, command: "presentation_foreground", parameters: parameters)
+        }.value
+        guard ownership == ownershipTransitionGeneration, publication == connectionPublicationGeneration,
+              bluetoothConnectionOwner == .agentDaemon, isRunning, let data,
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return false }
+        return body["ok"] as? Bool == true
+    }
+
+    nonisolated private static func querySocketBLEConnected(socketPath: String) -> Bool {
+        guard let data = querySocketData(socketPath: socketPath, command: "status"),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return !(json["switchState"] is NSNull) && json["switchState"] != nil
+    }
+
+    /// Newline-framed bounded read: a task overview can exceed the old 256-byte
+    /// status buffer, and a stream read may return only part of a message.
+    nonisolated static func querySocketData(socketPath: String, command: String,
+                                           parameters: [String: Int] = [:], timeoutSeconds: Int = 2) -> Data? {
+        var request: [String: Any] = ["cmd": command]
+        for (key, value) in parameters where key != "cmd" { request[key] = value }
+        guard let payload = try? JSONSerialization.data(withJSONObject: request) else { return nil }
+        return querySocketData(socketPath: socketPath, requestData: payload, timeoutSeconds: timeoutSeconds)
+    }
+
+    nonisolated static func querySocketData(socketPath: String, requestData: Data, timeoutSeconds: Int = 2) -> Data? {
+        var addr = sockaddr_un()
+        guard socketPath.utf8.count < MemoryLayout.size(ofValue: addr.sun_path) else { return nil }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        let timeout = min(25, max(1, timeoutSeconds))
+        var tv = timeval(tv_sec: timeout, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-
-        var addr = sockaddr_un()
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
         addr.sun_family = sa_family_t(AF_UNIX)
         socketPath.withCString { src in
             withUnsafeMutablePointer(to: &addr.sun_path) { dst in
@@ -217,23 +420,29 @@ final class AgentManager: ObservableObject {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard ok == 0 else { return false }
-
-        guard let payload = "{\"cmd\":\"status\"}\n".data(using: .utf8) else { return false }
-        let wrote = payload.withUnsafeBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return -1 }
-            return write(fd, base, ptr.count)
+        guard ok == 0 else { return nil }
+        var payload = requestData
+        payload.append(0x0A)
+        let deadline = ProcessInfo.processInfo.systemUptime + Double(timeout)
+        var offset = 0
+        while offset < payload.count {
+            guard ProcessInfo.processInfo.systemUptime < deadline else { return nil }
+            let written = payload.withUnsafeBytes { write(fd, $0.baseAddress!.advanced(by: offset), payload.count - offset) }
+            guard written > 0 else { return nil }
+            offset += written
         }
-        guard wrote > 0 else { return false }
-
-        var buf = [UInt8](repeating: 0, count: 256)
-        let n = read(fd, &buf, buf.count)
-        guard n > 0 else { return false }
-
-        guard let json = try? JSONSerialization.jsonObject(with: Data(buf[0..<n])) as? [String: Any] else {
-            return false
+        var response = Data(), buffer = [UInt8](repeating: 0, count: 1024)
+        while response.count < 8192 {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { return nil }
+            var remainingTimeout = timeval(tv_sec: Int(remaining), tv_usec: suseconds_t(max(1, Int((remaining - floor(remaining)) * 1_000_000))))
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &remainingTimeout, socklen_t(MemoryLayout<timeval>.size))
+            let count = read(fd, &buffer, min(buffer.count, 8192 - response.count))
+            guard count > 0 else { return nil }
+            response.append(contentsOf: buffer.prefix(count))
+            if let end = response.firstIndex(of: 0x0A) { return Data(response[..<end]) }
         }
-        return !(json["switchState"] is NSNull) && json["switchState"] != nil
+        return nil
     }
 
     // MARK: - 蓝牙占用方（App ↔ Agent 二选一）
@@ -245,23 +454,48 @@ final class AgentManager: ObservableObject {
         applyBluetoothOwner(bluetoothConnectionOwner, bleManager: bleManager, isLaunch: true)
     }
 
+    func resumeBluetoothAfterAuthorization(bleManager: AhaKeyBLEManager) {
+        guard bleManager.bluetoothPermissionGranted else { return }
+        applyBluetoothOwner(bluetoothConnectionOwner, bleManager: bleManager, isLaunch: true)
+    }
+
     /// 用户在「设备信息」里切换占用方时调用。
     func setBluetoothConnectionOwner(_ owner: BluetoothConnectionOwner, bleManager: AhaKeyBLEManager) {
-        guard owner != bluetoothConnectionOwner else { return }
-        bluetoothConnectionOwner = owner
-        UserDefaults.standard.set(owner.rawValue, forKey: Self.bluetoothOwnerKey)
+        guard owner != bluetoothConnectionOwner || (owner == .agentDaemon && agentFallbackBLEManager != nil) else { return }
+        if owner != bluetoothConnectionOwner {
+            bluetoothConnectionOwner = owner
+            UserDefaults.standard.set(owner.rawValue, forKey: Self.bluetoothOwnerKey)
+        }
         applyBluetoothOwner(owner, bleManager: bleManager, isLaunch: false)
     }
 
+    /// Keep the App usable when the requested Agent cannot start.
+    func fallBackToAppForAgent(bleManager: AhaKeyBLEManager, alert: String? = nil) {
+        agentFallbackBLEManager = bleManager
+        bleManager.setSuppressedForAgentOwningKeyboard(false)
+        if let alert { agentUserAlert = alert }
+        if !bleManager.isConnected, !bleManager.isScanning {
+            bleManager.connectAutomatically()
+        }
+    }
+
     private func applyBluetoothOwner(_ owner: BluetoothConnectionOwner, bleManager: AhaKeyBLEManager, isLaunch: Bool) {
+        agentFallbackBLEManager = nil
+        ownershipTransitionGeneration &+= 1
+        let transition = ownershipTransitionGeneration
         // 阶段 4：把 Agent 活性通道注入 BLEManager——共享文件 agent* 状态的过期判断以 socket status 心跳为准
         bleManager.agentBLEConnectedProvider = { [weak self] in self?.isAgentBLEConnected ?? false }
+        // Starting the daemon creates its CoreBluetooth manager. Defer that
+        // launch until authorization exists so startup cannot trigger TCC UI.
+        if isLaunch && !bleManager.bluetoothPermissionGranted { return }
         switch owner {
         case .ahaKeyStudio:
             bleManager.setSuppressedForAgentOwningKeyboard(false)
             unloadAgentLaunchJobRemovingSocket()
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(isLaunch ? 700 : 600) * 1_000_000)
+                guard self.ownershipTransitionGeneration == transition,
+                      self.bluetoothConnectionOwner == .ahaKeyStudio else { return }
                 guard !bleManager.isConnected, !bleManager.isScanning else { return }
                 bleManager.connectAutomatically()
             }
@@ -271,11 +505,14 @@ final class AgentManager: ObservableObject {
             guard isInstalled else {
                 log.info("未安装 LaunchAgent，无法将蓝牙交给 Agent，临时允许 App 连接")
                 bleManager.setSuppressedForAgentOwningKeyboard(false)
+                agentFallbackBLEManager = bleManager
                 if !isLaunch {
-                    agentUserAlert = NSLocalizedString("尚未安装 Agent，无法切回「键盘控制中」。请在「更多 → 设备信息 · Agent」里先安装并启用 Agent。", comment: "")
+                    agentUserAlert = "请先在设备信息中设置后台联动。"
                 }
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: UInt64(500) * 1_000_000)
+                    guard self.ownershipTransitionGeneration == transition,
+                          self.bluetoothConnectionOwner == .agentDaemon else { return }
                     if !bleManager.isConnected, !bleManager.isScanning {
                         bleManager.connectAutomatically()
                     }
@@ -284,10 +521,16 @@ final class AgentManager: ObservableObject {
             }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: UInt64(isLaunch ? 500 : 550) * 1_000_000)
+                guard self.ownershipTransitionGeneration == transition else { return }
                 guard self.bluetoothConnectionOwner == .agentDaemon else { return }
+                if self.checkAgentSystemDisabled() {
+                    self.fallBackToAppForAgent(bleManager: bleManager,
+                        alert: isLaunch ? nil : self.agentSystemDisabledMessage)
+                    self.refresh()
+                    return
+                }
                 guard self.prepareLaunchAgentForStart() else {
-                    bleManager.setSuppressedForAgentOwningKeyboard(false)
-                    bleManager.connectAutomatically()
+                    self.fallBackToAppForAgent(bleManager: bleManager)
                     return
                 }
                 _ = runLaunchctlQuiet(["load", plistPath])
@@ -301,17 +544,13 @@ final class AgentManager: ObservableObject {
                 let socketPath = self.socketPath
                 for _ in 0..<10 {   // 最多约 2.5s
                     try? await Task.sleep(nanoseconds: 250 * 1_000_000)
+                    guard self.ownershipTransitionGeneration == transition,
+                          self.bluetoothConnectionOwner == .agentDaemon else { return }
                     if Self.agentSocketAlive(socketPath: socketPath) { agentUp = true; break }
                 }
                 if !agentUp {
                     log.info("Agent 已安装但未能启动（socket 未出现），临时回退由 App 直连键盘")
-                    bleManager.setSuppressedForAgentOwningKeyboard(false)
-                    if !isLaunch {
-                        self.agentUserAlert = NSLocalizedString("Agent 已安装但未能启动，已临时由 App 直接连接键盘。请在「更多 → 设备信息 · Agent」里检查或重新安装 Agent。", comment: "")
-                    }
-                    if !bleManager.isConnected, !bleManager.isScanning {
-                        bleManager.connectAutomatically()
-                    }
+                    self.fallBackToAppForAgent(bleManager: bleManager, alert: isLaunch ? nil : "Agent 已安装但未能启动，已临时由 App 直接连接键盘。请在「更多 → 设备信息 · Agent」里检查或重新安装 Agent。")
                     self.refresh()
                 }
             }
@@ -327,14 +566,43 @@ final class AgentManager: ObservableObject {
         }
     }
 
+    /// Revoke cached UI state before any synchronous launchd/config work.
+    func prepareForAgentUnload() {
+        refreshBLEConnectionStatus(shouldQuery: false)
+    }
+
     /// 从 launchd 卸载 Agent（比 `stop` 更彻底：`KeepAlive` 下 stop 会立刻重启进程，仍占着蓝牙）。
     private func unloadAgentLaunchJobRemovingSocket() {
+        prepareForAgentUnload()
+        revocationFeedbackTask?.cancel()
+        let revocation = ApprovalAutomationControl.beginRevocation()
+        if revocation == .failed {
+            agentUserAlert = "自动批准策略撤销未完全确认，请核对 Codex/Kimi 配置；已打开的 CLI 会话需重新加载或重开。"
+        } else if revocation == .recovering {
+            monitorRevocationFeedback(revocation, message: "自动批准策略撤销未完全确认，请核对 Codex/Kimi 配置；已打开的 CLI 会话需重新加载或重开。")
+        }
         guard FileManager.default.fileExists(atPath: plistPath) else {
             removeStaleSocketIfNeeded()
             return
         }
         _ = runLaunchctlQuiet(["unload", plistPath])
         removeStaleSocketIfNeeded()
+    }
+
+    /// An Inspector lease can return to Agent before recovery feedback is ready.
+    /// An old monitor must not inspect or alert about that newer ownership visit.
+    private func monitorRevocationFeedback(_ initial: ApprovalAutomationControl.RevocationOutcome,
+                                          message: String) {
+        let transition = ownershipTransitionGeneration
+        revocationFeedbackTask = Task { @MainActor [weak self] in
+            let completion = await ApprovalRevocationFeedback.wait(initial, isCurrent: { [weak self] in
+                guard let self, self.ownershipTransitionGeneration == transition else { return false }
+                return !ApprovalAutomationControl.isEnabled()
+            })
+            guard completion == .notConfirmed, let self,
+                  self.ownershipTransitionGeneration == transition else { return }
+            self.agentUserAlert = message
+        }
     }
 
     /// 只删除没有进程监听的残留 socket；仍有 Agent 在监听（如手动启动的实例）时不能删，
@@ -352,7 +620,7 @@ final class AgentManager: ObservableObject {
             guard let eventHooks = value as? [[String: Any]] else { continue }
             for entry in eventHooks {
                 let cmds = entry["hooks"] as? [[String: Any]] ?? []
-                if cmds.contains(where: { isAhakeyHookCommand(($0["command"] as? String) ?? "") }) {
+                if cmds.contains(where: { JSONHooksConfiguration.owns(($0["command"] as? String) ?? "") }) {
                     return true
                 }
             }
@@ -365,11 +633,24 @@ final class AgentManager: ObservableObject {
               let hooks = settings["hooks"] as? [String: Any] else { return false }
         for (_, value) in hooks {
             guard let entries = value as? [[String: Any]] else { continue }
-            if entries.contains(where: { isAhakeyHookCommand(($0["command"] as? String) ?? "") }) {
+            if entries.contains(where: { JSONHooksConfiguration.owns(($0["command"] as? String) ?? "") }) {
                 return true
             }
         }
         return false
+    }
+
+    private func detectWorkBuddyHooksInstalled() -> Bool {
+        guard let data = try? Data(contentsOf: workBuddySettingsURL),
+              let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let hooks = settings["hooks"] as? [String: Any] else { return false }
+        return JSONHooksConfiguration.workBuddyEvents.allSatisfy { event in
+            guard let groups = hooks[event] as? [[String: Any]] else { return false }
+            return groups.contains { group in
+                guard let commands = group["hooks"] as? [[String: Any]] else { return false }
+                return commands.contains { JSONHooksConfiguration.ownsWorkBuddy($0["command"] as? String ?? "") }
+            }
+        }
     }
 
     private func detectCodexHooksInstalled() -> Bool {
@@ -389,11 +670,36 @@ final class AgentManager: ObservableObject {
             return false
         }
         // Kimi Code 首次启动会把旧 `~/.kimi` 的 hooks 原样迁移过来，迁移后不带 AhaKey 标记块。
-        return isAhakeyHookCommand(text) && text.contains("hook Kimi")
+        return KimiHooksConfiguration.containsManagedHook(in: text)
     }
 
     private func isAhakeyHookCommand(_ command: String) -> Bool {
         command.contains("ahakeyconfig-agent") || command.contains("ahakey-state")
+    }
+
+    func refreshCodexHookInstallationStatus() {
+        let fingerprint: String?
+        if let config = try? String(contentsOfFile: codexConfigPath, encoding: .utf8),
+           (try? CodexHookTrust.enablingHooksFeature(in: config)) == config {
+            fingerprint = try? CodexHookTrust.managedFingerprint(in: config, configPath: codexConfigPath)
+        } else {
+            fingerprint = nil
+        }
+        let next = hookInstallation.status(configuration: fingerprint)
+        if codexHookInstallationStatus != next { codexHookInstallationStatus = next }
+    }
+
+    private func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
+        do {
+            let entry = try StudioHookEntryInstaller.prepare(source: URL(fileURLWithPath: agentBinaryPath),
+                                                              destination: hookInstallation.entryURL)
+            try hookInstallation.confirmEntryUpgrade(entry)
+            try StatusHookReceipts().confirmEntryUpgrade(entry)
+            return entry
+        } catch {
+            agentUserAlert = String(format: NSLocalizedString("Hook 安装未继续。%@", comment: ""), error.localizedDescription)
+            return nil
+        }
     }
 
     /// 真去 connect 一下 agent socket，区分「活着的 agent」和「残留死 socket」。
@@ -473,10 +779,10 @@ final class AgentManager: ObservableObject {
         let expected = [agentBinaryPath, "--socket", socketPath]
         guard LaunchAgentConfiguration.needsRewrite(
             plistURL: URL(fileURLWithPath: plistPath), expectedArguments: expected
-        ) else { return true }
+        ) else { return ApprovalAutomationControl.resume() }
         // An already-loaded job keeps its previous arguments until it is unloaded.
         unloadAgentLaunchJobRemovingSocket()
-        return writeLaunchAgentPlist()
+        return writeLaunchAgentPlist() && ApprovalAutomationControl.resume()
     }
 
     func install() {
@@ -488,6 +794,7 @@ final class AgentManager: ObservableObject {
             agentUserAlert = NSLocalizedString("应用包内没有可执行的 ahakeyconfig-agent（路径：…/Contents/MacOS/ahakeyconfig-agent）。请确认发版脚本已把该二进制一并打进 .app；仅有主程序时无法安装守护进程。", comment: "")
             return
         }
+        guard let entry = prepareHookEntry() else { return }
 
         // 1. 先卸载旧 job，再写入 plist。否则同 Label 已加载时 launchd 可能继续持有旧 ProgramArguments。
         unloadAgentLaunchJobRemovingSocket()
@@ -496,31 +803,23 @@ final class AgentManager: ObservableObject {
         // 2. 仅当用户希望 Agent 持有蓝牙时才 load（否则只写入 plist，避免装完立刻抢 GATT）
         var loadFailed = false
         if bluetoothConnectionOwner == .agentDaemon {
+            guard ApprovalAutomationControl.resume() else {
+                agentUserAlert = "无法启用审批管理，请检查应用支持目录权限。"; return
+            }
             let load = runLaunchctlDetailed(["load", plistPath])
             if !load.ok && !isBenignLaunchctlLoadMessage(load.mergedOutput) {
                 loadFailed = true
                 log.error("launchctl load failed: \(load.mergedOutput)")
                 let out = load.mergedOutput.isEmpty ? NSLocalizedString("（无输出，退出非 0）", comment: "") : load.mergedOutput
-                agentUserAlert = String(format: NSLocalizedString("LaunchAgent 的 plist 已保存，但 launchctl load 失败，守护进程未载入。\n\nlaunchctl 输出：\n%@\n\n常见原因：同一 Label 已存在、plist 无效、对 ~/Library/LaunchAgents 无写权限。可先点「卸载」再装，或在「控制台」搜索 %@。", comment: ""), out, label)
+                agentUserAlert = "LaunchAgent 的 plist 已保存，但 launchctl load 失败，守护进程未载入。\n\nlaunchctl 输出：\n\(out)\n\n常见原因：同一 Label 已存在、plist 无效、对 ~/Library/LaunchAgents 无写权限。请在设备信息中检查后台状态，或在「控制台」搜索 \(label)。"
             }
         }
 
-        // 3. 安装 Claude / Cursor / Codex / Kimi hooks（直接指向 agent 二进制 hook 子命令）
-        let claudeLine = installClaudeHooks()
-        let cursorLine = installCursorHooks()
-        let codexLine = installCodexHooks()
-        let kimiLine = installKimiHooks()
-
+        var lines = installHookEntries(using: entry)
         refresh()
-
-        var lines: [String] = []
         if bluetoothConnectionOwner == .agentDaemon, !loadFailed {
-            lines.append(NSLocalizedString("launchctl load 已执行。若数秒后未显示「运行中」，请点「查看日志」。", comment: ""))
+            lines.insert("launchctl load 已执行。若数秒后后台仍未运行，请打开「高级调试工具 → Hook 日志」。", at: 0)
         }
-        if !claudeLine.isEmpty { lines.append(claudeLine) }
-        if !cursorLine.isEmpty { lines.append(cursorLine) }
-        if !codexLine.isEmpty { lines.append(codexLine) }
-        if !kimiLine.isEmpty { lines.append(kimiLine) }
         let tail = lines.joined(separator: "\n\n")
         if let err = agentUserAlert {
             agentUserAlert = err + (tail.isEmpty ? "" : "\n\n——\n\n" + tail)
@@ -530,8 +829,8 @@ final class AgentManager: ObservableObject {
     }
 
     func uninstall(bleManager: AhaKeyBLEManager? = nil) {
+        unloadAgentLaunchJobRemovingSocket()
         // 1. 卸载 LaunchAgent
-        _ = runLaunchctlQuiet(["unload", plistPath])
         try? FileManager.default.removeItem(atPath: plistPath)
 
         // 2. 清理老版本 shell hook 脚本（如果存在）
@@ -542,6 +841,11 @@ final class AgentManager: ObservableObject {
         removeCursorHooks()
         removeCodexHooks()
         _ = removeKimiHooks()
+        _ = updateWorkBuddyHooks(installingAt: nil)
+        _ = updateCopilotHooks(install: false)
+        _ = updateAntigravityHooks(install: false)
+        _ = updateOpenCodeHooks(install: false)
+        for client in [StudioHookClient.cline, .pi, .openClaw] { _ = updateAdditionalStatusHook(client, install: false) }
 
         // 4. 清理 socket
         removeStaleSocketIfNeeded()
@@ -557,7 +861,15 @@ final class AgentManager: ObservableObject {
     /// 启动 Agent 守护进程（先确保 Job 已 load，再 start；适合「已安装但未运行」）。
     func start() {
         guard isInstalled else {
-            agentUserAlert = NSLocalizedString("尚未安装 LaunchAgent。请先点「安装并启用」。", comment: "")
+            agentUserAlert = "请先在设备信息中设置后台联动。"
+            return
+        }
+        if checkAgentSystemDisabled() {
+            agentUserAlert = agentSystemDisabledMessage
+            return
+        }
+        if bluetoothConnectionOwner == .agentDaemon, let bleManager = agentFallbackBLEManager {
+            applyBluetoothOwner(.agentDaemon, bleManager: bleManager, isLaunch: false)
             return
         }
         guard prepareLaunchAgentForStart() else { return }
@@ -576,7 +888,7 @@ final class AgentManager: ObservableObject {
                 if !startRes.ok {
                     m += String(format: NSLocalizedString("start：\n%@\n\n", comment: ""), startRes.mergedOutput.isEmpty ? NSLocalizedString("（无输出）", comment: "") : startRes.mergedOutput)
                 }
-                m += String(format: NSLocalizedString("请点「查看日志」检查 %@；并确认系统「隐私与安全性」中已允许本应用使用蓝牙；若通过 LaunchAgent 拉起 agent 子进程，也需为同一签名的二进制授权。", comment: ""), self.logFilePath)
+                m += "请在「高级调试工具 → Hook 日志」查看后台日志，并在系统「隐私与安全性」中确认已允许蓝牙访问。"
                 self.agentUserAlert = m
             } else if (!loadRes.ok && !isBenignLaunchctlLoadMessage(loadRes.mergedOutput)) || !startRes.ok {
                 self.agentUserAlert = String(format: NSLocalizedString("Agent 已运行。附注：launchctl 输出 — load：%@ start：%@", comment: ""), loadRes.mergedOutput, startRes.mergedOutput)
@@ -664,7 +976,7 @@ final class AgentManager: ObservableObject {
     func readUserKimiConfigForDisplay() -> String {
         let path = kimiConfigPath
         guard FileManager.default.fileExists(atPath: path) else {
-            return String(format: NSLocalizedString("（文件不存在：%@）\n\n可先点「安装 Kimi Hooks」创建并写入 AhaKey 标记块；须已安装并使用 Kimi Code CLI：https://moonshotai.github.io/kimi-cli/", comment: ""), path)
+            return "（文件不存在：\(path)）\n\n可在状态钩子中添加 Kimi Code。"
         }
         return (try? String(contentsOfFile: path, encoding: .utf8)) ?? String(format: NSLocalizedString("（存在但无法读取：%@）", comment: ""), path)
     }
@@ -818,94 +1130,42 @@ final class AgentManager: ObservableObject {
 
     // MARK: - Claude hooks 追加
 
-    /// Claude Code 支持的 hook 事件（和 HookClient.eventMap 对齐）
-    private let hookEvents: [String] = [
-        "Notification",
-        "PermissionRequest",
-        "PreToolUse",
-        "PostToolUse",
-        "Stop",
-        "SubagentStop",  // Claude Code 拆分后：手动终止任务时触发此事件
-        "SessionStart",
-        "SessionEnd",
-        "UserPromptSubmit",
-        "TaskCompleted",
-        "PreCompact",
-    ]
-
-    /// Shell 安全地引用一个路径（单引号包裹 + 转义内部单引号）
-    private func shellQuote(_ s: String) -> String {
-        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    }
-
     /// 空串表示已写入；非空为「跳过 / 失败」说明，需展示给用户。
-    private func installClaudeHooks() -> String {
-        guard var settings = loadClaudeSettings() else {
-            return NSLocalizedString("Claude Hooks：未找到 ~/.claude/settings.json，已跳过。使用 Claude Code 并生成该文件后，可再点「安装 Claude Hooks」。", comment: "")
-        }
-        var hooks = settings["hooks"] as? [String: Any] ?? [:]
-
-        let binQuoted = shellQuote(agentBinaryPath)
-
-        for event in hookEvents {
-            let ahakeyCmd = "\(binQuoted) hook \(event)"
-            var eventHooks = hooks[event] as? [[String: Any]] ?? []
-
-            // 先清掉老的 ahakey 条目，避免 shell 脚本 + 新二进制并存
-            for i in eventHooks.indices {
-                var entry = eventHooks[i]
-                if var cmds = entry["hooks"] as? [[String: Any]] {
-                    cmds.removeAll { isAhakeyHookCommand(($0["command"] as? String) ?? "") }
-                    entry["hooks"] = cmds
-                    eventHooks[i] = entry
-                }
+    private func installClaudeHooks(at hookPath: String) -> String {
+        let settingsFileExists = FileManager.default.fileExists(atPath: claudeSettingsPath)
+        let current = loadClaudeSettings()
+        if current == nil {
+            if settingsFileExists { return "Claude Code：无法读取配置。" }
+            guard StudioHarnessCatalog.detect().contains(StudioHookClient.claude.name) else {
+                return "Claude Code：未检测到。"
             }
-
-            if let idx = eventHooks.firstIndex(where: { ($0["matcher"] as? String) == "" }) {
-                var entry = eventHooks[idx]
-                var cmds = entry["hooks"] as? [[String: Any]] ?? []
-                cmds.append(["type": "command", "command": ahakeyCmd])
-                entry["hooks"] = cmds
-                eventHooks[idx] = entry
-            } else {
-                eventHooks.append([
-                    "matcher": "",
-                    "hooks": [["type": "command", "command": ahakeyCmd]],
-                ])
+        }
+        do {
+            let settings = try JSONHooksConfiguration.installing(in: current ?? [:], client: .claude, agentPath: hookPath)
+            let directory = URL(fileURLWithPath: claudeSettingsPath).deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            guard saveClaudeSettings(settings) else {
+                return "Claude Code：无法写入 Hook 配置。"
             }
-            hooks[event] = eventHooks
-        }
-
-        settings["hooks"] = hooks
-        if saveClaudeSettings(settings) {
-            log.info("Claude hooks 已写入 ahakeyconfig-agent hook 子命令")
-            return ""
-        }
-        return String(format: NSLocalizedString("Claude Hooks：无法写入 %@。请检查该文件或父目录的权限/只读状态。", comment: ""), claudeSettingsPath)
+        } catch { return "Claude Hooks：配置结构无效，未修改现有文件。" }
+        if let error = confirmHookReceipt(.claude, path: claudeSettingsPath) { return error }
+        guard ApprovalAutomationControl.resume(.claude) else { return "无法恢复 Claude 审批管理权限。" }
+        log.info("Claude hooks 已写入固定入口")
+        return ""
     }
 
-    private func removeClaudeHooks() {
-        guard var settings = loadClaudeSettings() else { return }
-        guard var hooks = settings["hooks"] as? [String: Any] else { return }
-
-        for event in hookEvents {
-            guard var eventHooks = hooks[event] as? [[String: Any]] else { continue }
-            for i in eventHooks.indices {
-                var entry = eventHooks[i]
-                if var cmds = entry["hooks"] as? [[String: Any]] {
-                    cmds.removeAll { isAhakeyHookCommand(($0["command"] as? String) ?? "") }
-                    entry["hooks"] = cmds
-                    eventHooks[i] = entry
-                }
-            }
-            hooks[event] = eventHooks
-        }
-
-        settings["hooks"] = hooks
-        if !saveClaudeSettings(settings) {
-            log.error("removeClaudeHooks: 无法写回 settings")
-        } else {
+    @discardableResult
+    private func removeClaudeHooks() -> String? {
+        guard FileManager.default.fileExists(atPath: claudeSettingsPath) else { return nil }
+        guard let settings = loadClaudeSettings() else { return "Claude Hooks：无法读取或解析配置，未修改文件。" }
+        do {
+            let next = try JSONHooksConfiguration.removing(in: settings, client: .claude)
+            guard saveClaudeSettings(next) else { return "Claude Hooks：无法写回配置，请检查文件权限。" }
             log.info("Claude hooks 中 ahakey 条目已移除")
+            return nil
+        } catch {
+            log.error("removeClaudeHooks: 配置结构无效，未写入")
+            return "Claude Hooks：配置结构无效，未修改文件。"
         }
     }
 
@@ -930,121 +1190,354 @@ final class AgentManager: ObservableObject {
 
     // MARK: - Cursor hooks
 
-    /// Cursor 支持的 hook 事件（小驼峰，与 `HookClient` 一致）。
-    /// 批准链集中在 `preToolUse`（在任意工具前调用，可 stdout `permission`）；若你在 `hooks.json` 里自行添加
-    /// `beforeShellExecution` / `beforeMCPExecution` 并指向本 agent，其事件名在 `HookClient` 中同样支持拨杆。
-    /// 安装时写入这些事件；**卸载**时会遍历 `hooks` 的**所有键**（含旧版/合并进的 `beforeReadFile`、`beforeSubmitPrompt` 等），避免只卸一半导致「没反应」。
-    private let cursorHookEvents: [String] = [
-        "sessionStart",
-        "sessionEnd",
-        "preToolUse",
-        "beforeShellExecution",
-        "beforeMCPExecution",
-        "beforeReadFile",
-        "beforeSubmitPrompt",
-        "postToolUse",
-        "stop",
-    ]
-
     private let codexHookBlockStart = CodexHookTrust.blockStart
     private let codexHookBlockEnd = CodexHookTrust.blockEnd
-    private let kimiHookBlockStart = "# BEGIN AhaKey Kimi Hooks"
-    private let kimiHookBlockEnd = "# END AhaKey Kimi Hooks"
-    private let kimiHookEntries: [(event: String, agentEvent: String, timeout: Int)] = [
-        ("Notification", "KimiNotification", 10),
-        ("SessionStart", "KimiSessionStart", 10),
-        ("SessionEnd", "KimiSessionEnd", 10),
-        ("PreToolUse", "KimiPreToolUse", 20),
-        ("PostToolUse", "KimiPostToolUse", 10),
-        ("UserPromptSubmit", "KimiUserPromptSubmit", 10),
-        ("Stop", "KimiStop", 10),
-    ]
+    private let kimiHookBlockStart = KimiHooksConfiguration.blockStart
+    private let kimiHookBlockEnd = KimiHooksConfiguration.blockEnd
 
-    /// 单独安装 Claude hooks
-    func installClaudeHooksOnly() {
+
+    private func installHookEntries(_ clients: [StudioHookClient] = StudioHookClient.allCases,
+                                    using entry: CodexHookInstallation.EntryIdentity) -> [String] {
+        let hookPath = hookInstallation.entryURL.path
+        return clients.compactMap { client in
+            let message: String
+            switch client {
+            case .claude: message = installClaudeHooks(at: hookPath)
+            case .cursor: message = installCursorHooks(at: hookPath)
+            case .codex: message = installCodexHooks(using: entry)
+            case .kimi:
+                message = installKimiHooks(at: hookPath)
+            case .workBuddy:
+                message = updateWorkBuddyHooks(installingAt: hookPath) ?? ""
+            case .copilot:
+                message = updateCopilotHooks(install: true) ?? ""
+            case .antigravity:
+                message = updateAntigravityHooks(install: true) ?? ""
+            case .openCode:
+                message = updateOpenCodeHooks(install: true) ?? ""
+            case .cline, .pi, .openClaw:
+                message = updateAdditionalStatusHook(client, install: true) ?? ""
+            }
+            return message.isEmpty ? nil : message
+        }
+    }
+
+    func hasHookConfiguration(_ client: StudioHookClient) -> Bool {
+        switch client {
+        case .claude: return claudeHooksInstalled
+        case .cursor: return cursorHooksInstalled
+        case .codex: return codexHooksInstalled
+        case .kimi: return kimiHooksInstalled
+        case .workBuddy: return workBuddyHooksInstalled
+        case .copilot: return copilotHooksInstalled
+        case .antigravity: return antigravityHooksInstalled
+        case .openCode: return openCodeHooksInstalled
+        case .cline, .pi, .openClaw: return additionalStatusHooksInstalled.contains(client)
+        }
+    }
+
+    func hookVerification(_ client: StudioHookClient) -> HookVerification? {
+        guard hasHookConfiguration(client) else { return nil }
+        if client == .codex, let status = codexHookInstallationStatus {
+            return .init(configurationChecked: status.configurationWritten, entryChecked: status.entryChecked,
+                         eventReceived: status.eventReceived, hosts: status.hosts)
+        }
+        if let target = statusHookReceiptTarget(client),
+           let status = StatusHookReceipts().status(client: target.0, configurations: target.1) {
+            return .init(configurationChecked: status.configurationChecked, entryChecked: status.entryChecked,
+                         eventReceived: status.eventReceived, hosts: status.hosts)
+        }
+        return .init(configurationChecked: false, entryChecked: false, eventReceived: false, hosts: [])
+    }
+
+    func hookConfigurationPaths(_ client: StudioHookClient) -> [String] {
+        let paths = client == .codex ? [codexConfigPath] : statusHookReceiptTarget(client)?.1.map(\.path) ?? []
+        return paths.map { ($0 as NSString).abbreviatingWithTildeInPath }
+    }
+
+    /// Prepares background Bluetooth independently of any external tool setup.
+    func prepareBackgroundService() -> Bool {
+        guard !isAgentOperationInProgress else { return false }
+        if FileManager.default.fileExists(atPath: plistPath) {
+            refresh()
+            return isInstalled
+        }
+        guard isAgentBinaryPresentInBundle else {
+            agentUserAlert = NSLocalizedString("应用包缺少 Agent，请重新安装完整的 AhaKey Studio。", comment: "")
+            return false
+        }
+        guard writeLaunchAgentPlist() else { return false }
+        refresh()
+        return isInstalled
+    }
+
+    func installAllHooks() {
+        let detected = StudioHarnessCatalog.detect()
+        let clients = StudioHookClient.allCases.filter { hasHookConfiguration($0) || detected.contains($0.name) }
+        installHooks(clients)
+    }
+    func installHook(_ client: StudioHookClient) { installHooks([client]) }
+
+    private func installHooks(_ clients: [StudioHookClient]) {
+        guard !isAgentOperationInProgress else { return }
+        guard isAgentBinaryPresentInBundle else {
+            agentUserAlert = NSLocalizedString("应用包缺少 Agent，请重新安装完整的 AhaKey Studio。", comment: "")
+            recordHookOperation("安装", clients: clients, completed: false)
+            return
+        }
         isAgentOperationInProgress = true
         defer { isAgentOperationInProgress = false }
-        let s = installClaudeHooks()
-        agentUserAlert = s.isEmpty ? NSLocalizedString("Claude Hooks 已写入 ~/.claude/settings.json。", comment: "") : s
+        agentUserAlert = nil
+        guard let entry = prepareHookEntry() else {
+            recordHookOperation("安装", clients: clients, completed: false)
+            return
+        }
+        // Prepare a missing LaunchAgent without starting or restarting the background process.
+        guard isInstalled || writeLaunchAgentPlist() else {
+            recordHookOperation("安装", clients: clients, completed: false)
+            return
+        }
+        let details = installHookEntries(clients, using: entry)
         refresh()
+        let configured = clients.filter { hasHookConfiguration($0) }.count
+        let messages = [clients.isEmpty
+            ? NSLocalizedString("后台服务已准备好。尚未检测到可安装 Hook 的工具。", comment: "")
+            : String(format: NSLocalizedString("已配置 %d/%d 个 Hook。", comment: ""), configured, clients.count)] + details
+        agentUserAlert = messages.joined(separator: "\n\n")
+        recordHookOperation("安装", clients: clients, completed: configured == clients.count)
     }
 
-    /// 单独移除 Claude hooks
-    func removeClaudeHooksOnly() {
-        removeClaudeHooks()
-        refresh()
+    func removeHook(_ client: StudioHookClient) { removeHooks([client]) }
+    func removeAllHooks() {
+        removeHooks(StudioHookClient.allCases)
     }
 
-    /// 单独安装 Cursor hooks（公开给 UI 用，例如只想补装 Cursor 时调用）
-    func installCursorHooksOnly() {
+    private func removeHooks(_ clients: [StudioHookClient]) {
+        guard !isAgentOperationInProgress else { return }
         isAgentOperationInProgress = true
         defer { isAgentOperationInProgress = false }
-        let s = installCursorHooks()
-        agentUserAlert = s.isEmpty ? NSLocalizedString("Cursor Hooks 已写入 ~/.cursor/hooks.json。", comment: "") : s
+        var messages: [String] = []
+        var encounteredError = false
+        for client in clients {
+            if let approval = ApprovalAutomationControl.Client(rawValue: client.rawValue),
+               !ApprovalAutomationControl.revoke(approval) {
+                messages.append(String(format: NSLocalizedString("%@ 的 AhaKey 审批策略恢复尚未确认。", comment: ""), client.name))
+                encounteredError = true
+            }
+            switch client {
+            case .claude:
+                if let error = removeClaudeHooks() { messages.append(error); encounteredError = true }
+            case .cursor:
+                let detail = performRemoveCursorHooksUserMessage(preferCompactMessage: true)
+                if !detail.isEmpty { messages.append(detail) }
+            case .codex: messages.append(removeCodexHooks())
+            case .kimi: messages.append(removeKimiHooks())
+            case .workBuddy:
+                if let error = updateWorkBuddyHooks(installingAt: nil) { messages.append(error); encounteredError = true }
+            case .copilot:
+                if let error = updateCopilotHooks(install: false) { messages.append(error); encounteredError = true }
+            case .antigravity:
+                if let error = updateAntigravityHooks(install: false) { messages.append(error); encounteredError = true }
+            case .openCode:
+                if let error = updateOpenCodeHooks(install: false) { messages.append(error); encounteredError = true }
+            case .cline, .pi, .openClaw:
+                if let error = updateAdditionalStatusHook(client, install: false) { messages.append(error); encounteredError = true }
+            }
+        }
         refresh()
+        for client in clients where !hasHookConfiguration(client) {
+            if let receipt = statusHookReceiptTarget(client) { StatusHookReceipts().clear(client: receipt.0) }
+        }
+        let completed = !encounteredError && !clients.contains(where: { hasHookConfiguration($0) })
+        let summary = !completed
+            ? NSLocalizedString("状态钩子卸载未确认，请核对结果。", comment: "")
+            : NSLocalizedString("所选状态钩子已卸载。已打开的 CLI 会话可能需要重新加载。", comment: "")
+        agentUserAlert = ([summary] + messages).joined(separator: "\n\n")
+        recordHookOperation("卸载", clients: clients, completed: completed)
     }
 
-    /// 单独安装 Codex hooks（Codex 0.125 为 inline TOML）。
-    func installCodexHooksOnly() {
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
-        let s = installCodexHooks()
-        agentUserAlert = s.isEmpty ? NSLocalizedString("Codex Hooks 已写入 ~/.codex/config.toml。\n\n安装完成。请重启 Codex 终端或客户端后再使用。", comment: "") : s
-        refresh()
+    private func recordHookOperation(_ operation: String, clients: [StudioHookClient], completed: Bool) {
+        let stamp = Date.now.formatted(date: .omitted, time: .standard)
+        let outcome = completed ? "完成" : "未确认"
+        let entry = "[\(stamp)] \(operation) \(clients.map(\.name).joined(separator: "、")) · \(outcome)"
+        hookOperationLog = ([entry] + hookOperationLog.split(separator: "\n").prefix(99).map(String.init))
+            .joined(separator: "\n")
     }
 
-    /// 单独移除 Cursor hooks
-    func removeCursorHooksOnly() {
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
-        agentUserAlert = performRemoveCursorHooksUserMessage()
-        refresh()
+    private func copilotHooks() throws -> CopilotStatusHooks {
+        try CopilotStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
+                               copilotHome: ProcessInfo.processInfo.environment["COPILOT_HOME"].flatMap { $0.isEmpty ? nil : $0 },
+                               entryPath: hookInstallation.entryURL.path)
     }
 
-    /// 单独移除 Codex hooks。
-    func removeCodexHooksOnly() {
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
-        agentUserAlert = removeCodexHooks()
-        refresh()
+    private func statusHookReceiptTarget(_ client: StudioHookClient) -> (StatusHookReceipts.Client, [URL])? {
+        switch client {
+        case .claude: return (.claude, [URL(fileURLWithPath: claudeSettingsPath)])
+        case .cursor: return (.cursor, [URL(fileURLWithPath: cursorHooksPath)])
+        case .kimi: return (.kimi, [URL(fileURLWithPath: kimiConfigPath)])
+        case .workBuddy: return (.workBuddy, [workBuddySettingsURL])
+        case .copilot: return (try? copilotHooks()).map { (.copilot, [$0.configurationURL]) }
+        case .antigravity: return (try? antigravityHooks()).map { (.antigravity, [$0.configurationURL]) }
+        case .openCode: return (try? openCodeHooks()).map { (.openCode, [$0.configurationURL]) }
+        case .cline, .pi, .openClaw:
+            return (try? additionalStatusHook(client)).map { ($0.client, $0.configuration.configurationURLs) }
+        default: return nil
+        }
     }
 
-    /// 单独安装 Kimi Code CLI hooks（当前 Kimi 配置，Beta）。
-    func installKimiHooksOnly() {
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
-        let s = installKimiHooks()
-        agentUserAlert = s.isEmpty && !kimiConfigIsLegacy
-            ? String(format: NSLocalizedString("""
-            Kimi Hooks 已写入 %@。
-
-            **拨杆接管**：AhaKey 会随拨杆改写该文件的 `default_permission_mode`（自动档 `yolo`、手动档 `manual`）。Kimi Code 只在**新建会话**时读取它：拨杆切换后新开的 kimi 会话即按拨杆审批；启动、断连或状态未知时，新会话默认恢复为 `manual`。已打开或恢复的会话不会随拨杆切换，需在 Kimi 内输入 `/permission` 选择手动模式（或用 `/yolo` 切换）；PreToolUse 不替代会话内审批。
-            自动档对应 Kimi 的「Ask When Needed」：常规编辑与命令自动执行，危险命令、提问与计划仍会询问。
-
-            安装完成。Hooks 为 Beta，行为以官方文档为准。
-            """, comment: ""), kimiConfigDisplayPath)
-            : s.isEmpty
-            ? String(format: NSLocalizedString("""
-            Kimi Hooks 已写入 %@。
-
-            **AhaKey 拨杆接管也会一并重打到本机 kimi-cli**。如果 kimi 当前已经打开，请**完全关闭并重新打开一次**；重开后，**拨杆 0/1 会直接接管当前会话的自动批准**，**不需要 `/reload`，也不需要 `/yolo`**。
-            以后若你**升级了 kimi-cli**，再次点击一次「安装 Kimi Hooks」即可把这层拨杆接管补回去，然后再重开一次 kimi。
-
-            安装完成。Hooks 为 Beta，行为以官方文档为准。
-            """, comment: ""), kimiConfigDisplayPath)
-            : s
-        refresh()
+    private func confirmHookReceipt(_ client: StatusHookReceipts.Client, path: String) -> String? {
+        do {
+            try StatusHookReceipts().confirm(client: client, configuration: URL(fileURLWithPath: path))
+            return nil
+        } catch {
+            log.error("Unable to confirm \(client.rawValue) Hook installation: \(error.localizedDescription)")
+            return NSLocalizedString("Hook 已写入。安装记录无法核对，请重试。", comment: "")
+        }
     }
 
-    /// 单独移除 Kimi Hooks 标记块。
-    func removeKimiHooksOnly() {
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
-        agentUserAlert = removeKimiHooks()
-        refresh()
+    private func additionalStatusHook(_ client: StudioHookClient) throws
+        -> (client: StatusHookReceipts.Client, configuration: any LocalStatusHookConfiguration) {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let executable = hookInstallation.entryURL.path
+        let environment = ProcessInfo.processInfo.environment
+        switch client {
+        case .cline:
+            return (.cline, try ClineStatusHooks(home: home, entryPath: executable))
+        case .pi:
+            let root = environment["PI_CODING_AGENT_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+            return (.pi, try PiStatusHooks(home: home, agentDirectory: root, entryPath: executable))
+        case .openClaw:
+            let root = environment["OPENCLAW_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 }
+            return (.openClaw, try OpenClawStatusHooks(home: home, stateDirectory: root, entryPath: executable))
+        default:
+            throw CocoaError(.featureUnsupported)
+        }
     }
 
-    private func installCursorHooks() -> String {
+    private func updateAdditionalStatusHook(_ client: StudioHookClient, install: Bool) -> String? {
+        do {
+            let adapter = try additionalStatusHook(client)
+            try adapter.configuration.update(install: install)
+            let receipts = StatusHookReceipts()
+            if install {
+                try receipts.confirm(client: adapter.client, configurations: adapter.configuration.configurationURLs)
+                if client == .openClaw {
+                    return NSLocalizedString("OpenClaw：插件已放到本机 Gateway 的扩展目录，请在 OpenClaw 启用 ahakey-studio-status。", comment: "")
+                }
+            } else {
+                receipts.clear(client: adapter.client)
+            }
+            return nil
+        } catch {
+            return String(format: NSLocalizedString("%@：无法更新状态钩子。\n%@", comment: ""), client.name, error.localizedDescription)
+        }
+    }
+
+    private func updateCopilotHooks(install: Bool) -> String? {
+        do {
+            let adapter = try copilotHooks()
+            if install {
+                try adapter.install()
+                try StatusHookReceipts().confirm(client: .copilot, configuration: adapter.configurationURL)
+            } else {
+                try adapter.uninstall()
+                StatusHookReceipts().clear(client: .copilot)
+            }
+            return nil
+        } catch CopilotStatusHooks.Failure.conflictingFile {
+            return "GitHub Copilot CLI：检测到同名配置，操作已停止。"
+        } catch {
+            return "GitHub Copilot CLI：无法更新状态钩子。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func antigravityHooks() throws -> AntigravityStatusHooks {
+        try AntigravityStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
+                                  entryPath: hookInstallation.entryURL.path)
+    }
+
+    private func updateAntigravityHooks(install: Bool) -> String? {
+        do {
+            let adapter = try antigravityHooks()
+            try adapter.update(install: install)
+            if install {
+                try StatusHookReceipts().confirm(client: .antigravity, configuration: adapter.configurationURL)
+            } else {
+                StatusHookReceipts().clear(client: .antigravity)
+            }
+            return nil
+        } catch AntigravityStatusHooks.Failure.conflictingName {
+            return NSLocalizedString("Antigravity：检测到同名 Hook，未改动配置。", comment: "")
+        } catch {
+            return String(format: NSLocalizedString("Antigravity：无法更新状态钩子。\n%@", comment: ""), error.localizedDescription)
+        }
+    }
+
+    private func openCodeHooks() throws -> OpenCodeStatusHooks {
+        try OpenCodeStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
+                               configHome: ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 },
+                               entryPath: hookInstallation.entryURL.path)
+    }
+
+    private func updateOpenCodeHooks(install: Bool) -> String? {
+        do {
+            let adapter = try openCodeHooks()
+            try adapter.update(install: install)
+            if install {
+                try StatusHookReceipts().confirm(client: .openCode, configuration: adapter.configurationURL)
+            } else {
+                StatusHookReceipts().clear(client: .openCode)
+            }
+            return nil
+        } catch OpenCodeStatusHooks.Failure.conflictingFile {
+            return NSLocalizedString("OpenCode：检测到同名插件，未改动配置。", comment: "")
+        } catch {
+            return String(format: NSLocalizedString("OpenCode：无法更新状态钩子。\n%@", comment: ""), error.localizedDescription)
+        }
+    }
+
+    private func updateWorkBuddyHooks(installingAt hookPath: String?) -> String? {
+        let exists = FileManager.default.fileExists(atPath: workBuddySettingsURL.path)
+        if !exists && hookPath == nil {
+            StatusHookReceipts().clear(client: .workBuddy)
+            return nil
+        }
+        guard hookPath == nil || exists || StudioHarnessCatalog.detect().contains(StudioHookClient.workBuddy.name) else {
+            return "WorkBuddy：未检测到。"
+        }
+        do {
+            var current: [String: Any] = [:]
+            var original: Data?
+            if exists {
+                let data = try Data(contentsOf: workBuddySettingsURL)
+                guard let settings = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    return "WorkBuddy：无法读取配置。"
+                }
+                current = settings
+                original = data
+            }
+            let next = try hookPath.map { try JSONHooksConfiguration.installing(in: current, client: .workBuddy, agentPath: $0) }
+                ?? JSONHooksConfiguration.removing(in: current, client: .workBuddy)
+            if !NSDictionary(dictionary: current).isEqual(to: next) {
+                let latest = try FileManager.default.fileExists(atPath: workBuddySettingsURL.path)
+                    ? Data(contentsOf: workBuddySettingsURL) : nil
+                guard latest == original else { return "WorkBuddy：配置已变化，请重试。" }
+                if !exists {
+                    try FileManager.default.createDirectory(at: workBuddySettingsURL.deletingLastPathComponent(),
+                                                            withIntermediateDirectories: true)
+                }
+                try JSONSerialization.data(withJSONObject: next, options: [.prettyPrinted, .sortedKeys])
+                    .write(to: workBuddySettingsURL.resolvingSymlinksInPath(), options: .atomic)
+            }
+            if hookPath != nil { try StatusHookReceipts().confirm(client: .workBuddy, configuration: workBuddySettingsURL) }
+            else { StatusHookReceipts().clear(client: .workBuddy) }
+            return nil
+        } catch {
+            return "WorkBuddy：Hook 配置更新失败。\n\(error.localizedDescription)"
+        }
+    }
+
+    private func installCursorHooks(at hookPath: String) -> String {
         // Cursor 的目录可能不存在，先建好
         let cursorDir = (cursorHooksPath as NSString).deletingLastPathComponent
         do {
@@ -1053,37 +1546,23 @@ final class AgentManager: ObservableObject {
             return String(format: NSLocalizedString("Cursor Hooks：无法创建目录 %@：%@", comment: ""), cursorDir, error.localizedDescription)
         }
 
+        if FileManager.default.fileExists(atPath: cursorHooksPath), loadCursorSettings() == nil {
+            return "Cursor Hooks：现有配置无法解析，未修改文件。"
+        }
         var settings = loadCursorSettings() ?? [:]
-        var hooks = settings["hooks"] as? [String: Any] ?? [:]
-
-        let binQuoted = shellQuote(agentBinaryPath)
-
-        for event in cursorHookEvents {
-            let cmd = "\(binQuoted) hook \(event)"
-            // Cursor：`{ "hooks": { "<event>": [{ "command": "...", "timeout": N }] } }`
-            // 读拨杆/写状态略慢，长超时与 `HookClient` 一致
-            let t: Int
-            if event == "beforeSubmitPrompt" { t = 30 }
-            else if ["preToolUse", "beforeShellExecution", "beforeMCPExecution", "beforeReadFile", "sessionStart"].contains(event) { t = 20 }
-            else { t = 10 }
-            var entries = hooks[event] as? [[String: Any]] ?? []
-            entries.removeAll { isAhakeyHookCommand(($0["command"] as? String) ?? "") }
-            entries.append(["command": cmd, "timeout": t])
-            hooks[event] = entries
-        }
-
-        settings["hooks"] = hooks
-        if settings["version"] == nil {
-            settings["version"] = 1
-        }
+        do {
+            settings = try JSONHooksConfiguration.installing(in: settings, client: .cursor, agentPath: hookPath)
+        } catch { return "Cursor Hooks：配置结构无效，未修改现有文件。" }
         if saveCursorSettings(settings) {
+            if let error = confirmHookReceipt(.cursor, path: cursorHooksPath) { return error }
+            guard ApprovalAutomationControl.resume(.cursor) else { return "无法恢复 Cursor 审批管理权限。" }
             log.info("Cursor hooks 已写入")
             return ""
         }
         return String(format: NSLocalizedString("Cursor Hooks：无法写入 %@。请检查权限或磁盘空间。", comment: ""), cursorHooksPath)
     }
 
-    private func installCodexHooks() -> String {
+    private func installCodexHooks(using entry: CodexHookInstallation.EntryIdentity) -> String {
         let codexDir = (codexConfigPath as NSString).deletingLastPathComponent
         do {
             try FileManager.default.createDirectory(atPath: codexDir, withIntermediateDirectories: true)
@@ -1091,35 +1570,72 @@ final class AgentManager: ObservableObject {
             return String(format: NSLocalizedString("Codex Hooks：无法创建目录 %@：%@", comment: ""), codexDir, error.localizedDescription)
         }
 
-        var config = (try? String(contentsOfFile: codexConfigPath, encoding: .utf8)) ?? ""
-        config = ensureCodexHooksFeatureEnabled(in: config)
+        let file = URL(fileURLWithPath: codexConfigPath).resolvingSymlinksInPath()
+        let original: String
+        let config: String
+        let fingerprint: String
+        let migrated: Bool
         do {
+            if FileManager.default.fileExists(atPath: file.path) {
+                original = try String(contentsOf: file, encoding: .utf8)
+            } else {
+                original = ""
+            }
+            let previous = try CodexHookTrust.managedFingerprint(in: original, configPath: codexConfigPath)
             config = try CodexHookTrust.installAgentHooks(
-                in: config, configPath: codexConfigPath, agentBinaryPath: agentBinaryPath
+                in: CodexHookTrust.enablingHooksFeature(in: original), configPath: codexConfigPath,
+                agentBinaryPath: hookInstallation.entryURL.path
             )
+            guard let planned = try CodexHookTrust.managedFingerprint(in: config, configPath: codexConfigPath) else {
+                return "Codex Hooks：无法确认将写入的 Hook 与信任记录。"
+            }
+            fingerprint = planned
+            migrated = previous != planned
         } catch {
             return String(format: NSLocalizedString("Codex Hooks：无法安全更新现有配置，未写入：%@", comment: ""), String(describing: error))
         }
 
         do {
-            try config.write(toFile: codexConfigPath, atomically: true, encoding: .utf8)
-            guard FileManager.default.fileExists(atPath: codexConfigPath),
-                  let written = try? String(contentsOfFile: codexConfigPath, encoding: .utf8),
-                  written.contains(codexHookBlockStart),
-                  written.contains(codexHookBlockEnd) else {
-                log.error("installCodexHooks: 写入后校验失败 \(self.codexConfigPath)")
-                return String(format: NSLocalizedString("Codex Hooks：已尝试写入 %@，但校验时未发现 AhaKey 标记块。请确认对「用户主目录 /.codex」有写权限，或关闭占用该文件的其它程序。", comment: ""), codexConfigPath)
+            if config != original {
+                let current = FileManager.default.fileExists(atPath: file.path)
+                    ? try String(contentsOf: file, encoding: .utf8) : ""
+                guard current == original else {
+                    return NSLocalizedString("Codex 配置刚刚发生变化，请重试安装。", comment: "")
+                }
+                try config.write(to: file, atomically: true, encoding: .utf8)
             }
-            log.info("Codex hooks 已写入 ~/.codex/config.toml")
-            let cliRepair = repairCodexCliPathIfNeeded()
-            return cliRepair.isEmpty
-                ? ""
-                : String(format: NSLocalizedString("Codex Hooks 已写入 ~/.codex/config.toml。\n\n%@\n\n安装完成。请重启 Codex 终端或客户端后再使用。", comment: ""), cliRepair)
+            guard try String(contentsOf: file, encoding: .utf8) == config else {
+                return "Codex Hooks：配置读回不一致，请重试安装。"
+            }
         } catch {
             log.error("installCodexHooks: \(error.localizedDescription)")
             return String(format: NSLocalizedString("Codex Hooks：无法写入 %@：%@", comment: ""), codexConfigPath, error.localizedDescription)
         }
+        do {
+            try hookInstallation.confirm(configuration: fingerprint, entry: entry, migrated: migrated)
+        } catch {
+            return "Codex Hooks：配置已写入，但无法保存安装验证记录。\n\(error.localizedDescription)"
+        }
+        refreshCodexHookInstallationStatus()
+        let status = codexHookInstallationStatus
+        var notes = [NSLocalizedString("Codex Hook · 配置已写入", comment: ""),
+                     status?.eventReceived == true
+                        ? NSLocalizedString("已收到真实 Codex Hook，接入已验证", comment: "")
+                        : NSLocalizedString("等待验证", comment: "")]
+        if status?.restartRequired == true && status?.eventReceived != true {
+            notes.append(NSLocalizedString("已有 Codex 会话需要重启所属进程以加载 Hook。", comment: ""))
+        }
+        if !ApprovalAutomationControl.resume(.codex) { notes.append("无法恢复 Codex 审批管理权限。") }
+        let cliRepair = repairCodexCliPathIfNeeded()
+        if !cliRepair.isEmpty { notes.append(cliRepair) }
+        return notes.joined(separator: "\n")
     }
+
+    static let codexHookRestartHint = NSLocalizedString(
+        "Hook 已更新。已打开的 Codex 会话需要重启所属终端或客户端进程。仅重新打开聊天页面可能无效。",
+        comment: ""
+    )
+    static let codexHookResumeCommand = "codex resume"
 
     private func repairCodexCliPathIfNeeded() -> String {
         let homeDirectory = FileManager.default.homeDirectoryForCurrentUser.path
@@ -1185,6 +1701,7 @@ final class AgentManager: ObservableObject {
     private func removeCodexHooks() -> String {
         let path = codexConfigPath
         guard FileManager.default.fileExists(atPath: path) else {
+            hookInstallation.clear()
             return String(format: NSLocalizedString("未找到 %@，无需移除 Codex Hooks。", comment: ""), path)
         }
         guard let config = try? String(contentsOfFile: path, encoding: .utf8) else {
@@ -1198,10 +1715,12 @@ final class AgentManager: ObservableObject {
             return String(format: NSLocalizedString("Codex Hooks：无法安全移除，未写入：%@", comment: ""), String(describing: error))
         }
         guard next != config else {
+            hookInstallation.clear()
             return String(format: NSLocalizedString("在 %@ 中未发现 AhaKey Codex hook 标记块。", comment: ""), path)
         }
         do {
-            try next.write(toFile: path, atomically: true, encoding: .utf8)
+            try next.write(to: URL(fileURLWithPath: path).resolvingSymlinksInPath(), atomically: true, encoding: .utf8)
+            hookInstallation.clear()
             log.info("Codex hooks 中 AhaKey 标记块已移除")
             return String(format: NSLocalizedString("已从 %@ 移除 AhaKey Codex Hooks。", comment: ""), path)
         } catch {
@@ -1209,89 +1728,31 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func ensureCodexHooksFeatureEnabled(in config: String) -> String {
-        var lines = config.components(separatedBy: .newlines)
-        var featuresStart: Int?
-        for (idx, line) in lines.enumerated() {
-            if line.trimmingCharacters(in: .whitespaces) == "[features]" {
-                featuresStart = idx
-                break
-            }
-        }
-
-        guard let start = featuresStart else {
-            var next = config.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !next.isEmpty { next += "\n\n" }
-            next += "[features]\nhooks = true\n"
-            return next
-        }
-
-        var sectionEnd = lines.count
-        if start + 1 < lines.count {
-            for idx in (start + 1)..<lines.count {
-                let trimmed = lines[idx].trimmingCharacters(in: .whitespaces)
-                if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
-                    sectionEnd = idx
-                    break
-                }
-            }
-        }
-
-        // Codex 新版用 `hooks`；旧版写过已废弃的 `codex_hooks`（会触发 deprecation 警告）。
-        // 两者都识别：保留/改写第一个命中为 `hooks = true`，其余（含所有 `codex_hooks`）删除。
-        let keyPattern = #"^\s*(codex_)?hooks\s*="#
-        let regex = try? NSRegularExpression(pattern: keyPattern)
-        var matchedIndices: [Int] = []
-        for idx in (start + 1)..<sectionEnd {
-            let line = lines[idx]
-            let range = NSRange(line.startIndex..<line.endIndex, in: line)
-            if regex?.firstMatch(in: line, range: range) != nil {
-                matchedIndices.append(idx)
-            }
-        }
-
-        guard let first = matchedIndices.first else {
-            lines.insert("hooks = true", at: start + 1)
-            return lines.joined(separator: "\n")
-        }
-
-        lines[first] = "hooks = true"
-        for idx in matchedIndices.dropFirst().reversed() {
-            lines.remove(at: idx)
-        }
-        return lines.joined(separator: "\n")
-    }
-
     private func escapeTomlBasicString(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
     }
 
-    private func installKimiHooks() -> String {
-        let kimiDir = (kimiConfigPath as NSString).deletingLastPathComponent
+    private func installKimiHooks(at hookPath: String) -> String {
+        let location = KimiConfigPolicySync.productionLocation
+        guard location.isValid else { return "Kimi 配置目录或版本标记无效，未修改配置。" }
+        let path = location.configURL.path
         do {
-            try FileManager.default.createDirectory(atPath: kimiDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: location.root, withIntermediateDirectories: true)
+            let config: String
+            if FileManager.default.fileExists(atPath: path) { config = try String(contentsOfFile: path, encoding: .utf8) }
+            else { config = "" }
+            let next = try KimiHooksConfiguration.installing(in: config, location: location, agentPath: hookPath)
+            try next.write(toFile: path, atomically: true, encoding: .utf8)
+            if let error = confirmHookReceipt(.kimi, path: path) { return error }
+            if location.layout == .legacyPython {
+                let result = patchInstalledKimiCliForAhaKeyDialControl()
+                guard result.isEmpty else { return result }
+            }
+            guard ApprovalAutomationControl.resume(.kimi) else { return "无法恢复 Kimi 审批管理权限。" }
+            return ""
         } catch {
-            return String(format: NSLocalizedString("Kimi Hooks：无法创建目录 %@：%@", comment: ""), kimiDir, error.localizedDescription)
-        }
-
-        var config = (try? String(contentsOfFile: kimiConfigPath, encoding: .utf8)) ?? ""
-        config = removeKimiHookBlock(from: config)
-        config = removeLegacyKimiHookEntries(from: config)
-        config = config.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !config.isEmpty { config += "\n\n" }
-        config += buildKimiHookBlock()
-        config += "\n"
-
-        do {
-            try writeKimiConfig(config, toFile: kimiConfigPath)
-            log.info("Kimi hooks 已写入 \(self.kimiConfigPath)")
-            // Kimi Code 是原生二进制，无 Python 源码可补丁；拨杆 → default_permission_mode 由 Agent 检测到 hooks 后同步。
-            guard kimiConfigIsLegacy else { return "" }
-            return patchInstalledKimiCliForAhaKeyDialControl()
-        } catch {
-            log.error("installKimiHooks: \(error.localizedDescription)")
-            return String(format: NSLocalizedString("Kimi Hooks：无法写入 %@：%@", comment: ""), kimiConfigPath, error.localizedDescription)
+            return "Kimi Hooks：无法安全更新 \(path)：\(error.localizedDescription)"
         }
     }
 
@@ -1311,7 +1772,7 @@ final class AgentManager: ObservableObject {
             return String(format: NSLocalizedString("""
             Kimi Hooks 已写入 %@，但**未找到可重打补丁的本机 kimi-cli 安装**。
 
-            请确认终端里存在 `kimi` 命令；确认后再次点击「安装 Kimi Hooks」即可重试拨杆接管补丁。
+            请确认终端里存在 `kimi` 命令；确认后再次点击「全部安装」即可重试拨杆接管补丁。
             """, comment: ""), kimiConfigDisplayPath)
         }
 
@@ -1326,7 +1787,7 @@ final class AgentManager: ObservableObject {
             Kimi Hooks 已写入 %@，但**本机 kimi-cli 拨杆接管补丁未完成**：
             %@
 
-            你可在确认 `kimi` 可执行后，再次点击「安装 Kimi Hooks」重试。
+            你可在确认 `kimi` 可执行后，再次点击「全部安装」重试。
             """, comment: ""), kimiConfigDisplayPath, error.localizedDescription)
         }
     }
@@ -1398,7 +1859,7 @@ final class AgentManager: ObservableObject {
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                     sock.settimeout(2.0)
                     sock.connect(_AHAKEY_SOCKET_PATH)
-                    sock.sendall(b'{"cmd":"approval_status"}\\n')
+                    sock.sendall(b'{"cmd":"kimi_approval_status"}\\n')
 
                     chunks: list[bytes] = []
                     while True:
@@ -1502,6 +1963,14 @@ final class AgentManager: ObservableObject {
                     )
                     return ApprovalResult(approved=True)
         """
+        let existing = try String(contentsOfFile: path, encoding: .utf8)
+        if existing.contains(marker) {
+            let upgraded = KimiApprovalRequestMigration.upgradeOwnedHelper(in: existing)
+            if upgraded != existing {
+                try upgraded.write(toFile: path, atomically: true, encoding: .utf8)
+                return .patched
+            }
+        }
         return try patchTextFile(
             atPath: path,
             marker: marker,
@@ -1594,7 +2063,9 @@ final class AgentManager: ObservableObject {
         guard let config = try? String(contentsOfFile: path, encoding: .utf8) else {
             return String(format: NSLocalizedString("无法读取 %@，请检查权限。", comment: ""), path)
         }
-        let next = removeLegacyKimiHookEntries(from: removeKimiHookBlock(from: config))
+        let next: String
+        do { next = try KimiHooksConfiguration.removing(in: config) }
+        catch { return "Kimi Hooks：无法安全移除，未修改配置：\(error.localizedDescription)" }
         guard next != config else {
             return String(format: NSLocalizedString("在 %@ 中未发现 AhaKey Kimi hook 标记块或旧版裸 hook。", comment: ""), path)
         }
@@ -1605,43 +2076,6 @@ final class AgentManager: ObservableObject {
         } catch {
             return String(format: NSLocalizedString("已生成移除后的内容，但无法写回 %@：%@", comment: ""), path, error.localizedDescription)
         }
-    }
-
-    private func buildKimiHookBlock() -> String {
-        let binQuoted = shellQuote(agentBinaryPath)
-        var lines: [String] = [
-            kimiHookBlockStart,
-            "# Managed by AhaKey Studio. Kimi CLI (Beta): multiple [[hooks]] entries; each runs with JSON on stdin.",
-            "# Dial integration is managed by AhaKey Studio. Re-click 'Install Kimi Hooks' after kimi-cli upgrades, then reopen kimi once.",
-        ]
-        for item in kimiHookEntries {
-            let cmdToml = escapeTomlBasicString("/bin/zsh -lc \(shellQuote("\(binQuoted) hook \(item.agentEvent)"))")
-            lines.append("")
-            lines.append("[[hooks]]")
-            lines.append("event = \"\(item.event)\"")
-            lines.append("matcher = \"\"")
-            lines.append("command = \"\(cmdToml)\"")
-            lines.append("timeout = \(item.timeout)")
-        }
-        lines.append("")
-        lines.append(kimiHookBlockEnd)
-        return lines.joined(separator: "\n")
-    }
-
-    private func removeKimiHookBlock(from config: String) -> String {
-        var lines = config.components(separatedBy: .newlines)
-        while let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == kimiHookBlockStart }),
-              let end = lines[start...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == kimiHookBlockEnd }) {
-            lines.removeSubrange(start...end)
-        }
-        return lines.joined(separator: "\n")
-            .replacingOccurrences(of: "\n\n\n", with: "\n\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
-    }
-
-    /// 清理未包在 BEGIN/END 标记块中的旧版 / Kimi Code 迁移来的 AhaKey Kimi hook，避免同一事件重复触发两次。
-    private func removeLegacyKimiHookEntries(from config: String) -> String {
-        KimiHookConfigText.removingBareAhaKeyHooks(from: config, blockMarkers: [kimiHookBlockStart, kimiHookBlockEnd])
     }
 
     /// 供「卸载主流程」等内部调用，无 UI 提示。
@@ -1663,21 +2097,15 @@ final class AgentManager: ObservableObject {
             return NSLocalizedString("hooks.json 中无「hooks」或为空，没有可移除的 AhaKey 项。", comment: "")
         }
 
-        var removedCount = 0
-        for event in Array(hooks.keys).sorted() {
-            guard var entries = hooks[event] as? [[String: Any]] else { continue }
-            let before = entries.count
-            entries.removeAll { isAhakeyHookCommand(($0["command"] as? String) ?? "") }
-            removedCount += before - entries.count
-            if entries.isEmpty {
-                hooks.removeValue(forKey: event)
-            } else {
-                hooks[event] = entries
-            }
-        }
+        let beforeCount = hooks.values.compactMap { $0 as? [[String: Any]] }.reduce(0) { $0 + $1.count }
+        do { settings = try JSONHooksConfiguration.removing(in: settings, client: .cursor) }
+        catch { return "Cursor Hooks：配置结构无效，未修改现有文件。" }
+        hooks = settings["hooks"] as? [String: Any] ?? [:]
+        let afterCount = hooks.values.compactMap { $0 as? [[String: Any]] }.reduce(0) { $0 + $1.count }
+        let removedCount = beforeCount - afterCount
 
         if removedCount == 0 {
-            return String(format: NSLocalizedString("在 %@ 中**未发现**包含 `ahakeyconfig-agent` 或 `ahakey-state` 的 `command`。\n\n若 Hook 在**项目级** `.cursor/hooks.json`，请在该仓库内手动删除；本按钮只改用户级 `~/.cursor/hooks.json`。", comment: ""), path)
+            return "在 \(path) 中**未发现**执行 AhaKey Agent 的 `command`。\n\n若 Hook 在**项目级** `.cursor/hooks.json`，请在该仓库内手动删除；本按钮只改用户级 `~/.cursor/hooks.json`。"
         }
 
         if hooks.isEmpty {
@@ -1718,6 +2146,36 @@ final class AgentManager: ObservableObject {
     }
 
     // MARK: - launchctl
+
+    var agentSystemDisabledMessage: String {
+        NSLocalizedString("后台服务已被系统停用。请在「切换方式」中重新选择「后台联动」。", comment: "")
+    }
+
+    private func checkAgentSystemDisabled() -> Bool {
+        let result = runLaunchctlDetailed(["print-disabled", "gui/\(getuid())"])
+        agentIsSystemDisabled = LaunchAgentConfiguration.systemDisabledOverride(
+            in: result.mergedOutput, commandSucceeded: result.ok, label: label) == true
+        return agentIsSystemDisabled
+    }
+
+    /// Only an explicit user action clears a system-disabled override. Neither
+    /// launch nor periodic heartbeat silently enables a service the user stopped.
+    func enableAgentAndRetry(bleManager: AhaKeyBLEManager) {
+        guard isInstalled, bluetoothConnectionOwner == .agentDaemon,
+              !isAgentOperationInProgress else { return }
+        let result = runLaunchctlDetailed(["enable", "gui/\(getuid())/\(label)"])
+        guard result.ok else {
+            agentUserAlert = NSLocalizedString("无法启用后台服务，请检查系统后台运行设置后重试。", comment: "")
+            return
+        }
+        guard !checkAgentSystemDisabled() else {
+            agentUserAlert = agentSystemDisabledMessage
+            return
+        }
+        agentUserAlert = nil
+        // Retry even if Agent is still the requested owner of an App fallback.
+        applyBluetoothOwner(.agentDaemon, bleManager: bleManager, isLaunch: false)
+    }
 
     private struct LaunchctlResult {
         let ok: Bool

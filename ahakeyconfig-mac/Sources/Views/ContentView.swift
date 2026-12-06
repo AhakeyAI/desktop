@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var bleManager: AhaKeyBLEManager
+    @State private var lastIdentifiedDevice: String?
     @StateObject private var voiceRelay = VoiceRelayService.shared
     @StateObject private var nativeSpeech = NativeSpeechTranscriptionService.shared
     @AppStorage(UnifiedOnboardingStorage.completedKey) private var unifiedOnboardingCompleted = false
@@ -17,6 +18,7 @@ struct ContentView: View {
                     unifiedOnboardingCompleted = true
                     voiceRelay.suppressPermissionOnboarding(for: 60)
                 }
+                .modifier(LivePermissionRefresh(bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech))
                 .transition(.opacity)
                 .zIndex(20)
             } else {
@@ -24,15 +26,20 @@ struct ContentView: View {
                 mainWorkspace
             }
         }
+        .onChange(of: bleManager.deviceUUIDForDisplay) { deviceID in
+            if let identified = StudioDeviceScope(deviceID).deviceID { lastIdentifiedDevice = identified }
+        }
         .onAppear {
+            if let identified = StudioDeviceScope(bleManager.deviceUUIDForDisplay).deviceID { lastIdentifiedDevice = identified }
             if shouldShowUnifiedOnboarding {
                 voiceRelay.suppressPermissionOnboarding(for: 60)
             } else {
                 voiceRelay.showsPermissionOnboarding = false
             }
-            bleManager.refreshBluetoothAuthorization()
-            voiceRelay.refreshPermissions(deferredTCCRequery: true)
-            nativeSpeech.refreshPermissions(deferredTCCRequery: true)
+            PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
         }
         .onChange(of: onboardingPermissionState.allPermissionsGranted) { allGranted in
             if allGranted {
@@ -46,11 +53,14 @@ struct ContentView: View {
 
     @ViewBuilder
     private var mainWorkspace: some View {
+        let scope = StudioDeviceScope(bleManager.deviceUUIDForDisplay ?? lastIdentifiedDevice)
         if #available(macOS 14.0, *) {
-            AhaKeyStudioView(bleManager: bleManager)
+            AhaKeyStudioView(bleManager: bleManager, scope: scope)
+                .id(scope.deviceID)
                 .focusEffectDisabled()
         } else {
-            AhaKeyStudioView(bleManager: bleManager)
+            AhaKeyStudioView(bleManager: bleManager, scope: scope)
+                .id(scope.deviceID)
         }
     }
 
@@ -67,6 +77,7 @@ struct ContentView: View {
             voiceSummary: voiceRelay.statusMessage,
             speechSummary: nativeSpeech.statusMessage,
             isRecording: nativeSpeech.isRecording,
+            isStartingRecording: nativeSpeech.isStartingRecording,
             transcriptPreview: nativeSpeech.transcriptPreview,
             lastCommittedText: nativeSpeech.lastCommittedText,
             speechStatusMessage: nativeSpeech.statusMessage
@@ -89,7 +100,7 @@ struct ContentView: View {
             },
             requestPermission: { kind in
                 voiceRelay.suppressPermissionOnboarding()
-                requestSingleOnboardingPermission(
+                requestSingleSystemPermission(
                     kind,
                     bleManager: bleManager,
                     voiceRelay: voiceRelay,
@@ -98,9 +109,7 @@ struct ContentView: View {
             },
             recheckPermissions: {
                 voiceRelay.suppressPermissionOnboarding()
-                bleManager.refreshBluetoothAuthorization()
-                voiceRelay.refreshPermissions(deferredTCCRequery: true)
-                nativeSpeech.refreshPermissions(deferredTCCRequery: true)
+                return await PermissionPanelRefresh.perform(ble: bleManager, voice: voiceRelay, speech: nativeSpeech, userInitiated: true)
             },
             openSystemSettings: {
                 voiceRelay.suppressPermissionOnboarding()
@@ -119,7 +128,7 @@ struct ContentView: View {
 }
 
 @MainActor
-private func requestSingleOnboardingPermission(
+func requestSingleSystemPermission(
     _ kind: AhaKeyOnboardingPermissionKind,
     bleManager: AhaKeyBLEManager,
     voiceRelay: VoiceRelayService,
@@ -129,55 +138,26 @@ private func requestSingleOnboardingPermission(
 
     switch kind {
     case .bluetooth:
-        bleManager.ensureCentralManager()
-        bleManager.refreshBluetoothAuthorization()
-        bleManager.userInitiatedConnect()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            bleManager.refreshBluetoothAuthorization()
-            if bleManager.bluetoothAuthorizationDeniedOrRestricted || !bleManager.bluetoothPoweredOn {
-                openOnboardingPermissionSettings(.bluetooth)
-            }
+        if bleManager.bluetoothAuthorizationDeniedOrRestricted {
+            openOnboardingPermissionSettings(.bluetooth)
+        } else {
+            bleManager.userInitiatedConnect()
         }
-
     case .inputMonitoring:
-        voiceRelay.requestInputMonitoringPermission()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            voiceRelay.refreshPermissions(deferredTCCRequery: true)
-            if !voiceRelay.inputMonitoringGranted {
-                openOnboardingPermissionSettings(.inputMonitoring)
-            }
-        }
-
+        PermissionSetupGuideController.shared.open(.inputMonitoring)
     case .accessibility:
-        voiceRelay.requestAccessibilityPermission()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            voiceRelay.refreshPermissions(deferredTCCRequery: true)
-            if !voiceRelay.accessibilityGranted {
-                openOnboardingPermissionSettings(.accessibility)
-            }
-        }
-
+        PermissionSetupGuideController.shared.open(.accessibility)
     case .microphone:
         nativeSpeech.requestMicrophonePermission()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            nativeSpeech.refreshPermissions(deferredTCCRequery: true)
-            if !nativeSpeech.microphoneGranted {
-                openOnboardingPermissionSettings(.microphone)
-            }
-        }
-
     case .speechRecognition:
         nativeSpeech.requestSpeechRecognitionPermission()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            nativeSpeech.refreshPermissions(deferredTCCRequery: true)
-            if !nativeSpeech.speechRecognitionGranted {
-                openOnboardingPermissionSettings(.speechRecognition)
-            }
-        }
-
     case .siri, .dictation:
         openOnboardingPermissionSettings(kind)
     }
+    // The shared monitor continues checking while Settings or a system prompt
+    // owns focus. Both panels use exactly the same post-request refresh path.
+    PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
+
 }
 
 @MainActor
@@ -234,6 +214,8 @@ private func openFirstMissingOnboardingPermissionSettings(
 
 @MainActor
 private func openOnboardingPermissionSettings(_ kind: AhaKeyOnboardingPermissionKind) {
+    if kind == .accessibility { PermissionSetupGuideController.shared.open(.accessibility); return }
+    if kind == .inputMonitoring { PermissionSetupGuideController.shared.open(.inputMonitoring); return }
     let candidates: [String]
     switch kind {
     case .bluetooth:
@@ -284,7 +266,15 @@ private func openCombinedOnboardingPrivacySettingsURL() {
 }
 
 @discardableResult
+@MainActor
 private func openFirstAvailableOnboardingSystemSettingsURL(_ candidates: [String]) -> Bool {
+    if candidates.first?.contains("Privacy_Accessibility") == true {
+        PermissionSetupGuideController.shared.open(.accessibility); return true
+    }
+    if candidates.first?.contains("Privacy_ListenEvent") == true {
+        PermissionSetupGuideController.shared.open(.inputMonitoring); return true
+    }
+
     for candidate in candidates {
         guard let url = URL(string: candidate) else { continue }
         if NSWorkspace.shared.open(url) {

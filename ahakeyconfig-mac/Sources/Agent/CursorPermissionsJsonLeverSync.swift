@@ -1,8 +1,9 @@
+import AhaKeyConfigShared
 import Foundation
 
 /// IDE 内 Agent 终端 TUI 的 **「Not in allowlist」** 与 `~/.cursor/permissions.json` 里的 **`terminalAllowlist`**
 /// 有关（见 Cursor 文档「permissions.json reference」），与 **`~/.cursor/cli-config.json`（CLI 权限）是两套**。
-/// 只改 cli-config 不会作用到该 TUI；拨杆为 0 时在此文件临时合并通配项。
+/// 只改 cli-config 不会作用到该 TUI；验证自动绑定后临时合并有归属记录的通配项。
 enum CursorPermissionsJsonLeverSync {
     private static var permURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
@@ -16,70 +17,46 @@ enum CursorPermissionsJsonLeverSync {
     }
 
     /// Cursor 桌面端在 Hook 返回 allow 后仍执行自身的 Allowlist 检查。
-    /// 真机验证 `*` 能覆盖任意命令；手动档恢复安装前的完整文件。
+    /// 手动档只撤销 AhaKey 加入的通配项，保留用户后续修改。
     private static let relaxedTerminalPrefixes: [String] = ["*"]
+
+    /// 旧版自动档可能创建了原本不存在的 permissions.json。仅当标记和内容都与
+    /// AhaKey 生成的文件完全一致时归档它，避免离线后仍沿用宽松的终端白名单。
+    static func removeLegacyGeneratedPermissionsIfSafe() -> Bool {
+        removeLegacyGeneratedPermissionsIfSafe(
+            in: permURL.deletingLastPathComponent(), managedPrefixes: relaxedTerminalPrefixes
+        )
+    }
+
+    static func removeLegacyGeneratedPermissionsIfSafe(
+        in directory: URL, managedPrefixes: [String]
+    ) -> Bool {
+        let fm = FileManager.default
+        let marker = directory.appendingPathComponent(".ahakey_had_no_permissions_json")
+        let permissions = directory.appendingPathComponent("permissions.json")
+        let archive = directory.appendingPathComponent("permissions.json.ahakey.legacy-allowlist.bak")
+        guard fm.fileExists(atPath: marker.path),
+              !fm.fileExists(atPath: archive.path),
+              let root = readJson(permissions), root.count == 1,
+              let allowlist = root["terminalAllowlist"] as? [String],
+              allowlist == managedPrefixes else { return false }
+        do {
+            try fm.moveItem(at: permissions, to: archive)
+            try fm.removeItem(at: marker)
+            return true
+        } catch {
+            return false
+        }
+    }
 
     static func apply(switchStateAuto: Bool) {
         apply(switchStateAuto: switchStateAuto, permissionsURL: permURL)
     }
 
     static func apply(switchStateAuto: Bool, permissionsURL: URL) {
-        if switchStateAuto {
-            applyRelaxed(permissionsURL: permissionsURL)
-        } else {
-            restoreIfNeeded(permissionsURL: permissionsURL)
-        }
-    }
-
-    private static func applyRelaxed(permissionsURL: URL) {
-        let dir = permissionsURL.deletingLastPathComponent()
-        let snapshotURL = snapshotURL(for: permissionsURL)
-        let hadNoPriorMarker = hadNoPriorMarker(for: permissionsURL)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-
-        let fm = FileManager.default
-        if !fm.fileExists(atPath: snapshotURL.path) && !fm.fileExists(atPath: hadNoPriorMarker.path) {
-            if fm.fileExists(atPath: permissionsURL.path) {
-                do {
-                    if fm.fileExists(atPath: snapshotURL.path) { try? fm.removeItem(at: snapshotURL) }
-                    try fm.copyItem(at: permissionsURL, to: snapshotURL)
-                } catch {
-                    fprintStderr("CursorPermissionsJsonLeverSync: 无法备份原 permissions.json: \(error.localizedDescription)\n")
-                }
-            } else {
-                try? Data().write(to: hadNoPriorMarker, options: .atomic)
-            }
-        }
-
-        var root = readJson(permissionsURL) ?? [:]
-        var list = stringArray(root["terminalAllowlist"])
-        for t in relaxedTerminalPrefixes where !list.contains(t) {
-            list.append(t)
-        }
-        root["terminalAllowlist"] = list
-        if !writeJson(root, to: permissionsURL) {
-            fprintStderr("CursorPermissionsJsonLeverSync: 无法写回 \(permissionsURL.path)\n")
-        }
-    }
-
-    private static func restoreIfNeeded(permissionsURL: URL) {
-        let snapshotURL = snapshotURL(for: permissionsURL)
-        let hadNoPriorMarker = hadNoPriorMarker(for: permissionsURL)
-        let fm = FileManager.default
-        if fm.fileExists(atPath: hadNoPriorMarker.path) {
-            try? fm.removeItem(at: hadNoPriorMarker)
-            if fm.fileExists(atPath: permissionsURL.path) { try? fm.removeItem(at: permissionsURL) }
-            if fm.fileExists(atPath: snapshotURL.path) { try? fm.removeItem(at: snapshotURL) }
-            return
-        }
-        guard fm.fileExists(atPath: snapshotURL.path) else { return }
-        do {
-            if fm.fileExists(atPath: permissionsURL.path) { try fm.removeItem(at: permissionsURL) }
-            try fm.copyItem(at: snapshotURL, to: permissionsURL)
-            try fm.removeItem(at: snapshotURL)
-        } catch {
-            fprintStderr("CursorPermissionsJsonLeverSync: 无法从快照恢复 permissions.json: \(error.localizedDescription)\n")
-        }
+        _ = CursorApprovalPolicySync.apply(auto: switchStateAuto, kind: .desktop,
+            directory: permissionsURL.deletingLastPathComponent(),
+            controlDirectory: permissionsURL == permURL ? ApprovalAutomationControl.productionDirectory : permissionsURL.deletingLastPathComponent().appendingPathComponent("control"))
     }
 
     private static func readJson(_ url: URL) -> [String: Any]? {
@@ -88,27 +65,10 @@ enum CursorPermissionsJsonLeverSync {
         return o
     }
 
-    @discardableResult
-    private static func writeJson(_ root: [String: Any], to url: URL) -> Bool {
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: root, options: [.prettyPrinted, .sortedKeys]
-        ) else { return false }
-        do {
-            try data.write(to: url, options: .atomic)
-            return true
-        } catch {
-            return false
-        }
-    }
-
     private static func stringArray(_ v: Any?) -> [String] {
         if let a = v as? [String] { return a }
         if let a = v as? [Any] { return a.compactMap { $0 as? String } }
         return []
-    }
-
-    private static func fprintStderr(_ s: String) {
-        FileHandle.standardError.write(Data(s.utf8))
     }
 
     // MARK: - 诊断
