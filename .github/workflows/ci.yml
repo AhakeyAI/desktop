@@ -61,7 +61,8 @@ jobs:
       - name: Test CI application composition checks
         run: python3 -m unittest discover -s scripts -p 'test_verify_ci_app_bundle.py' -v
 
-      - name: Compile-check all targets (debug)
+      - name: Compile-check root package targets (debug)
+        working-directory: .
         run: swift build
 
       - name: Test macOS app and Agent

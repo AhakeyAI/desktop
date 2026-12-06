@@ -259,22 +259,22 @@ enum FirmwareFlasherError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .resourceMissing(let name):
-            return "应用包缺少烧录资源：\(name)。请重新安装完整版本。"
+            return String(format: NSLocalizedString("应用包缺少烧录资源：%@。请重新安装完整版本。", comment: ""), name)
         case .bundledFirmwareIntegrity(let expected, let actual):
-            return "内置固件校验失败。期望 \(expected)，实际 \(actual)。"
+            return String(format: NSLocalizedString("内置固件校验失败。期望 %@，实际 %@。", comment: ""), expected, actual)
         case .deviceTimeout:
             return NSLocalizedString("180 秒内未检测到 CH582 ISP。请检查 USB 数据线，并按此设备的烧录准备步骤重新操作。", comment: "")
         case .wrongChip(let output):
-            return "检测到的目标不是 CH582，已在擦除前停止。\n\(output)"
+            return String(format: NSLocalizedString("检测到的目标不是 CH582，已在擦除前停止。\n%@", comment: ""), output)
         case .commandFailed(let step, let status, let output):
             let detail = output.trimmingCharacters(in: .whitespacesAndNewlines)
-            return "\(step)失败（退出码 \(status)）。\(detail.isEmpty ? "" : "\n\(detail)")"
+            return String(format: NSLocalizedString("%@失败（退出码 %d）。%@", comment: ""), step, status, detail.isEmpty ? "" : "\n\(detail)")
         case .interruptedAfterErase:
-            return "烧录在擦除开始后中断。设备可能没有可运行固件，请保持 USB ISP 连接并重新烧录。"
+            return NSLocalizedString("烧录在擦除开始后中断。设备可能没有可运行固件，请保持 USB ISP 连接并重新烧录。", comment: "")
         case .firmwareChanged:
-            return "所选固件在校验后发生了变化，已在访问设备前停止。请重新选择并确认 SHA-256。"
+            return NSLocalizedString("所选固件在校验后发生了变化，已在访问设备前停止。请重新选择并确认 SHA-256。", comment: "")
         case .stagingFailed(let detail):
-            return "无法准备安全的固件临时副本：\(detail)"
+            return String(format: NSLocalizedString("无法准备安全的固件临时副本：%@", comment: ""), detail)
         }
     }
 }
@@ -391,9 +391,9 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         chipInfo = ""
         hasStartedDestructiveOperation = false
         logLines.removeAll(keepingCapacity: true)
-        appendLog("固件：\(firmware.fileName)")
-        appendLog("SHA-256：\(firmware.sha256)")
-        appendLog("目标芯片：CH582M")
+        appendLog(String(format: NSLocalizedString("固件：%@", comment: ""), firmware.fileName))
+        appendLog(String(format: NSLocalizedString("SHA-256：%@", comment: ""), firmware.sha256))
+        appendLog(NSLocalizedString("目标芯片：CH582M", comment: ""))
         appendLog("烧录方式：\(policy.title)")
         // Lock the selected file and catalog identity before staging yields.
         isAttemptRunning = true
@@ -411,7 +411,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         validationTask = nil
         flashTask?.cancel()
         transition(to: .cancelled)
-        appendLog("用户已取消；尚未执行擦除。")
+        appendLog(NSLocalizedString("用户已取消；尚未执行擦除。", comment: ""))
         // Keep the attempt handle until its cancellation and process cleanup finish.
     }
 
@@ -454,7 +454,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
                 self.selectedFirmware = descriptor
                 self.selectedCatalogCandidate = candidate
                 self.transition(to: .ready)
-                self.logLines = ["固件校验通过：\(descriptor.fileName)"]
+                self.logLines = [String(format: NSLocalizedString("固件校验通过：%@", comment: ""), descriptor.fileName)]
             } catch is CancellationError {
                 guard let self, self.validationID == id else { return }
                 self.transition(to: .cancelled)
@@ -495,7 +495,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
             }.value
             stagedFirmwareURL = flashImageURL
             try Task.checkCancellation()
-            appendLog("已创建并锁定校验后的固件临时副本。")
+            appendLog(NSLocalizedString("已创建并锁定校验后的固件临时副本。", comment: ""))
 
             let toolURL = try resolveToolURL()
             transition(to: .waitingForDevice)
@@ -507,37 +507,37 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
 
             let info = try await waitForCH582(toolURL: toolURL)
             chipInfo = info.trimmingCharacters(in: .whitespacesAndNewlines)
-            appendLog("已检测到 CH582。")
+            appendLog(NSLocalizedString("已检测到 CH582。", comment: ""))
             appendProcessOutput(info)
 
             try Task.checkCancellation()
             hasStartedDestructiveOperation = true
             if policy == .eraseDataFlash {
                 transition(to: .erasingDataFlash)
-                appendLog("开始清空 DataFlash；从现在起请勿拔线或退出 App。")
+                appendLog(NSLocalizedString("开始清空 DataFlash；从现在起请勿拔线或退出 App。", comment: ""))
                 try await runRequired(
                     toolURL: toolURL,
                     arguments: ["--usb", "eeprom", "erase"],
-                    step: "清空 DataFlash"
+                    step: NSLocalizedString("清空 DataFlash", comment: "")
                 )
             } else {
                 appendLog("保留 DataFlash：不执行配置擦除。目标固件的兼容与迁移结果待重连核对。")
             }
 
             transition(to: .erasingCodeFlash)
-            appendLog("开始清空全部 CodeFlash。")
+            appendLog(NSLocalizedString("开始清空全部 CodeFlash。", comment: ""))
             try await runRequired(
                 toolURL: toolURL,
                 arguments: ["--usb", "erase"],
-                step: "清空 CodeFlash"
+                step: NSLocalizedString("清空 CodeFlash", comment: "")
             )
 
             transition(to: .flashing)
-            appendLog("开始写入、校验并复位运行。")
+            appendLog(NSLocalizedString("开始写入、校验并复位运行。", comment: ""))
             try await runRequired(
                 toolURL: toolURL,
                 arguments: ["--usb", "flash", "--no-erase", flashImageURL.path],
-                step: "写入与校验"
+                step: NSLocalizedString("写入与校验", comment: "")
             )
 
             transition(to: .awaitingRuntimeVerification)
@@ -548,7 +548,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
                 fail(FirmwareFlasherError.interruptedAfterErase)
             } else {
                 transition(to: .cancelled)
-                appendLog("用户已取消；尚未执行擦除。")
+                appendLog(NSLocalizedString("用户已取消；尚未执行擦除。", comment: ""))
             }
         } catch {
             fail(error)
@@ -595,7 +595,7 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
         #elseif arch(x86_64)
         let architecture = "x86_64"
         #else
-        throw FirmwareFlasherError.resourceMissing("当前 Mac 架构对应的 wchisp")
+        throw FirmwareFlasherError.resourceMissing(NSLocalizedString("当前 Mac 架构对应的 wchisp", comment: ""))
         #endif
 
         guard let resourceURL = bundle.resourceURL else {
@@ -619,9 +619,9 @@ final class AhaKeyFirmwareFlasher: ObservableObject {
     private func fail(_ error: Error) {
         let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         transition(to: .failed(message))
-        appendLog("错误：\(message)")
+        appendLog(String(format: NSLocalizedString("错误：%@", comment: ""), message))
         if hasStartedDestructiveOperation {
-            appendLog("恢复建议：保持 USB ISP 连接，确认固件有效后重新执行全量烧录。")
+            appendLog(NSLocalizedString("恢复建议：保持 USB ISP 连接，确认固件有效后重新执行全量烧录。", comment: ""))
         }
     }
 

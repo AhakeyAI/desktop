@@ -32,27 +32,27 @@ public enum FirmwareImageValidationError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidExtension:
-            return "请选择扩展名为 .hex 的 Intel HEX 固件。"
+            return NSLocalizedString("请选择扩展名为 .hex 的 Intel HEX 固件。", comment: "")
         case .unreadable:
-            return "无法读取所选固件文件。"
+            return NSLocalizedString("无法读取所选固件文件。", comment: "")
         case .empty:
-            return "所选固件文件为空。"
+            return NSLocalizedString("所选固件文件为空。", comment: "")
         case .tooLarge(let maxBytes):
-            return "固件文件超过 \(maxBytes / 1024 / 1024) MB 安全上限。"
+            return String(format: NSLocalizedString("固件文件超过 %d MB 安全上限。", comment: ""), maxBytes / 1024 / 1024)
         case .invalidText:
-            return "固件不是有效的 UTF-8 / ASCII Intel HEX 文本。"
+            return NSLocalizedString("固件不是有效的 UTF-8 / ASCII Intel HEX 文本。", comment: "")
         case .malformedRecord(let line):
-            return "Intel HEX 第 \(line) 行格式不完整。"
+            return String(format: NSLocalizedString("Intel HEX 第 %d 行格式不完整。", comment: ""), line)
         case .invalidChecksum(let line):
-            return "Intel HEX 第 \(line) 行校验和错误。"
+            return String(format: NSLocalizedString("Intel HEX 第 %d 行校验和错误。", comment: ""), line)
         case .unsupportedRecordType(let line, let type):
-            return "Intel HEX 第 \(line) 行使用了不支持的记录类型 0x\(String(format: "%02X", type))。"
+            return String(format: NSLocalizedString("Intel HEX 第 %d 行使用了不支持的记录类型 0x%@。", comment: ""), line, String(format: "%02X", type))
         case .addressOutOfRange(let line, let maximumExclusive):
-            return "Intel HEX 第 \(line) 行超出 CH582 CodeFlash 地址范围（0x000000–0x\(String(format: "%06llX", maximumExclusive - 1))）。"
+            return String(format: NSLocalizedString("Intel HEX 第 %d 行超出 CH582 CodeFlash 地址范围（0x000000–0x%@）。", comment: ""), line, String(format: "%06llX", maximumExclusive - 1))
         case .missingDataRecord:
-            return "Intel HEX 中没有可写入的数据记录。"
+            return NSLocalizedString("Intel HEX 中没有可写入的数据记录。", comment: "")
         case .missingEOF:
-            return "Intel HEX 缺少 EOF 结束记录。"
+            return NSLocalizedString("Intel HEX 缺少 EOF 结束记录。", comment: "")
         }
     }
 }

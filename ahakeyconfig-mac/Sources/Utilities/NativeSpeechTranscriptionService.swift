@@ -187,7 +187,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         siriEnabled = currentSiriEnabled
         dictationEnabled = currentDictationEnabled
         lastPermissionCheckSummary =
-            "麦克风 \(currentMicGranted ? "已开启" : "未开启") · 语音转写 \(currentSpeechGranted ? "已开启" : "未开启") · Siri \(currentSiriEnabled ? "已开启" : "未开启") · 听写 \(currentDictationEnabled ? "已开启" : "未开启") · 检查于 \(timeLabel)"
+            String(format: NSLocalizedString("麦克风 %@ · 语音转写 %@ · Siri %@ · 听写 %@ · 检查于 %@", comment: ""), currentMicGranted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), currentSpeechGranted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), currentSiriEnabled ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), currentDictationEnabled ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
 
         if !currentMicGranted || !currentSpeechGranted || !currentSiriEnabled || !currentDictationEnabled {
             statusMessage = NSLocalizedString("还缺苹果原生语音权限，请先打开麦克风、语音转写、Siri 与听写。", comment: "")
@@ -536,7 +536,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                 let isForeground = recordingGeneration == recording.id
                 closeRecording(recording)
                 if isForeground {
-                    statusMessage = "苹果原生转写失败：\(error)"
+                    statusMessage = String(format: NSLocalizedString("苹果原生转写失败：%@", comment: ""), error)
                     presentHUD(.init(kind: .warning, title: NSLocalizedString("识别失败", comment: ""),
                         subtitle: NSLocalizedString("请重试或检查语音权限", comment: "")), autoHideAfter: 2)
                 }
@@ -703,7 +703,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         if !dictationEnabled {
             missing.append(NSLocalizedString("听写", comment: ""))
         }
-        return "还缺\(missing.joined(separator: "、"))权限。请先在系统设置里打开后，再按一次语音键。"
+        return String(format: NSLocalizedString("还缺%@权限。请先在系统设置里打开后，再按一次语音键。", comment: ""), missing.joined(separator: NSLocalizedString("、", comment: "")))
     }
 
     // MARK: - Microphone authorization (query status instead of retaining an audio application snapshot)

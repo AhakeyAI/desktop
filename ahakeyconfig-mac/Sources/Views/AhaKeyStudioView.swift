@@ -630,6 +630,7 @@ struct AhaKeyStudioView: View {
                 selection: AppLanguageInitializer.systemSelection
             )
             Divider()
+            languageOption("한국어", selection: "ko")
             languageOption("简体中文", selection: "zh-Hans")
             languageOption("English", selection: "en")
         } label: {
@@ -642,7 +643,11 @@ struct AhaKeyStudioView: View {
     }
 
     private func languageName(_ language: String) -> String {
-        language == "zh-Hans" ? "简体中文" : "English"
+        switch language {
+        case "ko": return "한국어"
+        case "zh-Hans": return "简体中文"
+        default: return "English"
+        }
     }
 
     private func languageOption(_ title: String, selection: String) -> some View {
@@ -1460,16 +1465,16 @@ struct AhaKeyStudioView: View {
             scope.deviceID.flatMap { keyBaselines.key(deviceID: $0, mode: selectedMode, role: role) }
         } ?? currentSelectedKey
         summaryRow(NSLocalizedString("绑定", comment: ""), value: key.displaySummary)
-        summaryRow("类型", value: key.usesMacro ? "固件宏（\(key.macro.count) 步）" : "单键 / 组合键")
+        summaryRow(NSLocalizedString("类型", comment: ""), value: key.usesMacro ? String(format: NSLocalizedString("固件宏（%d 步）", comment: ""), key.macro.count) : NSLocalizedString("单键 / 组合键", comment: ""))
         summaryRow(NSLocalizedString("按键描述", comment: ""), value: key.description.isEmpty ? "—" : key.description)
     }
 
     @ViewBuilder
     private var oledSummary: some View {
         let oled = currentModeDraft.oled
-        summaryRow("动图", value: oled.localAssetPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "默认动图")
-        summaryRow("播放速度", value: "\(oled.framesPerSecond) FPS")
-        summaryRow("状态行", value: oled.statusLine.isEmpty ? "—" : String(oled.statusLine.prefix(32)))
+        summaryRow(NSLocalizedString("动图", comment: ""), value: oled.localAssetPath.map { URL(fileURLWithPath: $0).lastPathComponent } ?? NSLocalizedString("默认动图", comment: ""))
+        summaryRow(NSLocalizedString("播放速度", comment: ""), value: "\(oled.framesPerSecond) FPS")
+        summaryRow(NSLocalizedString("状态行", comment: ""), value: oled.statusLine.isEmpty ? "—" : String(oled.statusLine.prefix(32)))
     }
 
     @ViewBuilder
@@ -1492,7 +1497,7 @@ struct AhaKeyStudioView: View {
         ForEach(IDEState.allCases) { state in
             summaryRow(state.shortLabel, value: lb.effect(for: state).title)
         }
-        summaryRow("亮度", value: "\(lb.brightness)%")
+        summaryRow(NSLocalizedString("亮度", comment: ""), value: "\(lb.brightness)%")
     }
 
     @ViewBuilder
@@ -1500,7 +1505,7 @@ struct AhaKeyStudioView: View {
         let agentReady = agentManager.isInstalled && agentManager.isRunning && bleManager.agentBLEConnectedProvider()
         summaryRow(NSLocalizedString("当前档位", comment: ""), value: currentSwitchTitle,
                    dot: currentSwitchTitle == NSLocalizedString("自动批准", comment: "") ? .green : .indigo)
-        summaryRow("后台", value: agentReady ? "已连接" : "未连接",
+        summaryRow("后台", value: agentReady ? NSLocalizedString("已连接", comment: "") : NSLocalizedString("未连接", comment: ""),
                    dot: agentReady ? .green : .orange)
         summaryRow(NSLocalizedString("作用范围", comment: ""), value: NSLocalizedString("已接管的会话", comment: ""))
     }
@@ -2577,10 +2582,10 @@ struct AhaKeyStudioView: View {
             let frameCount = min(OLEDFrameEncoder.frameCount(at: url), AhaKeyCommand.oledMaxFramesPerMode)
             updateCurrentMode { mode in
                 mode.oled.localAssetPath = url.path
-                mode.oled.statusLine = "已选 \(max(frameCount, 1)) 帧图片预览；写入时将上传到 \(selectedMode.title) 固定分区。"
+                mode.oled.statusLine = String(format: NSLocalizedString("已选 %d 帧图片预览；写入时将上传到 %@ 固定分区。", comment: ""), max(frameCount, 1), selectedMode.title)
                 mode.oled.needsDeviceUpload = true
             }
-            syncStatusMessage = "已更新 \(selectedMode.title) 的 LCD 预览；写入设备请使用底部通用按钮。"
+            syncStatusMessage = String(format: NSLocalizedString("已更新 %@ 的 LCD 预览；写入设备请使用底部通用按钮。", comment: ""), selectedMode.title)
         }
     }
 
@@ -2734,7 +2739,7 @@ struct AhaKeyStudioView: View {
     private func returnToKeyboardControl() {
         isTransitioningToKeyboardControl = true
         agentManager.setBluetoothConnectionOwner(.agentDaemon, bleManager: bleManager)
-        syncStatusMessage = "正在恢复键盘控制，Agent 正在连接键盘…"
+        syncStatusMessage = NSLocalizedString("正在恢复键盘控制，Agent 正在连接键盘…", comment: "")
         monitorAgentReconnect()
     }
 
@@ -2750,7 +2755,7 @@ struct AhaKeyStudioView: View {
                 // 等待 refresh() 内部的异步 socket 查询写回主线程（最多 2.5s timeout）
                 try? await Task.sleep(nanoseconds: 2_500_000_000)
                 if agentManager.isAgentBLEConnected {
-                    syncStatusMessage = "已返回键盘控制，Agent 将接管蓝牙。"
+                    syncStatusMessage = NSLocalizedString("已返回键盘控制，Agent 将接管蓝牙。", comment: "")
                     isTransitioningToKeyboardControl = false
                     return
                 }
@@ -2759,7 +2764,7 @@ struct AhaKeyStudioView: View {
                     agentManager.start()
                 }
             }
-            syncStatusMessage = "已返回键盘控制，Agent 将接管蓝牙。"
+            syncStatusMessage = NSLocalizedString("已返回键盘控制，Agent 将接管蓝牙。", comment: "")
             isTransitioningToKeyboardControl = false
         }
     }
@@ -2827,9 +2832,9 @@ struct AhaKeyStudioView: View {
     /// 断连属于「部分写入」：之前已 ACK 的命令可能已生效，但最后的 0x04 保存未确认，需要重连后整体重写。
     static func deviceWriteFailureMessage(for error: Error) -> String {
         if case OLEDUploadError.disconnected = error {
-            return "写入中断：键盘在写入过程中断开，配置可能只写入了一部分，且未确认保存。请重新连接后再次点击「写入键盘」完整重写。"
+            return NSLocalizedString("写入中断：键盘在写入过程中断开，配置可能只写入了一部分，且未确认保存。请重新连接后再次点击「写入键盘」完整重写。", comment: "")
         }
-        return "写入键盘失败：\(error.localizedDescription)"
+        return String(format: NSLocalizedString("写入键盘失败：%@", comment: ""), error.localizedDescription)
     }
 
     private func uploadLegacyOLED(mode: AhaKeyModeSlot, draft: AhaKeyModeDraft) async throws -> AhaKeyOLEDDraft {
@@ -2850,7 +2855,7 @@ struct AhaKeyStudioView: View {
             modeDraft.oled.statusLine = "\(AhaKeyOLEDDraft.uploadInProgressStatusPrefix)\(mode.title)…"
             modeDraft.oled.needsDeviceUpload = true
         }
-        syncStatusMessage = "正在上传 \(mode.title) 的 LCD 动图…"
+        syncStatusMessage = String(format: NSLocalizedString("正在上传 %@ 的 LCD 动图…", comment: ""), mode.title)
 
         let startIndex: Int
         do {
@@ -2864,14 +2869,14 @@ struct AhaKeyStudioView: View {
         } catch {
             // 不能停在「正在上传…」：给出失败原因与恢复步骤，needsDeviceUpload 保持 true 以便下次重传（AHK-061/082）。
             updateMode(mode) { modeDraft in
-                modeDraft.oled.statusLine = "\(mode.title) 动图上传失败：\(error.localizedDescription)。键盘上的动图可能是旧图或新旧帧混杂；请确认键盘已连接后点击「写入键盘」重新上传。"
+                modeDraft.oled.statusLine = String(format: NSLocalizedString("%@ 动图上传失败：%@。键盘上的动图可能是旧图或新旧帧混杂；请确认键盘已连接后点击「写入键盘」重新上传。", comment: ""), mode.title, error.localizedDescription)
             }
             throw error
         }
 
         var confirmed = draft.oled
         confirmed.needsDeviceUpload = false
-        confirmed.statusLine = "已上传 \(frames.count) 帧到设备，槽位起点 \(startIndex)；切换模式时会先显示描述，再回到当前模式动图。"
+        confirmed.statusLine = String(format: NSLocalizedString("已上传 %d 帧到设备，槽位起点 %d；切换模式时会先显示描述，再回到当前模式动图。", comment: ""), frames.count, startIndex)
         updateMode(mode) { modeDraft in
             modeDraft.oled = StudioLegacyComponentPlan.reconcilingOLED(current: modeDraft.oled,
                 submitted: draft.oled, confirmed: confirmed)
@@ -3087,7 +3092,7 @@ private struct VoicePermissionOnboardingSheet: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 10) {
-                permissionRow(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted && bleManager.bluetoothPoweredOn, detail: bleManager.bluetoothPermissionGranted ? "打开系统蓝牙，用于发现、连接和同步 AhaKey 键盘。" : "在「隐私与安全性 > 蓝牙」中允许 AhaKey Studio 使用蓝牙。")
+                permissionRow(title: NSLocalizedString("蓝牙", comment: ""), granted: bleManager.bluetoothPermissionGranted && bleManager.bluetoothPoweredOn, detail: bleManager.bluetoothPermissionGranted ? NSLocalizedString("打开系统蓝牙，用于发现、连接和同步 AhaKey 键盘。", comment: "") : NSLocalizedString("在「隐私与安全性 > 蓝牙」中允许 AhaKey Studio 使用蓝牙。", comment: ""))
                 permissionRow(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, detail: NSLocalizedString("允许 AhaKey Studio 使用苹果原生语音采集。", comment: ""))
                 permissionRow(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, detail: NSLocalizedString("允许 AhaKey Studio 使用苹果原生语音识别。", comment: ""))
                 permissionRow(title: "Siri", granted: nativeSpeech.siriEnabled, detail: NSLocalizedString("在「系统设置 > Siri 与聚焦」里开启 Siri，供 macOS 原生语音能力使用。", comment: ""))
@@ -3115,7 +3120,7 @@ private struct VoicePermissionOnboardingSheet: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("蓝牙 \(bleManager.bluetoothPermissionGranted ? (bleManager.bluetoothPoweredOn ? "已开启" : "已授权但蓝牙关闭") : "未授权")")
+                Text("蓝牙 \(bleManager.bluetoothPermissionGranted ? (bleManager.bluetoothPoweredOn ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("已授权但蓝牙关闭", comment: "")) : NSLocalizedString("未授权", comment: ""))")
                 Text(voiceRelay.lastPermissionCheckSummary)
                 Text(nativeSpeech.lastPermissionCheckSummary)
             }
@@ -3696,7 +3701,7 @@ private struct AhaKeyKeyboardCanvasView: View {
     private func pictureStateBadge(rect: CGRect) -> some View {
         if let count = keyboardPictureFrameCount {
             let isUploaded = count > 0
-            let label = isUploaded ? "✓ 已上传 \(count) 帧" : "未上传"
+            let label = isUploaded ? String(format: NSLocalizedString("✓ 已上传 %d 帧", comment: ""), count) : NSLocalizedString("未上传", comment: "")
             Text(label)
                 .font(.system(size: max(rect.height * 0.11, 8), weight: .medium))
                 .foregroundStyle(.white)
@@ -4916,20 +4921,21 @@ private extension AhaKeyStudioView {
     func refreshReconnectedKeys() {
         guard let deviceID = scope.deviceID else { return }
         let movedOwnership = agentManager.bluetoothConnectionOwner == .agentDaemon
-        let now = ProcessInfo.processInfo.systemUptime
         guard let connected = bleManager.deviceUUIDForDisplay else {
-            reconnectKeyRead.observeDisconnect(at: now, isHandingOff: inspectorSession.isBusy || isEditingInspector)
+            reconnectKeyRead.observeDisconnect(isHandingOff: inspectorSession.isBusy || isEditingInspector)
             return
         }
-        guard deviceID == connected, bleManager.workModeForDisplay != nil else { return }
+        guard deviceID == connected else { return }
         let ready = movedOwnership ? agentManager.isAgentBLEConnected
             : (bleManager.isConnected && bleManager.commandCharReady && bleManager.notifyCharReady)
+        if ready { reconnectKeyRead.observeConnection(deviceID: connected) }
+        guard bleManager.workModeForDisplay != nil else { return }
         let canRead = ready && !isEditingInspector && !componentBusy && !bleManager.isConfigurationOperationInProgress &&
             !nativeSpeech.isRecording && !nativeSpeech.isStartingRecording
         guard reconnectKeyRead.begin(deviceID: deviceID, canRead: canRead) else { return }
         reconnectKeyTask = Task { @MainActor in
             defer {
-                reconnectKeyRead.finish(at: ProcessInfo.processInfo.systemUptime, movedOwnership: movedOwnership)
+                reconnectKeyRead.finish(movedOwnership: movedOwnership)
                 reconnectKeyTask = nil
             }
             do {

@@ -8,15 +8,53 @@ final class StudioDeviceScopeTests: XCTestCase {
         var state = StudioReconnectKeyRead()
         XCTAssertFalse(state.begin(deviceID: "A", canRead: false))
         XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
-        state.observeDisconnect(at: 3, isHandingOff: false)
+        state.observeDisconnect(isHandingOff: false)
         XCTAssertFalse(state.begin(deviceID: "A", canRead: true))
-        state.finish(at: 4, movedOwnership: true)
-        state.observeDisconnect(at: 5, isHandingOff: false)
+        state.finish(movedOwnership: true)
+        // Delayed nil publications belong to the explicit App-to-Agent handoff.
+        state.observeDisconnect(isHandingOff: false)
+        state.observeConnection(deviceID: "A")
         XCTAssertFalse(state.begin(deviceID: "A", canRead: true))
-        state.observeDisconnect(at: 10, isHandingOff: false)
+        state.observeDisconnect(isHandingOff: false)
         XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
-        state.finish(at: 11, movedOwnership: false)
+        state.finish(movedOwnership: false)
         XCTAssertTrue(state.begin(deviceID: "B", canRead: true))
+    }
+
+    func testRealDisconnectImmediatelyAfterAgentReturnsRequiresAnotherRead() {
+        var state = StudioReconnectKeyRead()
+        XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
+        state.finish(movedOwnership: true)
+        state.observeConnection(deviceID: "A")
+        XCTAssertFalse(state.begin(deviceID: "A", canRead: true))
+        // No elapsed time is needed: every real disconnect rearms the read.
+        state.observeDisconnect(isHandingOff: false)
+        state.observeConnection(deviceID: "A")
+        XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
+    }
+
+    func testHandoffCompletesEvenWhenVoiceRecordingDefersTheNextRead() {
+        var state = StudioReconnectKeyRead()
+        XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
+        state.finish(movedOwnership: true)
+        state.observeConnection(deviceID: "A")
+        XCTAssertFalse(state.begin(deviceID: "A", canRead: false))
+        state.observeDisconnect(isHandingOff: false)
+        state.observeConnection(deviceID: "A")
+        XCTAssertFalse(state.begin(deviceID: "A", canRead: false))
+        XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
+        XCTAssertFalse(state.begin(deviceID: "A", canRead: true))
+    }
+
+    func testAppOwnedConnectionAndEditingHandoffDoNotNeedATimer() {
+        var state = StudioReconnectKeyRead()
+        XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
+        state.finish(movedOwnership: false)
+        state.observeDisconnect(isHandingOff: true)
+        state.observeConnection(deviceID: "A")
+        XCTAssertFalse(state.begin(deviceID: "A", canRead: true))
+        state.observeDisconnect(isHandingOff: false)
+        XCTAssertTrue(state.begin(deviceID: "A", canRead: true))
     }
 
     func testCursorF19RecoversFnButRespectsDeviceSpecificDirectF19() throws {

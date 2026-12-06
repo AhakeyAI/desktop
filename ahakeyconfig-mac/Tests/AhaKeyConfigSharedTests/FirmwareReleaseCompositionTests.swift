@@ -10,7 +10,8 @@ final class FirmwareReleaseCompositionTests: XCTestCase {
         let keys: [String: Data]
     }
     private func fixture(imageBytes: Data = Data(":0100000001FE\n:00000001FF\n".utf8),
-        installerBytes: Data = Data("synthetic installer fixture".utf8)) throws -> Fixture {
+        installerBytes: Data = Data("synthetic installer fixture".utf8), hardware: String = "x1-c582-hw1",
+        key: String = FirmwareCapabilityProfile.ws2CatalogKey) throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -22,8 +23,7 @@ final class FirmwareReleaseCompositionTests: XCTestCase {
         // Synthetic test bytes; never claim this is an installable DMG or UAT proof.
         let installer = try file("test.dmg", installerBytes)
         let proof = try file("evidence.txt", Data("synthetic evidence fixture; actual contents require maintainer review".utf8))
-        let key = FirmwareCapabilityProfile.ws2CatalogKey
-        let catalog = FirmwareReleaseCatalog(revision: 3, entries: [.init(key: key, displayName: "Synthetic release", hardware: "x1-c582-hw1", protocolProfile: "p1",
+        let catalog = FirmwareReleaseCatalog(revision: 3, entries: [.init(key: key, displayName: "Synthetic release", hardware: hardware, protocolProfile: "p1",
             capabilities: [.ordinaryKeys], minimumDesktop: "0.2.3", desktopVariants: ["legacy-macos"], visibility: .user,
             channel: .stable, releaseOrder: 1, recommended: true, recoverySafe: true,
             artifact: .init(filename: "test.hex", sha256: image.sha256, byteCount: image.byteCount, bundledPath: "test.hex"))])
@@ -61,6 +61,18 @@ final class FirmwareReleaseCompositionTests: XCTestCase {
         XCTAssertEqual(result.catalogRevision, 3)
         XCTAssertTrue(result.conclusion.contains("still require review"))
     }
+    func testHW2CompositionUsesItsOwnHardwareContext() throws {
+        let f = try fixture(hardware: "x1-c582-hw2", key: FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
+        let result = try f.manifest.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3)
+        XCTAssertEqual(result.firmwareKey, FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
+        XCTAssertEqual(result.recoveryKey, result.firmwareKey)
+    }
+
+    func testCatalogHardwareCannotDisagreeWithCompositionKey() throws {
+        let f = try fixture(hardware: "x1-c582-hw1", key: FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
+        XCTAssertThrowsError(try f.manifest.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3))
+    }
+
     func testMissingOrUnconfirmedOrWrongVersionEvidenceCannotPass() throws {
         let f = try fixture()
         for kind in 0..<7 {

@@ -90,6 +90,7 @@ public struct FirmwareReleaseComposition: Codable, Sendable {
         guard let signingKey = publicKeys[signedEnvelope.keyID] else { throw FirmwareReleaseCatalog.Failure.unknownSigner }
         guard verified.value.revision == catalogRevision else { throw Failure.catalogRevisionMismatch }
         let context = FirmwareDesktopContext(version: version, variant: client.variant)
+            .forConnectedDevice(catalogKey: firmware.key)
         let candidates = FirmwareCandidateSelection.candidates(catalog: verified, identity: .key(firmware.key), context: context)
         guard let target = candidates.first(where: { $0.entry.key == firmware.key && $0.canInstall && $0.entry.channel == .stable }) else {
             throw Failure.invalidCandidate

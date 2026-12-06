@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def hook_entry_swift_sources(shared):
-    return [shared / name for name in ("AhaKeyPaths.swift", "HookEntryInstallation.swift")]
+    return [shared / name for name in ("AhaKeyPaths.swift", "HookExecutionHost.swift", "HookEntryInstallation.swift")]
 
 
 def policy_swift_sources(shared):
