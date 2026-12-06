@@ -153,7 +153,10 @@ struct AhaKeyStudioView: View {
         _modeCustomNames = State(initialValue: AhaKeyModeNameStore.load(scope: scope))
     }
 
-    var body: some View {
+    var body: some View { studioSheets }
+
+    // Keep each modifier chain small enough for the supported Xcode 26 compiler.
+    private var studioLayout: some View {
         VStack(spacing: 0) {
             topBar.disabled(inspectorSession.isBusy)
             Divider()
@@ -189,6 +192,10 @@ struct AhaKeyStudioView: View {
         .overlay {
             if !isEditingInspector { StudioFloatingSupportEntry() }
         }
+    }
+
+    private var studioLifecycle: some View {
+        studioLayout
         .task {
             _ = await SystemPermissionProbe.shared.refresh(force: true)
             bleManager.refreshBluetoothAuthorization()
@@ -243,6 +250,10 @@ struct AhaKeyStudioView: View {
                 }
             }
         }
+    }
+
+    private var studioWriteReceipts: some View {
+        studioLifecycle
         .onReceive(NotificationCenter.default.publisher(for: .ahaKeyVoiceDesktopPrepared)) { note in
             guard let deviceID = scope.deviceID, note.object as? String == deviceID else { return }
             if let prepared = AhaKeyStudioStore.load(scope: scope) {
@@ -292,6 +303,10 @@ struct AhaKeyStudioView: View {
             lcdSubmittedEntry = nil
             writeOutcome = result
         }
+    }
+
+    private var studioConnectionEvents: some View {
+        studioWriteReceipts
         .onChange(of: agentManager.bluetoothOwnershipRevision) { revision in lcdInspectorModel.invalidateFacts(ownershipRevision: revision); lightPresentationModel.invalidateFacts(ownershipRevision: revision) }
         .onChange(of: agentManager.isAgentBLEConnected) { connected in
             if !connected, agentManager.bluetoothConnectionOwner == .agentDaemon { lcdInspectorModel.invalidateConnectionFacts(); lightPresentationModel.invalidateConnectionFacts() }
@@ -333,6 +348,10 @@ struct AhaKeyStudioView: View {
         .onReceive(NotificationCenter.default.publisher(for: .ahaKeyHardwareEditingFinished)) { _ in
             completeEditingAfterSuccessfulWrite()
         }
+    }
+
+    private var studioDraftEvents: some View {
+        studioConnectionEvents
         .onDisappear {
             reconnectKeyTask?.cancel()
             inlineKeyTask?.cancel()
@@ -359,6 +378,10 @@ struct AhaKeyStudioView: View {
         .onChange(of: nativeSpeech.isStartingRecording) { starting in if !starting { refreshReconnectedKeys() } }
         .onChange(of: componentBusy) { busy in if !busy { refreshReconnectedKeys() } }
         .onChange(of: bleManager.isConfigurationOperationInProgress) { busy in if !busy { refreshReconnectedKeys() } }
+    }
+
+    private var studioPermissionEvents: some View {
+        studioDraftEvents
         .onChange(of: bleManager.bluetoothPermissionGranted) { granted in
             if granted { agentManager.resumeBluetoothAfterAuthorization(bleManager: bleManager) }
             refreshStartupPermissionOnboarding()
@@ -384,6 +407,10 @@ struct AhaKeyStudioView: View {
         .onChange(of: nativeSpeech.dictationEnabled) { _ in
             refreshStartupPermissionOnboarding()
         }
+    }
+
+    private var studioAlerts: some View {
+        studioPermissionEvents
         .alert("Agent", isPresented: Binding(
             get: { agentManager.agentUserAlert != nil },
             set: { if !$0 { agentManager.agentUserAlert = nil } }
@@ -405,6 +432,10 @@ struct AhaKeyStudioView: View {
         } message: {
             Text(NSLocalizedString("语言更改将在下次启动 AhaKey Studio 后生效。", comment: ""))
         }
+    }
+
+    private var studioSheets: some View {
+        studioAlerts
         .sheet(isPresented: $showsOLEDPlaybackPreview) {
             OLEDMotionPreviewSheet(
                 modeTitle: selectedMode.title,
