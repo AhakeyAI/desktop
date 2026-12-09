@@ -34,15 +34,15 @@ final class StudioResourceInspectorModel: ObservableObject {
         }
     }
     @Published var entry: UInt8 = 0
-    @Published private(set) var drafts: [UInt8: Draft] = [:] { didSet { persistDrafts() } }
+    @Published private(set) var drafts: [UInt8: Draft] = [:] { didSet { persistDrafts(); syncConfirmedArtworkStore() } }
     @Published private(set) var defaultDrafts: Set<UInt8> = [] { didSet { persistDrafts() } }
     @Published private(set) var completedFallbacks: Set<UInt8> = [] { didSet { persistDrafts() } }
-    @Published private(set) var display: WS3DisplaySnapshot?
-    @Published private(set) var deviceID: String?
+    @Published private(set) var display: WS3DisplaySnapshot? { didSet { syncConfirmedArtworkStore() } }
+    @Published private(set) var deviceID: String? { didSet { syncConfirmedArtworkStore() } }
     @Published private(set) var isBusy = false
     @Published private(set) var isReading = false
     @Published private(set) var isPreparing = false
-    @Published private var unconfirmedByDevice: [String: Set<UInt8>] = [:] { didSet { persistDrafts() } }
+    @Published private var unconfirmedByDevice: [String: Set<UInt8>] = [:] { didSet { persistDrafts(); syncConfirmedArtworkStore() } }
     var unconfirmed: Set<UInt8> { deviceID.flatMap { unconfirmedByDevice[$0] } ?? [] }
     var hasPendingOnOtherKeyboard: Bool {
         guard let deviceID else { return false }
@@ -108,6 +108,16 @@ final class StudioResourceInspectorModel: ObservableObject {
     func readback(for entry: UInt8, on connectedDeviceID: String?) -> WS3ResourceReadback? {
         guard let connectedDeviceID, deviceID == connectedDeviceID else { return nil }
         return display?.resources.first { $0.id == entry }
+    }
+
+    private func syncConfirmedArtworkStore() {
+        guard let deviceID, let display else { return }
+        StudioConfirmedLCDArtworkStore.shared.update(
+            deviceID: deviceID,
+            display: display,
+            drafts: drafts,
+            unconfirmed: unconfirmed
+        )
     }
 
     var canWrite: Bool { !isBusy && !isPreparing && (draft != nil || defaultDrafts.contains(entry)) && selected != nil && selected?.writeState != .writing }

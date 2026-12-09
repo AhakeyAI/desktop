@@ -10,12 +10,14 @@ func vibeBarText(_ key: String, _ fallback: String) -> String {
 
 struct VibeBarLCDArtworkView: NSViewRepresentable {
     let path: String
+    let revision: UInt64
 
     func makeNSView(context: Context) -> AnimatedGIFLayerView {
         AnimatedGIFLayerView()
     }
 
     func updateNSView(_ view: AnimatedGIFLayerView, context: Context) {
+        _ = revision
         view.configure(path: path, fps: 12, maxPixelSize: 128, plays: true, requiresActiveApp: false)
     }
 
@@ -143,8 +145,8 @@ struct VibeBarExpandedMenu: View {
                             .resizable()
                             .scaledToFit()
                     } else if let path = state.lcdArtworkPath {
-                        VibeBarLCDArtworkView(path: path)
-                            .id(path)
+                        VibeBarLCDArtworkView(path: path, revision: state.lcdArtworkRevision)
+                            .id("\(path)#\(state.lcdArtworkRevision)")
                     } else {
                         Image(systemName: state.keyboardConnected ? "keyboard.fill" : "keyboard")
                             .font(.system(size: 16, weight: .semibold))

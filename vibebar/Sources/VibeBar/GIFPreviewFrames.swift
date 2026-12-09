@@ -1,12 +1,37 @@
 import Foundation
 import CoreGraphics
+import Darwin
 import ImageIO
 
 /// Decoded preview frames only; never changes source artwork or device payloads.
 @MainActor
 public final class GIFPreviewFrames {
+    private struct FileIdentity: Equatable {
+        let path: String
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+        let inode: UInt64
+        let exists: Bool
+
+        static func capture(path: String) -> Self {
+            var st = stat()
+            guard stat(path, &st) == 0 else {
+                return Self(path: path, mtimeSec: 0, mtimeNsec: 0, size: 0, inode: 0, exists: false)
+            }
+            return Self(
+                path: path,
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec,
+                size: st.st_size,
+                inode: st.st_ino,
+                exists: true
+            )
+        }
+    }
+
     private var source: CGImageSource?
-    private var loadedPath: String?
+    private var loadedFile: FileIdentity?
     private var maximumPixelSize = 320
     private var sourceSize = CGSize.zero
     private var viewport = CGSize.zero
@@ -22,8 +47,9 @@ public final class GIFPreviewFrames {
     @discardableResult
     public func load(path: String, maximumPixelSize: Int) -> Bool {
         let limit = max(1, maximumPixelSize)
-        guard loadedPath != path || self.maximumPixelSize != limit else { return false }
-        loadedPath = path
+        let identity = FileIdentity.capture(path: path)
+        guard loadedFile != identity || self.maximumPixelSize != limit else { return false }
+        loadedFile = identity
         self.maximumPixelSize = limit
         thumbnailPixelSize = limit
         cache.removeAllObjects()

@@ -18,6 +18,7 @@ public final class VibeBarState: ObservableObject {
     @Published public var agentIcon: NSImage? = nil
     @Published public var agentName: String? = nil
     @Published public var lcdArtworkPath: String? = nil
+    @Published public var lcdArtworkRevision: UInt64 = 0
     @Published public var lcdArtworkImage: NSImage? = nil
 
     public var onOpenMainWindow: (() -> Void)?

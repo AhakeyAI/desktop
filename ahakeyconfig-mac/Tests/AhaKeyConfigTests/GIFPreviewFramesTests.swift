@@ -76,4 +76,25 @@ final class GIFPreviewFramesTests: XCTestCase {
         XCTAssertEqual(resized.width, 280)
         XCTAssertGreaterThan(resized.height, initial.height)
     }
+
+    func testOverwritingSamePathReloadsUpdatedFrames() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let target = tempDir.appendingPathComponent("lcd.gif")
+        let claudeData = try Data(contentsOf: artwork)
+        let codexData = try Data(contentsOf: artwork.deletingLastPathComponent().appendingPathComponent("codex.gif"))
+
+        try claudeData.write(to: target)
+        let frames = GIFPreviewFrames()
+        XCTAssertTrue(frames.load(path: target.path, maximumPixelSize: 320))
+        XCTAssertEqual(frames.count, 120)
+        XCTAssertFalse(frames.load(path: target.path, maximumPixelSize: 320))
+
+        // Overwrite the exact same file path with different artwork
+        try codexData.write(to: target, options: .atomic)
+        XCTAssertTrue(frames.load(path: target.path, maximumPixelSize: 320))
+        XCTAssertEqual(frames.count, 1)
+    }
 }
