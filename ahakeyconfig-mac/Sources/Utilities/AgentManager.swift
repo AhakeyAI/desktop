@@ -813,14 +813,34 @@ final class AgentManager: ObservableObject {
         }
     }
 
+    private static let lastStartedAgentFingerprintKey = "ahakey.agent.lastStartedBinaryFingerprint.v1"
+
+    private func currentAgentBinaryFingerprint() -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: agentBinaryPath) else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return "\(agentBinaryPath)|\(build)|\(size)|\(Int64(mtime))"
+    }
+
     private func prepareLaunchAgentForStart() -> Bool {
         let expected = [agentBinaryPath, "--socket", socketPath]
-        guard LaunchAgentConfiguration.needsRewrite(
+        let plistChanged = LaunchAgentConfiguration.needsRewrite(
             plistURL: URL(fileURLWithPath: plistPath), expectedArguments: expected
-        ) else { return ApprovalAutomationControl.resume() }
-        // An already-loaded job keeps its previous arguments until it is unloaded.
-        unloadAgentLaunchJobRemovingSocket()
-        return writeLaunchAgentPlist() && ApprovalAutomationControl.resume()
+        )
+        let currentFingerprint = currentAgentBinaryFingerprint()
+        let storedFingerprint = UserDefaults.standard.string(forKey: Self.lastStartedAgentFingerprintKey)
+        let binaryUpdated = currentFingerprint != nil && currentFingerprint != storedFingerprint
+
+        if plistChanged || binaryUpdated {
+            // An already-loaded job keeps its previous binary/arguments until it is unloaded.
+            unloadAgentLaunchJobRemovingSocket()
+            if plistChanged, !writeLaunchAgentPlist() { return false }
+            if let currentFingerprint {
+                UserDefaults.standard.set(currentFingerprint, forKey: Self.lastStartedAgentFingerprintKey)
+            }
+        }
+        return ApprovalAutomationControl.resume()
     }
 
     func install() {

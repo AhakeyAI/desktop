@@ -52,11 +52,20 @@ public struct WS3TaskMetadata: Equatable, Sendable {
         // only; never copy tool text into the request or journal.
         guard stdin.count <= 16 * 1024 * 1024,
               let identity = try? JSONDecoder().decode(HookIdentity.self, from: stdin),
-              expectedEvent == nil || identity.event == expectedEvent,
-              let session = (client == .cursor ? identity.conversationID : nil) ?? identity.sessionID,
-              let metadata = Self(client: client, session: session, event: event) else { return request }
+              expectedEvent == nil || identity.event == expectedEvent else { return request }
+        // Cursor / Grok Build also executes ~/.claude/settings.json hooks for compatibility,
+        // passing cursor_version / conversation_id / camelCase hook_event_name (e.g. preToolUse).
+        // Normalize those compatibility calls to .cursor so Grok Build never impersonates Claude.
+        let isCursorCompat = client == .claude && (
+            identity.cursorVersion != nil ||
+            identity.conversationID != nil ||
+            (identity.event?.first?.isLowercase == true)
+        )
+        let effectiveClient: WS3TaskClient = isCursorCompat ? .cursor : client
+        guard let session = (effectiveClient == .cursor ? identity.conversationID : nil) ?? identity.sessionID,
+              let metadata = Self(client: effectiveClient, session: session, event: event) else { return request }
         var request = request
-        request["task"] = ["client": client.rawValue, "session": metadata.session, "event": metadata.event]
+        request["task"] = ["client": effectiveClient.rawValue, "session": metadata.session, "event": metadata.event]
         return request
     }
 
@@ -64,14 +73,17 @@ public struct WS3TaskMetadata: Equatable, Sendable {
         let sessionID: String?
         let conversationID: String?
         let event: String?
+        let cursorVersion: String?
         private enum CodingKeys: String, CodingKey {
-            case sessionID = "session_id", conversationID = "conversation_id", event = "hook_event_name"
+            case sessionID = "session_id", conversationID = "conversation_id",
+                 event = "hook_event_name", cursorVersion = "cursor_version"
         }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             sessionID = try? values.decode(String.self, forKey: .sessionID)
             conversationID = try? values.decode(String.self, forKey: .conversationID)
             event = try? values.decode(String.self, forKey: .event)
+            cursorVersion = try? values.decode(String.self, forKey: .cursorVersion)
         }
     }
 

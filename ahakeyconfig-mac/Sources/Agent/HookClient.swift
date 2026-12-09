@@ -101,8 +101,8 @@ enum HookClient {
         }
         let expected = client == .kimi ? String(event.dropFirst("Kimi".count)) : event
         let evidence = WS3TaskMetadata.enrich([:], client: client, event: event, stdin: stdin, expectedEvent: expected)
-        let receiptClient = StatusHookReceipts.Client(rawValue: client.rawValue)
-        return evidence["task"] == nil ? nil : receiptClient
+        guard (evidence["task"] as? [String: String])?["client"] == client.rawValue else { return nil }
+        return StatusHookReceipts.Client(rawValue: client.rawValue)
     }
 
     static func run(event: String) -> Int32 {

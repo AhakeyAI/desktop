@@ -33,10 +33,12 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private var connectionAttempt = BLEConnectionAttemptGuard()
     private var connectionDeadline: DispatchWorkItem?
     private let serviceUUID = CBUUID(string: "7340")
+    private let deviceInfoServiceUUID = CBUUID(string: "180A")
     private let hidServiceUUID = CBUUID(string: "1812")
     private let batteryServiceUUID = CBUUID(string: "180F")
     private let commandCharUUID = CBUUID(string: "7343")
     private let notifyCharUUID = CBUUID(string: "7344")
+    private var connectedPeripheralPollTimer: DispatchSourceTimer?
     /// 设备名前缀白名单：官方 "AhaKey" 及 vibe coding 固件的 "vibe code"（与主 App 保持一致）。
     private let deviceNamePrefixes = ["AhaKey", "vibe code"]
     private let socketPath: String
@@ -181,6 +183,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     deinit {
+        connectedPeripheralPollTimer?.cancel()
         if let workspaceSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceSleepObserver) }
     }
 
@@ -959,14 +962,52 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         statusWaiters.resolveAll(with: nil)
     }
 
+    private func systemConnectedAhaKeyPeripheral() -> CBPeripheral? {
+        let candidates = central.retrieveConnectedPeripherals(
+            withServices: [serviceUUID, deviceInfoServiceUUID, hidServiceUUID, batteryServiceUUID]
+        ).filter { matchesDeviceName($0.name) }
+        guard let id = BLEConnectionAttemptGuard.preferredConnectedID(
+            among: candidates.map(\.identifier), previous: lastUUID
+        ) else { return nil }
+        return candidates.first { $0.identifier == id }
+    }
+
+    /// 键盘休眠后由 macOS HID 自动重连时会停止 BLE 广播，单纯 scanForPeripherals 永远扫不到；
+    /// 扫描期间低频轮询系统已连接外设，发现 AhaKey 后立刻停止扫描并建立配置链路。
+    private func startConnectedPeripheralPolling() {
+        stopConnectedPeripheralPolling()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 3.0, repeating: 3.0)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard self.central.state == .poweredOn,
+                  self.peripheral == nil,
+                  self.connectionAttempt.mayBegin,
+                  self.connectionLock.holdsLock else {
+                self.stopConnectedPeripheralPolling()
+                return
+            }
+            guard let p = self.systemConnectedAhaKeyPeripheral() else { return }
+            self.central.stopScan()
+            self.stopConnectedPeripheralPolling()
+            self.emit("系统已连接: \(p.name ?? "?")")
+            self.beginPeripheralConnection(p)
+        }
+        connectedPeripheralPollTimer = timer
+        timer.resume()
+    }
+
+    private func stopConnectedPeripheralPolling() {
+        connectedPeripheralPollTimer?.cancel()
+        connectedPeripheralPollTimer = nil
+    }
+
     private func connectAutomatically() {
         guard central.state == .poweredOn, connectionAttempt.mayBegin else { return }
         guard acquireConnectionLock() else { return }
         // Prefer the only live HID/config device to a cached, disconnected UUID.
-        let candidates = central.retrieveConnectedPeripherals(withServices: [serviceUUID, hidServiceUUID, batteryServiceUUID])
-            .filter { matchesDeviceName($0.name) }
-        if let id = BLEConnectionAttemptGuard.preferredConnectedID(among: candidates.map(\.identifier), previous: lastUUID),
-           let p = candidates.first(where: { $0.identifier == id }) {
+        if let p = systemConnectedAhaKeyPeripheral() {
+            stopConnectedPeripheralPolling()
             emit("系统已连接: \(p.name ?? "?")")
             beginPeripheralConnection(p)
             return
@@ -974,19 +1015,22 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
         if let uuid = lastUUID, uuid != timedOutKnownUUID,
            let p = central.retrievePeripherals(withIdentifiers: [uuid]).first {
+            stopConnectedPeripheralPolling()
             emit("直连已知设备: \(uuid.uuidString.prefix(8))…")
             beginPeripheralConnection(p)
             return
         }
 
-        // 3. 扫描
+        // 3. 扫描（同时每 3 秒复查系统已连接 HID 设备，避免键盘唤醒直连系统后永久卡死在扫描态）
         emit("开始扫描…")
         // Freshly paired WS3 keyboards may advertise only HID/Battery. Keep the
         // name whitelist in didDiscover; discovering is never approval evidence.
         central.scanForPeripherals(withServices: [serviceUUID, hidServiceUUID, batteryServiceUUID], options: nil)
+        startConnectedPeripheralPolling()
     }
 
     private func beginPeripheralConnection(_ target: CBPeripheral) {
+        stopConnectedPeripheralPolling()
         guard connectionLock.holdsLock,
               let ticket = connectionAttempt.begin(target: target.identifier,
                   retryAutomatically: lastUUID == target.identifier) else { return }
@@ -1049,9 +1093,11 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn {
+            timedOutKnownUUID = nil
             emit(NSLocalizedString("蓝牙就绪", comment: ""))
             connectAutomatically()
         } else if central.state == .poweredOff {
+            stopConnectedPeripheralPolling()
             connectionDeadline?.cancel()
             connectionDeadline = nil
             connectionAttempt.reset()
