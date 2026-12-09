@@ -4,7 +4,7 @@ import ImageIO
 
 /// Decoded preview frames only; never changes source artwork or device payloads.
 @MainActor
-final class GIFPreviewFrames {
+public final class GIFPreviewFrames {
     private var source: CGImageSource?
     private var loadedPath: String?
     private var maximumPixelSize = 320
@@ -12,15 +12,15 @@ final class GIFPreviewFrames {
     private var viewport = CGSize.zero
     private var backingScale: CGFloat = 2
     private let cache = NSCache<NSNumber, CGImage>()
-    private(set) var count = 0
+    public private(set) var count = 0
     private(set) var thumbnailPixelSize = 320
 
     // A complete 120-frame Retina LCD loop is about 17 MiB including row
     // alignment. Keep it reusable instead of evicting it just before it loops.
-    init() { cache.totalCostLimit = 32 * 1024 * 1024 }
+    public init() { cache.totalCostLimit = 32 * 1024 * 1024 }
 
     @discardableResult
-    func load(path: String, maximumPixelSize: Int) -> Bool {
+    public func load(path: String, maximumPixelSize: Int) -> Bool {
         let limit = max(1, maximumPixelSize)
         guard loadedPath != path || self.maximumPixelSize != limit else { return false }
         loadedPath = path
@@ -46,7 +46,7 @@ final class GIFPreviewFrames {
     }
 
     @discardableResult
-    func updateViewport(size: CGSize, backingScale: CGFloat) -> Bool {
+    public func updateViewport(size: CGSize, backingScale: CGFloat) -> Bool {
         // SwiftUI can briefly supply a zero-sized layout while hiding/reparenting.
         // Keep the last valid resolution and its cache through that transition.
         guard size.width.isFinite, size.height.isFinite, backingScale.isFinite,
@@ -72,7 +72,7 @@ final class GIFPreviewFrames {
         return max(1, Int(needed))
     }
 
-    func image(at index: Int) -> CGImage? {
+    public func image(at index: Int) -> CGImage? {
         guard index >= 0, index < count, let source else { return nil }
         let key = NSNumber(value: index)
         if let frame = cache.object(forKey: key) { return frame }

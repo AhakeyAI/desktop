@@ -11,28 +11,18 @@ func vibeBarText(_ key: String, _ fallback: String) -> String {
 struct VibeBarLCDArtworkView: NSViewRepresentable {
     let path: String?
 
-    final class ImageView: NSImageView {
-        override init(frame frameRect: NSRect) {
-            super.init(frame: frameRect)
-            imageAlignment = .alignCenter
-            imageScaling = .scaleProportionallyUpOrDown
-            animates = true
-            wantsLayer = true
-            layer?.cornerRadius = 6
-            layer?.masksToBounds = true
-        }
+    func makeNSView(context: Context) -> AnimatedGIFLayerView {
+        AnimatedGIFLayerView()
+    }
 
-        required init?(coder: NSCoder) {
-            super.init(coder: coder)
+    func updateNSView(_ view: AnimatedGIFLayerView, context: Context) {
+        if let path {
+            view.configure(path: path, fps: 12, maxPixelSize: 128, plays: true)
         }
     }
 
-    func makeNSView(context: Context) -> ImageView {
-        ImageView(frame: .zero)
-    }
-
-    func updateNSView(_ view: ImageView, context: Context) {
-        view.image = path.flatMap { NSImage(contentsOfFile: $0) }
+    static func dismantleNSView(_ nsView: AnimatedGIFLayerView, coordinator: ()) {
+        nsView.stopPlayback()
     }
 }
 

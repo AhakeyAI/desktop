@@ -1,5 +1,6 @@
 import XCTest
 import ImageIO
+import VibeBar
 @testable import AhaKeyConfig
 
 @MainActor

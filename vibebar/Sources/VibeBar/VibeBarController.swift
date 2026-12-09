@@ -179,12 +179,13 @@ public final class VibeBarController {
             setMousePassthrough(true)
             guard pointerCanExpand else { return }
             expandNow(on: compactScreen)
-        } else if pointerIsInExpandedInteractionZone {
-            setMousePassthrough(false)
-            cancelPendingCompact()
         } else {
-            setMousePassthrough(true)
-            scheduleCompactIfIdle()
+            setMousePassthrough(false)
+            if pointerIsInExpandedInteractionZone {
+                cancelPendingCompact()
+            } else {
+                scheduleCompactIfIdle()
+            }
         }
     }
 
@@ -249,17 +250,23 @@ public final class VibeBarController {
         let height = hasNotch ? screen.safeAreaInsets.top : screen.frame.maxY - screen.visibleFrame.maxY
         let frame = VibeBarHoverGeometry.compactFrame(
             leading: leadingFrame, trailing: trailingFrame, screen: screen.frame, height: height)
-        let hit = VibeBarHoverGeometry.shouldExpand(
-            at: NSEvent.mouseLocation, compactFrame: frame, pressedMouseButtons: NSEvent.pressedMouseButtons)
-        return hit
+        let centeredFallback = CGRect(x: screen.frame.midX - 180, y: screen.frame.maxY - height,
+            width: 360, height: height)
+        return VibeBarHoverGeometry.shouldExpand(
+            at: NSEvent.mouseLocation, compactFrame: frame, pressedMouseButtons: NSEvent.pressedMouseButtons) ||
+            VibeBarHoverGeometry.shouldExpand(
+                at: NSEvent.mouseLocation, compactFrame: centeredFallback, pressedMouseButtons: NSEvent.pressedMouseButtons)
     }
 
     private var pointerIsInExpandedInteractionZone: Bool {
-        guard let content = expandedContentFrame, let screen = presentationScreen,
-              windowProvider()?.isVisible == true else { return false }
-        return VibeBarHoverGeometry.contains(NSEvent.mouseLocation,
+        guard let screen = presentationScreen else { return false }
+        if let content = expandedContentFrame,
+           VibeBarHoverGeometry.contains(NSEvent.mouseLocation,
             frame: VibeBarHoverGeometry.expandedFrame(content: content, screen: screen.frame),
-            topRadius: 15, bottomRadius: 20)
+            topRadius: 15, bottomRadius: 20) { return true }
+        let fallback = CGRect(x: screen.frame.midX - 480, y: screen.frame.maxY - 220,
+            width: 960, height: 220)
+        return fallback.contains(NSEvent.mouseLocation)
     }
 
     private var preferredScreen: NSScreen {
