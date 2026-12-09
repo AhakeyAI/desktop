@@ -9,16 +9,14 @@ func vibeBarText(_ key: String, _ fallback: String) -> String {
 }
 
 struct VibeBarLCDArtworkView: NSViewRepresentable {
-    let path: String?
+    let path: String
 
     func makeNSView(context: Context) -> AnimatedGIFLayerView {
         AnimatedGIFLayerView()
     }
 
     func updateNSView(_ view: AnimatedGIFLayerView, context: Context) {
-        if let path {
-            view.configure(path: path, fps: 12, maxPixelSize: 128, plays: true)
-        }
+        view.configure(path: path, fps: 12, maxPixelSize: 128, plays: true, requiresActiveApp: false)
     }
 
     static func dismantleNSView(_ nsView: AnimatedGIFLayerView, coordinator: ()) {
@@ -64,10 +62,11 @@ struct VibeBarCompactAgentItem: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: 14, height: 14)
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
             } else {
                 Image(systemName: "macwindow")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.indigo)
             }
             Text(state.agentName ?? vibeBarText("会话", "Session"))
                 .font(.system(size: 12, weight: .semibold))
@@ -138,9 +137,24 @@ struct VibeBarExpandedMenu: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                VibeBarLCDArtworkView(path: state.lcdArtworkPath)
-                    .frame(width: 56, height: 36)
-                    .background(Color.black, in: RoundedRectangle(cornerRadius: 6))
+                Group {
+                    if let image = state.lcdArtworkImage {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                    } else if let path = state.lcdArtworkPath {
+                        VibeBarLCDArtworkView(path: path)
+                            .id(path)
+                    } else {
+                        Image(systemName: state.keyboardConnected ? "keyboard.fill" : "keyboard")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(state.keyboardConnected ? .cyan : .secondary)
+                    }
+                }
+                .frame(width: 56, height: 36)
+                .background(Color.black, in: RoundedRectangle(cornerRadius: 6))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.14), lineWidth: 1))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("AhaKey Island")
                         .font(.system(size: 16, weight: .semibold))
@@ -274,6 +288,7 @@ struct VibeBarExpandedMenu: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: 18, height: 18)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
                 } else {
                     Image(systemName: systemName)
                         .font(.system(size: 16, weight: .semibold))

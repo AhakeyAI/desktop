@@ -5,6 +5,7 @@ public final class AnimatedGIFLayerView: NSView {
     private let frames = GIFPreviewFrames()
     private var requestedPlayback = false
     private var requestedFPS = 1
+    private var requiresActiveApp = true
     private var currentFrame = 0
     private var gifTimer: Timer?
     private var playbackFPS = 0
@@ -66,7 +67,7 @@ public final class AnimatedGIFLayerView: NSView {
         }
     }
 
-    public func configure(path: String, fps: Int, maxPixelSize: Int, plays: Bool) {
+    public func configure(path: String, fps: Int, maxPixelSize: Int, plays: Bool, requiresActiveApp: Bool = true) {
         if frames.load(path: path, maximumPixelSize: maxPixelSize) {
             stopPlayback()
             currentFrame = 0
@@ -76,12 +77,13 @@ public final class AnimatedGIFLayerView: NSView {
 
         requestedPlayback = plays
         requestedFPS = fps
+        self.requiresActiveApp = requiresActiveApp
         refreshPlayback()
     }
 
     private func refreshPlayback() {
         if requestedPlayback, frames.count > 1, let window,
-           window.isVisible, !window.isMiniaturized, NSApp.isActive {
+           window.isVisible, !window.isMiniaturized, (!requiresActiveApp || NSApp.isActive) {
             startPlayback(fps: requestedFPS)
         } else {
             stopPlayback()

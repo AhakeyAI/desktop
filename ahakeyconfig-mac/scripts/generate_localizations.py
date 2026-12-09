@@ -1988,6 +1988,7 @@ TRANSLATIONS.update({
     "手动": "Ask",
     "设备": "Device",
     "窗口": "Window",
+    "会话": "Session",
     "打开": "Open",
     "移开光标即可收起": "Move cursor away to collapse",
 })

@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 import AhaKeyConfigShared
@@ -9,8 +10,17 @@ enum VibeBarVisibilityPreference {
 
 @MainActor
 final class VibeBarBridge {
+    enum LCDArtwork: Equatable {
+        case imageData(Data)
+        case path(String?)
+    }
+
     let state = VibeBarState()
     private var cancellables = Set<AnyCancellable>()
+    private var cachedResourceURL: URL?
+    private var cachedResourceMTime: Date?
+    private var cachedResourceSnapshot: StudioResourceDraftStore.Snapshot?
+    private var lastAppliedArtwork: LCDArtwork?
 
     func attach(
         bleManager: AhaKeyBLEManager,
@@ -121,6 +131,17 @@ final class VibeBarBridge {
         }
         .store(in: &cancellables)
 
+        Publishers.CombineLatest3(
+            bleManager.$coreSnapshot.map(\.workMode).removeDuplicates(),
+            bleManager.$agentWorkMode.removeDuplicates(),
+            bleManager.$agentKeyboardIdentity.removeDuplicates()
+        )
+        .receive(on: RunLoop.main)
+        .sink { [weak self] _, _, _ in
+            self?.updateLCDArtwork(bleManager: bleManager)
+        }
+        .store(in: &cancellables)
+
         Timer.publish(every: 1, on: .main, in: .common)
             .autoconnect()
             .sink { [weak self] _ in
@@ -139,12 +160,68 @@ final class VibeBarBridge {
         return nil
     }
 
+    static func resolveLCDArtwork(
+        mode: AhaKeyModeSlot,
+        draft: AhaKeyStudioDraft,
+        resourceSnapshot: StudioResourceDraftStore.Snapshot?,
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) },
+        defaultAssetPath: (AhaKeyModeSlot) -> String? = { DefaultOLEDAssets.bundledAssetPath(for: $0) }
+    ) -> LCDArtwork {
+        if let resourceSnapshot {
+            let base = UInt8(mode.rawValue * 4)
+            let itemsByEntry = Dictionary(uniqueKeysWithValues: resourceSnapshot.items.map { ($0.entry, $0) })
+            for offset: UInt8 in [0, 3, 1, 2] {
+                let entry = base + offset
+                if resourceSnapshot.defaults.contains(entry) { continue }
+                if let png = itemsByEntry[entry]?.previewPNG, !png.isEmpty {
+                    return .imageData(png)
+                }
+            }
+        }
+        if let customPath = draft.draft(for: mode).oled.localAssetPath, fileExists(customPath) {
+            return .path(customPath)
+        }
+        return .path(defaultAssetPath(mode) ?? defaultAssetPath(.mode0))
+    }
+
+    private func loadResourceSnapshot(for scope: StudioDeviceScope) -> StudioResourceDraftStore.Snapshot? {
+        let url = scope.resourceURL(StudioResourceDraftStore.productionURL)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            cachedResourceURL = url
+            cachedResourceMTime = nil
+            cachedResourceSnapshot = nil
+            return nil
+        }
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        if cachedResourceURL == url, cachedResourceMTime == mtime {
+            return cachedResourceSnapshot
+        }
+        cachedResourceURL = url
+        cachedResourceMTime = mtime
+        guard let data = try? Data(contentsOf: url), data.count <= 12_000_000 else {
+            cachedResourceSnapshot = nil
+            return nil
+        }
+        cachedResourceSnapshot = try? PropertyListDecoder().decode(StudioResourceDraftStore.Snapshot.self, from: data)
+        return cachedResourceSnapshot
+    }
+
     private func updateLCDArtwork(bleManager: AhaKeyBLEManager) {
         let mode = AhaKeyModeSlot(rawValue: bleManager.workModeForDisplay ?? 0) ?? .mode0
         let scope = StudioDeviceScope(bleManager.deviceUUIDForDisplay)
         let draft = AhaKeyStudioStore.load(scope: scope) ?? .default
-        state.lcdArtworkPath = draft.draft(for: mode).oled.localAssetPath
-            ?? DefaultOLEDAssets.bundledAssetPath(for: mode)
+        let snapshot = loadResourceSnapshot(for: scope)
+        let resolved = Self.resolveLCDArtwork(mode: mode, draft: draft, resourceSnapshot: snapshot)
+        guard resolved != lastAppliedArtwork else { return }
+        lastAppliedArtwork = resolved
+        switch resolved {
+        case .imageData(let data):
+            state.lcdArtworkImage = NSImage(data: data)
+            state.lcdArtworkPath = nil
+        case .path(let path):
+            state.lcdArtworkImage = nil
+            state.lcdArtworkPath = path
+        }
     }
 
     private func updateAgentActivity() {

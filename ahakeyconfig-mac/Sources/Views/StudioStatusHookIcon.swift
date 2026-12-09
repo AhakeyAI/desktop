@@ -4,14 +4,12 @@ import SwiftUI
 enum StudioHookIconImage {
     private static let images: [String: NSImage] = {
         let names = StudioHookClient.allCases.map(\.rawValue) + StudioHarnessCatalog.featured.compactMap(\.iconAsset)
-        let monochrome = Set(["claude", "cursor", "codex", "copilot", "openCode", "pi",
-            "kimi", "antigravity", "cline", "openClaw", "workBuddy", "deepSeekHarness"])
         let bundle = Bundle.main
         return Dictionary(uniqueKeysWithValues: names.compactMap { name in
             let url = bundle.url(forResource: name, withExtension: "svg", subdirectory: "StatusHookIcons")
                 ?? bundle.url(forResource: name, withExtension: "png", subdirectory: "StatusHookIcons")
             guard let url, let image = NSImage(contentsOf: url) else { return nil }
-            image.isTemplate = monochrome.contains(name)
+            image.isTemplate = false
             return (name, image)
         })
     }()
