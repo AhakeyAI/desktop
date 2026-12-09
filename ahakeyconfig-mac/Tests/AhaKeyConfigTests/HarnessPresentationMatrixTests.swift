@@ -1,0 +1,35 @@
+import XCTest
+import AhaKeyConfigShared
+@testable import AhaKeyConfig
+
+final class HarnessPresentationMatrixTests: XCTestCase {
+    func testEveryHarnessHasDisplayNameAndWindowTarget() {
+        for client in WS3TaskClient.allCases {
+            let activity = LatestHookActivity(client: client, host: .unidentified, timestamp: 100)
+            XCTAssertEqual(activity.presentationClient, client)
+            XCTAssertFalse(client.displayName.isEmpty)
+            XCTAssertFalse(StudioHarnessWindowActivator.applicationNames(for: activity).isEmpty,
+                "Missing window target for \(client.rawValue)")
+        }
+    }
+
+    func testIntegratedHostUsesHostIconAndWindow() {
+        let expectations: [(HookExecutionHost, WS3TaskClient, String)] = [
+            (.orca, .orca, "Orca"),
+            (.t3Code, .t3Code, "T3 Code"),
+            (.lobeHub, .lobeHub, "LobeHub"),
+        ]
+        for (host, client, appName) in expectations {
+            let activity = LatestHookActivity(client: .codex, host: host, timestamp: 100)
+            XCTAssertEqual(activity.presentationClient, client)
+            XCTAssertEqual(client.displayName, appName)
+            XCTAssertEqual(StudioHarnessWindowActivator.applicationNames(for: activity).first, appName)
+        }
+    }
+
+    func testCursorIsPresentedAsGrokBuild() {
+        XCTAssertEqual(StudioHookClient.cursor.name, "Grok Build")
+        XCTAssertEqual(WS3TaskClient.cursor.displayName, "Grok Build")
+        XCTAssertEqual(StudioHarnessWindowActivator.clientApplicationNames(for: .cursor).first, "Grok Build")
+    }
+}

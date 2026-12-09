@@ -1,12 +1,11 @@
 import AppKit
 import SwiftUI
 
-struct StudioStatusHookIcon: View {
-    let assetName: String?
-
+enum StudioHookIconImage {
     private static let images: [String: NSImage] = {
         let names = StudioHookClient.allCases.map(\.rawValue) + StudioHarnessCatalog.featured.compactMap(\.iconAsset)
-        let monochrome = Set(["codex", "copilot", "openCode", "pi"])
+        let monochrome = Set(["claude", "cursor", "codex", "copilot", "openCode", "pi",
+            "kimi", "antigravity", "cline", "openClaw", "workBuddy", "deepSeekHarness"])
         let bundle = Bundle.main
         return Dictionary(uniqueKeysWithValues: names.compactMap { name in
             let url = bundle.url(forResource: name, withExtension: "svg", subdirectory: "StatusHookIcons")
@@ -17,9 +16,18 @@ struct StudioStatusHookIcon: View {
         })
     }()
 
+    static func named(_ name: String?) -> NSImage? {
+        guard let name else { return nil }
+        return images[name]
+    }
+}
+
+struct StudioStatusHookIcon: View {
+    let assetName: String?
+
     var body: some View {
         Group {
-            if let assetName, let image = Self.images[assetName] {
+            if let image = StudioHookIconImage.named(assetName) {
                 Image(nsImage: image)
                     .resizable()
                     .scaledToFit()

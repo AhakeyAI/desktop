@@ -3,7 +3,9 @@ import ApplicationServices
 import Carbon
 import Combine
 import CoreGraphics
+import Darwin
 import Foundation
+import IOKit.hidsystem
 import os.log
 
 private let voiceRelayLog = Logger(subsystem: "lab.jawa.ahakeyconfig", category: "VoiceRelay")
@@ -21,6 +23,7 @@ final class VoiceRelayService: ObservableObject {
 
     @Published private(set) var isListening = false
     @Published private(set) var inputMonitoringGranted = false
+    @Published private(set) var inputMonitoringNeedsConfirmation = false
     @Published private(set) var accessibilityGranted = false
     @Published private(set) var postEventAccessGranted = false
     @Published private(set) var statusMessage = NSLocalizedString("等待语音路由初始化。", comment: "")
@@ -52,6 +55,13 @@ final class VoiceRelayService: ObservableObject {
     private var runLoopSource: CFRunLoopSource?
 
     private var suppressPermissionOnboardingUntil: Date?
+    private var inputMonitoringConfirmationKey: String {
+        "lab.jawa.ahakeyconfig.inputMonitoringConfirmed.\(Bundle.main.executablePath ?? "unknown")"
+    }
+    private var inputMonitoringConfirmed: Bool {
+        get { UserDefaults.standard.bool(forKey: inputMonitoringConfirmationKey) }
+        set { UserDefaults.standard.set(newValue, forKey: inputMonitoringConfirmationKey) }
+    }
 
     private var shadowSuppressUntil: TimeInterval = 0
 
@@ -130,17 +140,17 @@ final class VoiceRelayService: ObservableObject {
     }
 
     private func performPermissionRead(requestIfNeeded: Bool, preferRequestAPI: Bool = false, onlyIfChanged: Bool = false) {
-        let inputMonitoring: Bool
+        let listenEventAccess: Bool
         let postEventAccess: Bool
         if requestIfNeeded || preferRequestAPI {
             // Request 会走当前 TCC 判决；用户刚从「隐私与安全性」返回时，Preflight 有时仍短暂为 false。
-            inputMonitoring = CGRequestListenEventAccess()
+            listenEventAccess = CGRequestListenEventAccess()
             postEventAccess = CGRequestPostEventAccess()
         } else if let snapshot = SystemPermissionStatusCache.latest {
-            inputMonitoring = snapshot.inputMonitoring
+            listenEventAccess = snapshot.inputMonitoring
             postEventAccess = snapshot.postEvents
         } else {
-            inputMonitoring = CGPreflightListenEventAccess()
+            listenEventAccess = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
             postEventAccess = CGPreflightPostEventAccess()
         }
 
@@ -152,9 +162,15 @@ final class VoiceRelayService: ObservableObject {
             accessibility = SystemPermissionStatusCache.latest?.accessibility ?? AXIsProcessTrusted()
         }
 
+        if !listenEventAccess && inputMonitoringConfirmed { inputMonitoringConfirmed = false }
+        let needsConfirmation = InputMonitoringPermissionPolicy.needsConfirmation(
+            listenEventAccess: listenEventAccess, accessibility: accessibility, confirmed: inputMonitoringConfirmed)
+        let inputMonitoring = InputMonitoringPermissionPolicy.isGranted(
+            listenEventAccess: listenEventAccess, accessibility: accessibility, confirmed: inputMonitoringConfirmed)
         let accessibilityReady = accessibility && postEventAccess
         let granted = inputMonitoring && accessibilityReady
         if onlyIfChanged, inputMonitoringGranted == inputMonitoring,
+           inputMonitoringNeedsConfirmation == needsConfirmation,
            accessibilityGranted == accessibilityReady, postEventAccessGranted == postEventAccess {
             if granted, !isListening || eventTap.map({ CGEvent.tapIsEnabled(tap: $0) }) != true {
                 DispatchQueue.main.async { self.ensureMonitorsIfPossible() }
@@ -165,11 +181,14 @@ final class VoiceRelayService: ObservableObject {
         }
 
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        let inputStatus = needsConfirmation ? NSLocalizedString("待检测", comment: "") :
+            (inputMonitoring ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""))
         let lastCheckSummary =
-            String(format: NSLocalizedString("输入监控 %@ · 辅助功能 %@ · 检查于 %@", comment: ""), inputMonitoring ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), accessibilityReady ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
+            String(format: NSLocalizedString("输入监控 %@ · 辅助功能 %@ · 检查于 %@", comment: ""), inputStatus, accessibilityReady ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
 
         DispatchQueue.main.async {
             self.inputMonitoringGranted = inputMonitoring
+            self.inputMonitoringNeedsConfirmation = needsConfirmation
             self.accessibilityGranted = accessibilityReady
             self.postEventAccessGranted = postEventAccess
             self.lastPermissionCheckSummary = lastCheckSummary
@@ -199,6 +218,18 @@ final class VoiceRelayService: ObservableObject {
     func requestInputMonitoringPermission() {
         _ = CGRequestListenEventAccess()
         performPermissionRead(requestIfNeeded: false)
+    }
+
+    func setInputMonitoringConfirmed(_ confirmed: Bool) {
+        guard inputMonitoringConfirmed != confirmed else { return }
+        inputMonitoringConfirmed = confirmed
+        performPermissionRead(requestIfNeeded: false)
+    }
+
+    @MainActor
+    func requestDictationPermission() {
+        PermissionSetupGuideController.shared.open(.dictation)
+        refreshPermissions(deferredTCCRequery: true)
     }
 
     func requestAccessibilityPermission() {
@@ -265,12 +296,7 @@ final class VoiceRelayService: ObservableObject {
             self.routesDeviceID = deviceID
             self.routes = builtRoutes
             self.reconcileHIDFunctionKey()
-            let summary = builtRoutes.isEmpty
-                ? NSLocalizedString("未配置语音软件。", comment: "")
-                : builtRoutes.map { route in
-                    let fallback = route.compatibilityLabel.map { " · \($0)" } ?? ""
-                    return "\(route.mode.title) \(route.action.title) ← \(route.binding.displayLabel)\(fallback)"
-                }.joined(separator: " / ")
+            let summary = Self.routeSummary(for: draft, routes: builtRoutes)
 
             DispatchQueue.main.async {
                 self.activeRouteSummary = summary
@@ -720,8 +746,13 @@ final class VoiceRelayService: ObservableObject {
             return
         }
 
+        if activeRouteSummary == Self.consumerVoiceRouteSummary {
+            statusMessage = NSLocalizedString("后台监听已启动；Consumer Voice 语音键直接使用 macOS 听写。", comment: "")
+            return
+        }
+
         if activeRouteSummary == NSLocalizedString("未配置语音软件。", comment: "") {
-            statusMessage = NSLocalizedString("后台监听已启动，但当前没有可接管的语音软件。", comment: "")
+            statusMessage = NSLocalizedString("后台监听已启动，但尚未配置语音键动作。", comment: "")
             return
         }
 
@@ -777,6 +808,26 @@ final class VoiceRelayService: ObservableObject {
         }
 
         return orderedRoutes
+    }
+
+    static var consumerVoiceRouteSummary: String {
+        NSLocalizedString("Consumer Voice（macOS 听写）", comment: "")
+    }
+
+    static func routeSummary(for draft: AhaKeyStudioDraft, routes: [VoiceRoute]) -> String {
+        if routes.isEmpty,
+           AhaKeyModeSlot.allCases.contains(where: {
+               draft.draft(for: $0).key(for: .voice).voicePreset == .systemDictation
+           }) {
+            return consumerVoiceRouteSummary
+        }
+        if routes.isEmpty {
+            return NSLocalizedString("未配置语音软件。", comment: "")
+        }
+        return routes.map { route in
+            let fallback = route.compatibilityLabel.map { " · \($0)" } ?? ""
+            return "\(route.mode.title) \(route.action.title) ← \(route.binding.displayLabel)\(fallback)"
+        }.joined(separator: " / ")
     }
 
     private static func action(for preset: VoicePreset, shortcut: ShortcutBinding) -> VoiceRouteAction? {

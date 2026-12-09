@@ -5,7 +5,7 @@ import Foundation
 /// Only the generation and recognized local launcher category are recorded.
 public struct StatusHookReceipts {
     public enum Client: String, CaseIterable {
-        case claude, cursor, kimi, workBuddy, copilot, antigravity, openCode, cline, pi, openClaw
+        case claude, cursor, kimi, workBuddy, copilot, antigravity, openCode, cline, pi, openClaw, deepSeekHarness, orca, t3Code, lobeHub
     }
 
     public struct Status: Equatable {

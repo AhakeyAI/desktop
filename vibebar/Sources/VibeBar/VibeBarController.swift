@@ -48,7 +48,10 @@ public final class VibeBarController {
                     self?.schedulePointerUpdate()
                 },
                 onCompact: { self?.compactNow() },
-                onOpenMain: { state.onOpenMainWindow?() },
+                onOpenDevice: { state.onOpenDevice?() },
+                onOpenLever: { state.onOpenLever?() },
+                onOpenVoice: { state.onOpenVoice?() },
+                onOpenAgent: { state.onOpenAgentWindow?() },
                 onExitIsland: { [weak self] in
                     onExitIsland()
                     self?.stop()
@@ -58,7 +61,7 @@ public final class VibeBarController {
             VibeBarCompactKeyboardItem(state: state,
                 onFrameChanged: { self?.compactFrameChanged($0, screen: $1, leading: true) })
         } compactTrailing: { [weak self] in
-            VibeBarCompactLeverItem(state: state,
+            VibeBarCompactAgentItem(state: state,
                 onFrameChanged: { self?.compactFrameChanged($0, screen: $1, leading: false) })
         }
 

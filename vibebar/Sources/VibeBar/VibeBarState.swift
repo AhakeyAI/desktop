@@ -4,7 +4,7 @@ import SwiftUI
 @MainActor
 public final class VibeBarState: ObservableObject {
     @Published public var keyboardConnected: Bool = false
-    @Published public var batteryLevel: Int = 0
+    @Published public var batteryLevel: Int? = nil
     @Published public var deviceName: String? = nil
 
     /// `true` 表示拨杆在 auto 位（switchState == 0），AI 工具调用自动放行
@@ -15,8 +15,15 @@ public final class VibeBarState: ObservableObject {
     @Published public var voiceListening: Bool = false
     @Published public var voiceRecording: Bool = false
 
-    /// 主 app 注入的回调：用户在灵动岛展开菜单里点 "打开主窗口" 时调用
+    @Published public var agentIcon: NSImage? = nil
+    @Published public var agentName: String? = nil
+    @Published public var lcdArtworkPath: String? = nil
+
     public var onOpenMainWindow: (() -> Void)?
+    public var onOpenDevice: (() -> Void)?
+    public var onOpenLever: (() -> Void)?
+    public var onOpenVoice: (() -> Void)?
+    public var onOpenAgentWindow: (() -> Void)?
 
     public init() {}
 }

@@ -8,6 +8,34 @@ func vibeBarText(_ key: String, _ fallback: String) -> String {
     NSLocalizedString(key, tableName: nil, bundle: .main, value: fallback, comment: "")
 }
 
+struct VibeBarLCDArtworkView: NSViewRepresentable {
+    let path: String?
+
+    final class ImageView: NSImageView {
+        override init(frame frameRect: NSRect) {
+            super.init(frame: frameRect)
+            imageAlignment = .alignCenter
+            imageScaling = .scaleProportionallyUpOrDown
+            animates = true
+            wantsLayer = true
+            layer?.cornerRadius = 6
+            layer?.masksToBounds = true
+        }
+
+        required init?(coder: NSCoder) {
+            super.init(coder: coder)
+        }
+    }
+
+    func makeNSView(context: Context) -> ImageView {
+        ImageView(frame: .zero)
+    }
+
+    func updateNSView(_ view: ImageView, context: Context) {
+        view.image = path.flatMap { NSImage(contentsOfFile: $0) }
+    }
+}
+
 struct VibeBarCompactKeyboardItem: View {
     @ObservedObject var state: VibeBarState
     let onFrameChanged: (CGRect, NSScreen) -> Void
@@ -31,20 +59,27 @@ struct VibeBarCompactKeyboardItem: View {
 
     private var label: String {
         if !state.keyboardConnected { return "—" }
-        return "\(state.batteryLevel)%"
+        return state.batteryLevel.map { "\($0)%" } ?? "—"
     }
 }
 
-struct VibeBarCompactLeverItem: View {
+struct VibeBarCompactAgentItem: View {
     @ObservedObject var state: VibeBarState
     let onFrameChanged: (CGRect, NSScreen) -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(color)
-            Text(label)
+            if let icon = state.agentIcon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 14, height: 14)
+            } else {
+                Image(systemName: "macwindow")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Text(state.agentName ?? vibeBarText("会话", "Session"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
         }
@@ -55,20 +90,46 @@ struct VibeBarCompactLeverItem: View {
         })
         .contentShape(Rectangle())
     }
+}
 
-    private var icon: String {
-        guard state.leverKnown else { return "questionmark.circle" }
-        return state.leverIsAuto ? "lock.open.fill" : "lock.fill"
-    }
+struct VibeBarLeverIcon: View {
+    let isAuto: Bool?
 
-    private var color: Color {
-        guard state.leverKnown else { return .secondary }
-        return state.leverIsAuto ? .green : .orange
-    }
+    var body: some View {
+        Group {
+            if let isAuto {
+                Canvas { context, size in
+                    let unit = min(size.width, size.height)
+                    let tint = isAuto ? Color.green : Color.orange
+                    let base = CGRect(x: unit * 0.24, y: unit * 0.46,
+                        width: unit * 0.52, height: unit * 0.42)
+                    let basePath = Path(roundedRect: base, cornerRadius: unit * 0.09)
+                    context.fill(basePath, with: .color(.gray.opacity(0.35)))
+                    context.stroke(basePath, with: .color(.gray.opacity(0.7)), lineWidth: unit * 0.05)
 
-    private var label: String {
-        guard state.leverKnown else { return vibeBarText("拨杆?", "Lever?") }
-        return state.leverIsAuto ? vibeBarText("自动", "Auto") : vibeBarText("手动", "Ask")
+                    let pivot = CGPoint(x: unit * 0.5, y: unit * 0.55)
+                    let tip = isAuto
+                        ? CGPoint(x: unit * 0.2, y: unit * 0.16)
+                        : CGPoint(x: unit * 0.8, y: unit * 0.84)
+                    var shaft = Path()
+                    shaft.move(to: pivot)
+                    shaft.addLine(to: tip)
+                    context.stroke(shaft, with: .color(.white.opacity(0.9)),
+                        style: StrokeStyle(lineWidth: unit * 0.18, lineCap: .round))
+                    context.stroke(shaft, with: .color(tint),
+                        style: StrokeStyle(lineWidth: unit * 0.08, lineCap: .round))
+                    context.fill(Path(ellipseIn: CGRect(x: unit * 0.42, y: unit * 0.47,
+                        width: unit * 0.16, height: unit * 0.16)), with: .color(.gray))
+                }
+                .frame(width: 20, height: 20)
+            } else {
+                Image(systemName: "questionmark.circle")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel(isAuto == nil ? vibeBarText("未知", "Unknown") :
+            vibeBarText(isAuto! ? "自动" : "手动", isAuto! ? "Auto" : "Ask"))
     }
 }
 
@@ -78,15 +139,18 @@ struct VibeBarExpandedMenu: View {
     let onHoverChanged: (Bool) -> Void
     let onFrameChanged: (CGRect, NSScreen) -> Void
     let onCompact: () -> Void
-    let onOpenMain: () -> Void
+    let onOpenDevice: () -> Void
+    let onOpenLever: () -> Void
+    let onOpenVoice: () -> Void
+    let onOpenAgent: () -> Void
     let onExitIsland: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
-                Image(systemName: "keyboard")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(.cyan)
+                VibeBarLCDArtworkView(path: state.lcdArtworkPath)
+                    .frame(width: 56, height: 36)
+                    .background(Color.black, in: RoundedRectangle(cornerRadius: 6))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("AhaKey Island")
                         .font(.system(size: 16, weight: .semibold))
@@ -105,27 +169,32 @@ struct VibeBarExpandedMenu: View {
                 statusTile(
                     title: vibeBarText("设备", "Device"),
                     systemName: state.keyboardConnected ? "keyboard.fill" : "keyboard",
-                    value: state.keyboardConnected ? "\(state.batteryLevel)%" : vibeBarText("未连接", "Off"),
-                    tint: state.keyboardConnected ? .cyan : .secondary
+                    value: state.keyboardConnected ? state.batteryLevel.map { "\($0)%" } ?? "—" : vibeBarText("未连接", "Off"),
+                    tint: state.keyboardConnected ? .cyan : .secondary,
+                    action: onOpenDevice
                 )
                 statusTile(
                     title: vibeBarText("拨杆", "Lever"),
-                    systemName: leverIcon,
+                    systemName: "",
                     value: leverValue,
-                    tint: leverTint
+                    tint: leverTint,
+                    customIcon: AnyView(VibeBarLeverIcon(isAuto: state.leverKnown ? state.leverIsAuto : nil)),
+                    action: onOpenLever
                 )
                 statusTile(
                     title: vibeBarText("语音", "Voice"),
                     systemName: voiceIcon,
                     value: voiceValue,
-                    tint: voiceTint
+                    tint: voiceTint,
+                    action: onOpenVoice
                 )
                 statusTile(
-                    title: vibeBarText("窗口", "Window"),
+                    title: vibeBarText("会话", "Session"),
                     systemName: "macwindow",
-                    value: vibeBarText("打开", "Open"),
+                    value: state.agentName ?? vibeBarText("打开", "Open"),
                     tint: .indigo,
-                    action: onOpenMain
+                    image: state.agentIcon,
+                    action: onOpenAgent
                 )
             }
 
@@ -167,11 +236,6 @@ struct VibeBarExpandedMenu: View {
         return state.keyboardConnected ? vibeBarText("已连接", "Connected") : vibeBarText("未连接", "Disconnected")
     }
 
-    private var leverIcon: String {
-        guard state.leverKnown else { return "questionmark.circle" }
-        return state.leverIsAuto ? "lock.open.fill" : "lock.fill"
-    }
-
     private var leverValue: String {
         guard state.leverKnown else { return vibeBarText("未知", "Unknown") }
         return state.leverIsAuto ? vibeBarText("自动", "Auto") : vibeBarText("手动", "Ask")
@@ -205,15 +269,26 @@ struct VibeBarExpandedMenu: View {
         systemName: String,
         value: String,
         tint: Color,
+        image: NSImage? = nil,
+        customIcon: AnyView? = nil,
         action: (() -> Void)? = nil
     ) -> some View {
         Button {
             action?()
         } label: {
             VStack(spacing: 4) {
-                Image(systemName: systemName)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(tint)
+                if let customIcon {
+                    customIcon
+                } else if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 18, height: 18)
+                } else {
+                    Image(systemName: systemName)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
                 Text(title)
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white)

@@ -1,14 +1,19 @@
 import CryptoKit
 import Foundation
 
-public enum WS3TaskClient: String, Codable, Sendable {
-    case claude, cursor, codex, kimi, workBuddy, copilot, antigravity, openCode, cline, pi, openClaw
+public enum WS3TaskClient: String, CaseIterable, Codable, Sendable {
+    case claude, cursor, codex, kimi, workBuddy, copilot, antigravity, openCode, cline, pi, openClaw, deepSeekHarness, orca, t3Code, lobeHub
 
     public var displayName: String {
         switch self {
         case .workBuddy: return "WorkBuddy"
         case .openCode: return "OpenCode"
         case .openClaw: return "OpenClaw"
+        case .cursor: return "Grok Build"
+        case .deepSeekHarness: return "DeepSeek Harness"
+        case .orca: return "Orca"
+        case .t3Code: return "T3 Code"
+        case .lobeHub: return "LobeHub"
         default: return rawValue.capitalized
         }
     }

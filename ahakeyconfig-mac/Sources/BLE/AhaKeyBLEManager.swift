@@ -207,8 +207,14 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             firmwarePreparationDefaults?.set(data, forKey: Self.firmwarePreparationDefaultsKey)
         }
     }
-    @Published private(set) var bluetoothPermissionGranted = true
-    @Published private(set) var bluetoothPoweredOn = false
+    @Published private(set) var bluetoothPermissionGranted = false
+    @Published private(set) var bluetoothPowerState: CBManagerState = .unknown
+    @Published private(set) var bluetoothAuthorizationNeedsRestart = false
+    var bluetoothPoweredOn: Bool { bluetoothPowerState == .poweredOn }
+    var bluetoothSetupState: BluetoothSetupState {
+        BluetoothSetupState(permissionGranted: bluetoothPermissionGranted, powerState: bluetoothPowerState,
+                            authorizationChangedExternally: bluetoothAuthorizationNeedsRestart)
+    }
     /// 细分的「卡在哪条链路」诊断，把笼统的「等待设备」拆成可操作提示（Issue #34）。
     @Published private(set) var linkDiagnostic: LinkDiagnostic = .idle
     @Published private(set) var oledUploadProgress: OLEDUploadProgress?
@@ -450,6 +456,15 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         central = CBCentralManager(delegate: self, queue: nil)
     }
 
+    func requestBluetoothAuthorization() async {
+        guard CBCentralManager.authorization == .notDetermined else { return }
+        ensureCentralManager()
+        while CBCentralManager.authorization == .notDetermined && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        refreshBluetoothAuthorization()
+    }
+
     // MARK: - Public API
 
     func refreshBluetoothAuthorization() {
@@ -458,9 +473,11 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             central = nil
             ensureCentralManager()
         }
-        let poweredOn = central?.state == .poweredOn
+        let powerState = central?.state ?? .unknown
+        let needsRestart = SystemPermissionStatusCache.latest.map { ($0.bluetooth == .authorized) != granted } ?? false
         if bluetoothPermissionGranted != granted { bluetoothPermissionGranted = granted }
-        if bluetoothPoweredOn != poweredOn { bluetoothPoweredOn = poweredOn }
+        if bluetoothPowerState != powerState { bluetoothPowerState = powerState }
+        if bluetoothAuthorizationNeedsRestart != needsRestart { bluetoothAuthorizationNeedsRestart = needsRestart }
         if !bluetoothPermissionGranted {
             if bleConnectionStatus != NSLocalizedString("蓝牙权限未开启", comment: "") { bleConnectionStatus = NSLocalizedString("蓝牙权限未开启", comment: "") }
         } else if central?.state == .poweredOff {
@@ -497,8 +514,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
 
     private static func currentBluetoothAuthorizationGranted() -> Bool {
-        SystemPermissionStatusCache.latest.map { $0.bluetooth == .authorized }
-            ?? isBluetoothAuthorizationGranted(CBCentralManager.authorization)
+        isBluetoothAuthorizationGranted(CBCentralManager.authorization)
     }
 
     /// 由「设备信息 / 顶栏」等**用户显式**发起连接时调用：取消「交给 Agent」时的抑制并尝试连接。

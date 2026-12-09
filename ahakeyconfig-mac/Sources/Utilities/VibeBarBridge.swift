@@ -1,12 +1,12 @@
 import Combine
 import Foundation
+import AhaKeyConfigShared
 import VibeBar
 
 enum VibeBarVisibilityPreference {
     static let enabledKey = "vibeBar.enabled"
 }
 
-/// 把主 app 的 BLE / 语音服务状态镜像到 VibeBarState，让灵动岛 UI 自动跟随。
 @MainActor
 final class VibeBarBridge {
     let state = VibeBarState()
@@ -14,13 +14,15 @@ final class VibeBarBridge {
 
     func attach(
         bleManager: AhaKeyBLEManager,
-        onOpenMainWindow: @escaping () -> Void
+        onOpenMainWindow: @escaping () -> Void,
+        onOpenDestination: @escaping (StudioDestination) -> Void
     ) {
         attach(
             bleManager: bleManager,
             voiceRelay: .shared,
             nativeSpeech: .shared,
-            onOpenMainWindow: onOpenMainWindow
+            onOpenMainWindow: onOpenMainWindow,
+            onOpenDestination: onOpenDestination
         )
     }
 
@@ -28,43 +30,75 @@ final class VibeBarBridge {
         bleManager: AhaKeyBLEManager,
         voiceRelay: VoiceRelayService,
         nativeSpeech: NativeSpeechTranscriptionService,
-        onOpenMainWindow: @escaping () -> Void
+        onOpenMainWindow: @escaping () -> Void,
+        onOpenDestination: @escaping (StudioDestination) -> Void
     ) {
-        // WindowGroup 的视图可能多次出现；重新绑定前取消旧订阅，避免重复回调与上游对象滞留。
         cancellables.removeAll()
+        _ = try? AgentManager.shared.prepareHookEntry()
         state.onOpenMainWindow = onOpenMainWindow
+        state.onOpenDevice = { onOpenDestination(.device) }
+        state.onOpenLever = { onOpenDestination(.lever) }
+        state.onOpenVoice = { onOpenDestination(.voice) }
+        state.onOpenAgentWindow = { [weak self] in
+            guard let activity = LatestHookActivity.load(),
+                  StudioHarnessWindowActivator.activate(activity: activity) else {
+                onOpenMainWindow()
+                return
+            }
+            self?.updateAgentActivity()
+        }
 
-        // BLE
-        bleManager.$coreSnapshot.map(\.isConnected).removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.state.keyboardConnected = $0 }
-            .store(in: &cancellables)
+        let agentManager = AgentManager.shared
+        Publishers.CombineLatest(
+            bleManager.$coreSnapshot.map(\.isConnected).removeDuplicates(),
+            agentManager.$isAgentBLEConnected.removeDuplicates()
+        )
+        .map { $0 || $1 }
+        .removeDuplicates()
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in self?.state.keyboardConnected = $0 }
+        .store(in: &cancellables)
 
-        bleManager.$coreSnapshot.map(\.batteryLevel).removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.state.batteryLevel = $0 }
-            .store(in: &cancellables)
-
-        bleManager.$coreSnapshot.map(\.deviceName).removeDuplicates()
-            .receive(on: RunLoop.main)
-            .sink { [weak self] in self?.state.deviceName = $0 }
-            .store(in: &cancellables)
-
-        // Lever: switchState == 0 即 auto；优先采用 agent 缓存（agent 占用 BLE 时主 app 自己未连接）
         Publishers.CombineLatest3(
+            bleManager.$coreSnapshot.map(\.batteryLevel).removeDuplicates(),
+            bleManager.$agentBatteryLevel.removeDuplicates(),
+            agentManager.$isAgentBLEConnected.removeDuplicates()
+        )
+        .map { coreBattery, agentBattery, agentConnected in
+            Self.batteryLevel(coreBattery: coreBattery,
+                coreConnected: bleManager.isConnected,
+                coreHasProtocolReadback: bleManager.coreSnapshot.hasProtocolBatteryReadback,
+                agentBattery: agentBattery,
+                agentConnected: agentConnected)
+        }
+        .removeDuplicates()
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in self?.state.batteryLevel = $0 }
+        .store(in: &cancellables)
+
+        Publishers.CombineLatest3(
+            bleManager.$coreSnapshot.map(\.deviceName).removeDuplicates(),
+            bleManager.$agentKeyboardIdentity.removeDuplicates(),
+            agentManager.$isAgentBLEConnected.removeDuplicates()
+        )
+        .map { _ in bleManager.deviceNameForDisplay }
+        .removeDuplicates()
+        .receive(on: RunLoop.main)
+        .sink { [weak self] in self?.state.deviceName = $0 }
+        .store(in: &cancellables)
+
+        Publishers.CombineLatest4(
             bleManager.$coreSnapshot.map(\.isConnected).removeDuplicates(),
             bleManager.$coreSnapshot.map(\.switchState).removeDuplicates(),
-            bleManager.$agentSwitchState
+            bleManager.$agentSwitchState.removeDuplicates(),
+            agentManager.$isAgentBLEConnected.removeDuplicates()
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] connected, switchState, agentSwitchState in
+        .sink { [weak self] connected, _, _, agentConnected in
             guard let self else { return }
-            if let agent = agentSwitchState {
+            if connected || agentConnected, let switchState = bleManager.switchStateForDisplay {
                 self.state.leverKnown = true
-                self.state.leverIsAuto = (agent == 0)
-            } else if connected {
-                self.state.leverKnown = true
-                self.state.leverIsAuto = (switchState == 0)
+                self.state.leverIsAuto = switchState == 0
             } else {
                 self.state.leverKnown = false
                 self.state.leverIsAuto = false
@@ -72,7 +106,6 @@ final class VibeBarBridge {
         }
         .store(in: &cancellables)
 
-        // 语音
         voiceRelay.$isListening
             .receive(on: RunLoop.main)
             .sink { [weak self] in self?.state.voiceListening = $0 }
@@ -87,5 +120,36 @@ final class VibeBarBridge {
             self?.state.voiceRecording = recording || longPress
         }
         .store(in: &cancellables)
+
+        Timer.publish(every: 1, on: .main, in: .common)
+            .autoconnect()
+            .sink { [weak self] _ in
+                self?.updateAgentActivity()
+                self?.updateLCDArtwork(bleManager: bleManager)
+            }
+            .store(in: &cancellables)
+        updateAgentActivity()
+        updateLCDArtwork(bleManager: bleManager)
+    }
+
+    static func batteryLevel(coreBattery: Int, coreConnected: Bool, coreHasProtocolReadback: Bool,
+                             agentBattery: Int?, agentConnected: Bool) -> Int? {
+        if agentConnected, let agentBattery { return agentBattery }
+        if coreConnected, coreHasProtocolReadback { return coreBattery }
+        return nil
+    }
+
+    private func updateLCDArtwork(bleManager: AhaKeyBLEManager) {
+        let mode = AhaKeyModeSlot(rawValue: bleManager.workModeForDisplay ?? 0) ?? .mode0
+        let scope = StudioDeviceScope(bleManager.deviceUUIDForDisplay)
+        let draft = AhaKeyStudioStore.load(scope: scope) ?? .default
+        state.lcdArtworkPath = draft.draft(for: mode).oled.localAssetPath
+            ?? DefaultOLEDAssets.bundledAssetPath(for: mode)
+    }
+
+    private func updateAgentActivity() {
+        let activity = LatestHookActivity.load()
+        state.agentIcon = StudioHookIconImage.named(activity?.presentationClient.rawValue)
+        state.agentName = activity?.presentationClient.displayName
     }
 }

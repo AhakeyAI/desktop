@@ -62,6 +62,9 @@ enum HookClient {
     /// Shared-state routes use the same builder in production and focused tests.
     /// No tool content or command text is forwarded to the task registry.
     static func stateRequest(event: String, stdin: Data) -> [String: Any]? {
+        if let event = DeepSeekHarnessStatusHooks.Event(hookArgument: event) {
+            return event.stateRequest(from: stdin)
+        }
         if let event = ClineStatusHooks.Event(hookArgument: event) {
             return event.stateRequest(from: stdin)
         }
@@ -108,7 +111,10 @@ enum HookClient {
         let receiptClient: StatusHookReceipts.Client?
         let antigravity = AntigravityStatusHooks.Event(hookArgument: event)
         let cline = ClineStatusHooks.Event(hookArgument: event)
-        if cline != nil {
+        let deepSeek = DeepSeekHarnessStatusHooks.Event(hookArgument: event)
+        if deepSeek != nil {
+            receiptClient = .deepSeekHarness
+        } else if cline != nil {
             receiptClient = .cline
         } else if let passive = PassiveStatusHook(rawValue: event) {
             receiptClient = passive.receiptClient
