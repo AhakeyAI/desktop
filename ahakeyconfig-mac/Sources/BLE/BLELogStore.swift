@@ -41,7 +41,7 @@ final class BLELogStore: ObservableObject {
     private let verboseLogWriter: RotatingLogFile
     /// 抓包文件写入专用后台串行队列
     private let verboseQueue = DispatchQueue(
-        label: "lab.jawa.ahakeyconfig.ble-verbose-log",
+        label: "labs.aha.ahakeyconfig.ble-verbose-log",
         qos: .utility
     )
 

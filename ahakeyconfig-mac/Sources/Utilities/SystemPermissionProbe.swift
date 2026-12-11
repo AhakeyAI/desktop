@@ -1,4 +1,5 @@
 import ApplicationServices
+import Carbon
 import AVFoundation
 import CoreBluetooth
 import Foundation
@@ -20,7 +21,7 @@ struct SystemPermissionSnapshot: Codable, Equatable, Sendable {
 
     static func capture(nonce: String) -> Self {
         let microphone: Authorization
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        switch MicrophonePermissionPolicy.currentStatus() {
         case .authorized: microphone = .authorized
         case .denied: microphone = .denied
         case .restricted: microphone = .restricted
@@ -42,7 +43,7 @@ struct SystemPermissionSnapshot: Codable, Equatable, Sendable {
         }
         return Self(nonce: nonce, executablePath: Bundle.main.executablePath ?? "",
             bundleIdentifier: Bundle.main.bundleIdentifier ?? "", microphone: microphone,
-            bluetooth: bluetooth, speech: speech, inputMonitoring: CGPreflightListenEventAccess(),
+            bluetooth: bluetooth, speech: speech, inputMonitoring: IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted,
             accessibility: AXIsProcessTrusted(), postEvents: CGPreflightPostEventAccess())
     }
 

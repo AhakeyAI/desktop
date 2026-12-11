@@ -68,7 +68,7 @@ make install  # 等同 INSTALL_TO_APPLICATIONS=1 LAUNCH_AFTER_INSTALL=1 bash scr
 SIGNING_IDENTITY="你的签名身份" bash scripts/build.sh
 ```
 
-**重要**：当前 bundle ID 是 `lab.jawa.ahakeyconfig`，你们需要改成自己的（搜索替换即可，出现在 `Package.swift` 的 product name 不需要改，主要改 `scripts/build.sh` 里的 `APP_IDENTIFIER` 和源码里的 Logger subsystem）。
+**重要**：当前 bundle ID 是 `labs.aha.ahakeyconfig`，你们需要改成自己的（搜索替换即可，出现在 `Package.swift` 的 product name 不需要改，主要改 `scripts/build.sh` 里的 `APP_IDENTIFIER` 和源码里的 Logger subsystem）。
 
 ### 蓝牙权限
 

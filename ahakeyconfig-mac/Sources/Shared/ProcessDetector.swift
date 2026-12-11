@@ -49,8 +49,8 @@ public final class ProcessDetector: ObservableObject {
 
     private var pollTimer: DispatchSourceTimer?
     private let pollInterval: TimeInterval
-    private let queue = DispatchQueue(label: "lab.jawa.ahakeyconfig.processdetector")
-    private let log = Logger(subsystem: "lab.jawa.ahakeyconfig", category: "ProcessDetector")
+    private let queue = DispatchQueue(label: "labs.aha.ahakeyconfig.processdetector")
+    private let log = Logger(subsystem: "labs.aha.ahakeyconfig", category: "ProcessDetector")
 
     /// GUI 侧（bundle ID / 应用名）最近一次判定为活跃的目标名集合。
     /// 由 NSWorkspace 启动/退出通知驱动重估，不随定时器每轮全量刷新。

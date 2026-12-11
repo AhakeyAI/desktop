@@ -19,7 +19,7 @@ enum AhaKeyModeSlot: Int, CaseIterable, Codable, Identifiable {
     var defaultName: String {
         switch self {
         case .mode0: "Claude"
-        case .mode1: "Cursor"
+        case .mode1: "GrokBuild"
         case .mode2: "Codex"
         case .mode3: "custom"
         }
@@ -70,8 +70,13 @@ enum AhaKeyModeNameStore {
 
     static func load(scope: StudioDeviceScope? = nil) -> [Int: String] {
         guard let data = UserDefaults.standard.data(forKey: scope?.key(key) ?? key),
-              let dict = try? JSONDecoder().decode([Int: String].self, from: data) else {
+              var dict = try? JSONDecoder().decode([Int: String].self, from: data) else {
             return [:]
+        }
+        if let name = dict[AhaKeyModeSlot.mode1.rawValue],
+           ["Cursor", "Grok Build", "GROKbuild"].contains(name) {
+            dict[AhaKeyModeSlot.mode1.rawValue] = AhaKeyModeSlot.mode1.defaultName
+            save(dict, scope: scope)
         }
         return dict
     }

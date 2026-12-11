@@ -1,8 +1,9 @@
 import AhaKeyConfigShared
+import CoreBluetooth
 import Foundation
 import os.log
 
-private let log = Logger(subsystem: "lab.jawa.ahakeyconfig", category: "AgentManager")
+private let log = Logger(subsystem: "labs.aha.ahakeyconfig", category: "AgentManager")
 
 // MARK: - 蓝牙占用方（AhaKey Studio 与 Agent 是两套独立进程，同一时刻只应有一个 GATT 连接键盘）
 
@@ -30,12 +31,21 @@ enum BluetoothConnectionOwner: String, CaseIterable, Identifiable {
     }
 }
 
+enum AgentBluetoothLaunchPolicy {
+    static func shouldStartAutomatically(owner: BluetoothConnectionOwner,
+                                         applicationGranted: Bool,
+                                         agentAuthorization: CBManagerAuthorization) -> Bool {
+        guard applicationGranted else { return false }
+        return owner != .agentDaemon || agentAuthorization == .allowedAlways
+    }
+}
+
 /// 管理 ahakeyconfig-agent 守护进程的安装、启停、状态查询
 @MainActor
 final class AgentManager: ObservableObject {
     static let shared = AgentManager()
 
-    private static let bluetoothOwnerKey = "lab.jawa.ahakeyconfig.bluetoothConnectionOwner"
+    private static let bluetoothOwnerKey = "labs.aha.ahakeyconfig.bluetoothConnectionOwner"
     private static var didApplyLaunchBluetoothPreference = false
 
     @Published private(set) var isInstalled = false
@@ -73,7 +83,7 @@ final class AgentManager: ObservableObject {
 
     private weak var agentFallbackBLEManager: AhaKeyBLEManager?
 
-    private let label = "lab.jawa.ahakeyconfig.agent"
+    private let label = "labs.aha.ahakeyconfig.agent"
     private let hookInstallation = CodexHookInstallation()
     private let socketPath: String
     private var ownershipTransitionGeneration: UInt64 = 0
@@ -113,6 +123,25 @@ final class AgentManager: ObservableObject {
             }
         }
         return bundled
+    }
+
+    private func currentAgentBluetoothAuthorization() -> CBManagerAuthorization {
+        guard isAgentBinaryPresentInBundle else { return .notDetermined }
+        let process = Process(), output = Pipe(), finished = DispatchSemaphore(value: 0)
+        process.executableURL = URL(fileURLWithPath: agentBinaryPath)
+        process.arguments = ["--bluetooth-authorization"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { _ in finished.signal() }
+        do { try process.run() } catch { return .notDetermined }
+        guard finished.wait(timeout: .now() + 1) == .success else {
+            process.terminate()
+            return .notDetermined
+        }
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let rawValue = Int(text), let status = CBManagerAuthorization(rawValue: rawValue) else { return .notDetermined }
+        return status
     }
 
     /// 供界面判断：包内是否带有 agent 可执行文件（发版缺拷贝时 LaunchAgent 无法真正运行）。
@@ -215,7 +244,7 @@ final class AgentManager: ObservableObject {
         copilotHooksInstalled = (try? copilotHooks().status()) == .configured
         antigravityHooksInstalled = (try? antigravityHooks().isConfigured()) == true
         openCodeHooksInstalled = (try? openCodeHooks().isConfigured()) == true
-        additionalStatusHooksInstalled = Set([StudioHookClient.cline, .pi, .openClaw].filter {
+        additionalStatusHooksInstalled = Set([StudioHookClient.cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub].filter {
             (try? additionalStatusHook($0).configuration.isConfigured()) == true
         })
         hooksInstalled = StudioHookClient.allCases.contains { hasHookConfiguration($0) }
@@ -485,9 +514,18 @@ final class AgentManager: ObservableObject {
         let transition = ownershipTransitionGeneration
         // 阶段 4：把 Agent 活性通道注入 BLEManager——共享文件 agent* 状态的过期判断以 socket status 心跳为准
         bleManager.agentBLEConnectedProvider = { [weak self] in self?.isAgentBLEConnected ?? false }
-        // Starting the daemon creates its CoreBluetooth manager. Defer that
-        // launch until authorization exists so startup cannot trigger TCC UI.
-        if isLaunch && !bleManager.bluetoothPermissionGranted { return }
+        if isLaunch {
+            let granted = bleManager.bluetoothPermissionGranted
+            let authorization = granted && owner == .agentDaemon ? currentAgentBluetoothAuthorization() : .allowedAlways
+            if !AgentBluetoothLaunchPolicy.shouldStartAutomatically(owner: owner,
+                    applicationGranted: granted, agentAuthorization: authorization) {
+                if granted && owner == .agentDaemon {
+                    unloadAgentLaunchJobRemovingSocket()
+                    fallBackToAppForAgent(bleManager: bleManager)
+                }
+                return
+            }
+        }
         switch owner {
         case .ahaKeyStudio:
             bleManager.setSuppressedForAgentOwningKeyboard(false)
@@ -689,7 +727,7 @@ final class AgentManager: ObservableObject {
         if codexHookInstallationStatus != next { codexHookInstallationStatus = next }
     }
 
-    private func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
+    func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
         do {
             let entry = try StudioHookEntryInstaller.prepare(source: URL(fileURLWithPath: agentBinaryPath),
                                                               destination: hookInstallation.entryURL)
@@ -775,14 +813,34 @@ final class AgentManager: ObservableObject {
         }
     }
 
+    private static let lastStartedAgentFingerprintKey = "ahakey.agent.lastStartedBinaryFingerprint.v1"
+
+    private func currentAgentBinaryFingerprint() -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: agentBinaryPath) else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        return "\(agentBinaryPath)|\(build)|\(size)|\(Int64(mtime))"
+    }
+
     private func prepareLaunchAgentForStart() -> Bool {
         let expected = [agentBinaryPath, "--socket", socketPath]
-        guard LaunchAgentConfiguration.needsRewrite(
+        let plistChanged = LaunchAgentConfiguration.needsRewrite(
             plistURL: URL(fileURLWithPath: plistPath), expectedArguments: expected
-        ) else { return ApprovalAutomationControl.resume() }
-        // An already-loaded job keeps its previous arguments until it is unloaded.
-        unloadAgentLaunchJobRemovingSocket()
-        return writeLaunchAgentPlist() && ApprovalAutomationControl.resume()
+        )
+        let currentFingerprint = currentAgentBinaryFingerprint()
+        let storedFingerprint = UserDefaults.standard.string(forKey: Self.lastStartedAgentFingerprintKey)
+        let binaryUpdated = currentFingerprint != nil && currentFingerprint != storedFingerprint
+
+        if plistChanged || binaryUpdated {
+            // An already-loaded job keeps its previous binary/arguments until it is unloaded.
+            unloadAgentLaunchJobRemovingSocket()
+            if plistChanged, !writeLaunchAgentPlist() { return false }
+            if let currentFingerprint {
+                UserDefaults.standard.set(currentFingerprint, forKey: Self.lastStartedAgentFingerprintKey)
+            }
+        }
+        return ApprovalAutomationControl.resume()
     }
 
     func install() {
@@ -845,7 +903,7 @@ final class AgentManager: ObservableObject {
         _ = updateCopilotHooks(install: false)
         _ = updateAntigravityHooks(install: false)
         _ = updateOpenCodeHooks(install: false)
-        for client in [StudioHookClient.cline, .pi, .openClaw] { _ = updateAdditionalStatusHook(client, install: false) }
+        for client in [StudioHookClient.cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub] { _ = updateAdditionalStatusHook(client, install: false) }
 
         // 4. 清理 socket
         removeStaleSocketIfNeeded()
@@ -1196,10 +1254,21 @@ final class AgentManager: ObservableObject {
     private let kimiHookBlockEnd = KimiHooksConfiguration.blockEnd
 
 
+    static func hookInstallationSchedule(_ clients: [StudioHookClient]) -> [StudioHookClient] {
+        var scheduled: [StudioHookClient] = []
+        for client in clients where !scheduled.contains(client) { scheduled.append(client) }
+        if clients.contains(where: { [.orca, .t3Code, .lobeHub].contains($0) }) {
+            for client in [StudioHookClient.claude, .cursor, .codex, .kimi] where !scheduled.contains(client) {
+                scheduled.append(client)
+            }
+        }
+        return scheduled
+    }
+
     private func installHookEntries(_ clients: [StudioHookClient] = StudioHookClient.allCases,
                                     using entry: CodexHookInstallation.EntryIdentity) -> [String] {
         let hookPath = hookInstallation.entryURL.path
-        return clients.compactMap { client in
+        return Self.hookInstallationSchedule(clients).compactMap { client in
             let message: String
             switch client {
             case .claude: message = installClaudeHooks(at: hookPath)
@@ -1215,7 +1284,9 @@ final class AgentManager: ObservableObject {
                 message = updateAntigravityHooks(install: true) ?? ""
             case .openCode:
                 message = updateOpenCodeHooks(install: true) ?? ""
-            case .cline, .pi, .openClaw:
+            case .cline, .pi, .openClaw, .deepSeekHarness:
+                message = updateAdditionalStatusHook(client, install: true) ?? ""
+            case .orca, .t3Code, .lobeHub:
                 message = updateAdditionalStatusHook(client, install: true) ?? ""
             }
             return message.isEmpty ? nil : message
@@ -1232,7 +1303,7 @@ final class AgentManager: ObservableObject {
         case .copilot: return copilotHooksInstalled
         case .antigravity: return antigravityHooksInstalled
         case .openCode: return openCodeHooksInstalled
-        case .cline, .pi, .openClaw: return additionalStatusHooksInstalled.contains(client)
+        case .cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub: return additionalStatusHooksInstalled.contains(client)
         }
     }
 
@@ -1340,7 +1411,7 @@ final class AgentManager: ObservableObject {
                 if let error = updateAntigravityHooks(install: false) { messages.append(error); encounteredError = true }
             case .openCode:
                 if let error = updateOpenCodeHooks(install: false) { messages.append(error); encounteredError = true }
-            case .cline, .pi, .openClaw:
+            case .cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub:
                 if let error = updateAdditionalStatusHook(client, install: false) { messages.append(error); encounteredError = true }
             }
         }
@@ -1379,7 +1450,7 @@ final class AgentManager: ObservableObject {
         case .copilot: return (try? copilotHooks()).map { (.copilot, [$0.configurationURL]) }
         case .antigravity: return (try? antigravityHooks()).map { (.antigravity, [$0.configurationURL]) }
         case .openCode: return (try? openCodeHooks()).map { (.openCode, [$0.configurationURL]) }
-        case .cline, .pi, .openClaw:
+        case .cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub:
             return (try? additionalStatusHook(client)).map { ($0.client, $0.configuration.configurationURLs) }
         default: return nil
         }
@@ -1409,6 +1480,13 @@ final class AgentManager: ObservableObject {
         case .openClaw:
             let root = environment["OPENCLAW_STATE_DIR"].flatMap { $0.isEmpty ? nil : $0 }
             return (.openClaw, try OpenClawStatusHooks(home: home, stateDirectory: root, entryPath: executable))
+        case .deepSeekHarness:
+            return (.deepSeekHarness, try DeepSeekHarnessStatusHooks(home: home, entryPath: executable))
+        case .orca, .t3Code, .lobeHub:
+            let receipt = try StatusHookReceipts.Client(rawValue: client.rawValue) ?? {
+                throw CocoaError(.featureUnsupported)
+            }()
+            return (receipt, try HostIntegratedStatusHooks(client: receipt, entryPath: executable))
         default:
             throw CocoaError(.featureUnsupported)
         }

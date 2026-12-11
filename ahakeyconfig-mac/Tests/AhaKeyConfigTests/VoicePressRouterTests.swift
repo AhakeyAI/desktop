@@ -120,4 +120,14 @@ final class VoicePressRouterTests: XCTestCase {
         let native = try XCTUnwrap(routes.first { $0.mode == .mode1 })
         XCTAssertEqual(router.keyDown(code: native.binding.keyCode, modifiers: native.binding.modifiers, isRepeat: false, mode: .mode1, routes: routes), .route(native))
     }
+
+    func testFactoryConsumerVoiceIsNotReportedAsUnconfiguredVoiceSoftware() {
+        let draft = AhaKeyStudioDraft.default
+        let routes = VoiceRelayService.buildRoutes(from: draft)
+        XCTAssertTrue(routes.isEmpty)
+        XCTAssertEqual(VoiceRelayService.routeSummary(for: draft, routes: routes),
+            VoiceRelayService.consumerVoiceRouteSummary)
+        XCTAssertNotEqual(VoiceRelayService.routeSummary(for: draft, routes: routes),
+            NSLocalizedString("未配置语音软件。", comment: ""))
+    }
 }

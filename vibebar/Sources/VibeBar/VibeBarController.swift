@@ -47,8 +47,10 @@ public final class VibeBarController {
                     self?.expandedContentFrame = frame
                     self?.schedulePointerUpdate()
                 },
-                onCompact: { self?.compactNow() },
-                onOpenMain: { state.onOpenMainWindow?() },
+                onOpenDevice: { state.onOpenDevice?() },
+                onOpenLever: { state.onOpenLever?() },
+                onOpenVoice: { state.onOpenVoice?() },
+                onOpenAgent: { state.onOpenAgentWindow?() },
                 onExitIsland: { [weak self] in
                     onExitIsland()
                     self?.stop()
@@ -58,7 +60,7 @@ public final class VibeBarController {
             VibeBarCompactKeyboardItem(state: state,
                 onFrameChanged: { self?.compactFrameChanged($0, screen: $1, leading: true) })
         } compactTrailing: { [weak self] in
-            VibeBarCompactLeverItem(state: state,
+            VibeBarCompactAgentItem(state: state,
                 onFrameChanged: { self?.compactFrameChanged($0, screen: $1, leading: false) })
         }
 
@@ -115,7 +117,7 @@ public final class VibeBarController {
     }
 
     private func expandedHoverChanged(_ hovering: Bool) {
-        if hovering, pointerIsInExpandedInteractionZone {
+        if hovering {
             cancelPendingCompact()
         } else {
             scheduleCompactIfIdle()
@@ -125,7 +127,7 @@ public final class VibeBarController {
     private func scheduleCompactIfIdle() {
         guard pendingCompactTask == nil else { return }
         pendingCompactTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             self?.pendingCompactTask = nil
             self?.compactIfIdle()
@@ -133,6 +135,10 @@ public final class VibeBarController {
     }
 
     private func compactIfIdle() {
+        guard presentationTask == nil else {
+            scheduleCompactIfIdle()
+            return
+        }
         guard isExpanded, !pointerIsInExpandedInteractionZone else { return }
         compactNow()
     }
@@ -176,12 +182,13 @@ public final class VibeBarController {
             setMousePassthrough(true)
             guard pointerCanExpand else { return }
             expandNow(on: compactScreen)
-        } else if pointerIsInExpandedInteractionZone {
-            setMousePassthrough(false)
-            cancelPendingCompact()
         } else {
-            setMousePassthrough(true)
-            scheduleCompactIfIdle()
+            setMousePassthrough(false)
+            if pointerIsInExpandedInteractionZone {
+                cancelPendingCompact()
+            } else {
+                scheduleCompactIfIdle()
+            }
         }
     }
 
@@ -245,15 +252,20 @@ public final class VibeBarController {
         let hasNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
         let height = hasNotch ? screen.safeAreaInsets.top : screen.frame.maxY - screen.visibleFrame.maxY
         let frame = VibeBarHoverGeometry.compactFrame(
-            leading: leadingFrame, trailing: trailingFrame, screen: screen.frame, height: height)
-        let hit = VibeBarHoverGeometry.shouldExpand(
-            at: NSEvent.mouseLocation, compactFrame: frame, pressedMouseButtons: NSEvent.pressedMouseButtons)
-        return hit
+            leading: leadingFrame, trailing: trailingFrame, screen: screen.frame, height: height,
+            horizontalInset: hasNotch ? 0 : 20)
+        let centeredFallback = CGRect(x: screen.frame.midX - 180, y: screen.frame.maxY - height,
+            width: 360, height: height)
+        let canExpand = VibeBarHoverGeometry.shouldExpand(
+            at: NSEvent.mouseLocation, compactFrame: frame, pressedMouseButtons: NSEvent.pressedMouseButtons) ||
+            VibeBarHoverGeometry.shouldExpand(
+                at: NSEvent.mouseLocation, compactFrame: centeredFallback, pressedMouseButtons: NSEvent.pressedMouseButtons)
+        return canExpand
     }
 
     private var pointerIsInExpandedInteractionZone: Bool {
-        guard let content = expandedContentFrame, let screen = presentationScreen,
-              windowProvider()?.isVisible == true else { return false }
+        guard let screen = presentationScreen else { return false }
+        guard let content = expandedContentFrame else { return true }
         return VibeBarHoverGeometry.contains(NSEvent.mouseLocation,
             frame: VibeBarHoverGeometry.expandedFrame(content: content, screen: screen.frame),
             topRadius: 15, bottomRadius: 20)

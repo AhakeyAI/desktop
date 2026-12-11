@@ -1,15 +1,19 @@
 import AhaKeyConfigShared
 import AppKit
+import AVFoundation
+import Speech
 import AhaKeyConfigShared
 import CoreImage
 import Darwin
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
+import VibeBar
 
 struct AhaKeyStudioView: View {
     @ObservedObject var bleManager: AhaKeyBLEManager
     private let scope: StudioDeviceScope
+    @Binding var showsDiagnostics: Bool
     @StateObject private var voiceRelay = VoiceRelayService.shared
     @StateObject private var nativeSpeech = NativeSpeechTranscriptionService.shared
     @StateObject private var ahaType = AhaTypeTextOptimizer.shared
@@ -40,7 +44,7 @@ struct AhaKeyStudioView: View {
     @StateObject private var leverKimiPermissionsModel = StudioKimiPermissionsModel()
     @State private var syncStatusMessage = NSLocalizedString("修改会先保存在本地，连接设备后再同步。", comment: "")
     @State private var isSyncing = false
-    // AhaKeyStudio 交还蓝牙给 Agent 的过渡期：保持"已连接"显示，直到 Agent 接管或超时。
+    // AhaKeyStudio 交还蓝牙给 Agent 的过渡期：保持设备连接态与键盘名称显示，直到 Agent 接管或超时。
     @State private var isTransitioningToKeyboardControl = false
     @State private var showsOLEDPlaybackPreview = false
     @State private var showsDeviceInfo = false
@@ -89,7 +93,6 @@ struct AhaKeyStudioView: View {
         nonmutating set { inlineKeyUnconfirmedData = StudioWriteReceipts.encode(newValue) }
     }
     @State private var isEditingInspector = false
-    @State private var showsDiagnostics = false
     @State private var opensOnboardingAfterDiagnostics = false
     @State private var showsKeyHelp = false
     @State private var selectedTriggerTab: Int = 0
@@ -104,9 +107,10 @@ struct AhaKeyStudioView: View {
     @State private var legacyComponentTask: Task<Void, Never>?
     @State private var isReadingLegacyEditor = false
 
-    init(bleManager: AhaKeyBLEManager, scope: StudioDeviceScope) {
+    init(bleManager: AhaKeyBLEManager, scope: StudioDeviceScope, showsDiagnostics: Binding<Bool>) {
         self.bleManager = bleManager
         self.scope = scope
+        _showsDiagnostics = showsDiagnostics
         _pendingGlobalVoiceChange = AppStorage(wrappedValue: false, scope.key(StudioVoiceConfigurationStore.pendingGlobalKey))
         _inlineKeyUnconfirmedData = AppStorage(wrappedValue: Data(), scope.key("ahakey.studio.key-unconfirmed.v1"))
         _inspectorSession = StateObject(wrappedValue: StudioInspectorSession(bleManager: bleManager, workspaceDeviceID: scope.deviceID))
@@ -401,9 +405,6 @@ struct AhaKeyStudioView: View {
         .onChange(of: nativeSpeech.speechRecognitionGranted) { _ in
             refreshStartupPermissionOnboarding()
         }
-        .onChange(of: nativeSpeech.siriEnabled) { _ in
-            refreshStartupPermissionOnboarding()
-        }
         .onChange(of: nativeSpeech.dictationEnabled) { _ in
             refreshStartupPermissionOnboarding()
         }
@@ -463,6 +464,20 @@ struct AhaKeyStudioView: View {
             CloudAccountView(opensCloudSettings: opensCloudSettings)
                 .frame(width: 520, height: 620)
         }
+        .onReceive(NotificationCenter.default.publisher(for: .ahaKeyStudioOpenDestination)) { note in
+            guard let destination = note.object as? StudioDestination else { return }
+            showsDiagnostics = false
+            switch destination {
+            case .device:
+                showsDeviceInfo = true
+            case .voice:
+                isEditingInspector = true
+                selectedPart = .key1
+            case .lever:
+                isEditingInspector = true
+                selectedPart = .toggleSwitch
+            }
+        }
     }
 
     private var topBar: some View {
@@ -475,25 +490,24 @@ struct AhaKeyStudioView: View {
 
             HStack(spacing: 8) {
                 infoPill(
-                    title: isEffectivelyConnected ? NSLocalizedString("已连接", comment: "")
-                        : (bleManager.isScanning ? NSLocalizedString("扫描中", comment: "") : NSLocalizedString("未连接", comment: "")),
-                    // 未连接时不再笼统显示「等待设备」，而是给出细分链路诊断（Issue #34）。
-                    subtitle: isEffectivelyConnected ? (bleManager.deviceNameForDisplay ?? NSLocalizedString("已连接", comment: "")) : bleManager.linkDiagnostic.shortMessage,
-                    accent: isEffectivelyConnected ? .green : .orange,
+                    title: NSLocalizedString("设备", comment: ""),
+                    subtitle: bleManager.deviceNameForDisplay ?? NSLocalizedString("未连接", comment: ""),
+                    accent: isEffectivelyConnected ? .green : .secondary,
+                    subtitleColor: isEffectivelyConnected ? .primary : .secondary,
                     width: 118
                 )
                 .help(isEffectivelyConnected ? "" : bleManager.linkDiagnostic.detail)
                 infoPill(
                     title: NSLocalizedString("电量", comment: ""),
-                    subtitle: isEffectivelyConnected
-                        ? bleManager.batteryLevelForDisplay.map { "\($0)%" } ?? "—"
-                        : "—",
-                    accent: .blue
+                    subtitle: bleManager.batteryLevelForDisplay.map { "\($0)%" } ?? "—",
+                    accent: bleManager.telemetryIsStaleForDisplay ? .secondary : .blue,
+                    subtitleColor: bleManager.telemetryIsStaleForDisplay ? .secondary : .primary
                 )
                 infoPill(
                     title: NSLocalizedString("拨杆", comment: ""),
                     subtitle: currentSwitchTitle,
-                    accent: currentSwitchTitle == NSLocalizedString("自动批准", comment: "") ? .mint : .indigo
+                    accent: bleManager.telemetryIsStaleForDisplay ? .secondary : (currentSwitchTitle == NSLocalizedString("自动批准", comment: "") ? .mint : .indigo),
+                    subtitleColor: bleManager.telemetryIsStaleForDisplay ? .secondary : .primary
                 )
             }
             .layoutPriority(2)
@@ -754,11 +768,17 @@ struct AhaKeyStudioView: View {
             if let path = DefaultOLEDAssets.bundledAssetPath(for: selectedMode) { return .bundled(path) }
             return .status(NSLocalizedString("默认画面", comment: ""))
         }
+        func confirmedArtworkFromCache() -> StudioCanvasScreen? {
+            guard let data = StudioConfirmedLCDArtworkStore.shared.confirmedArtwork(
+                deviceID: bleManager.deviceUUIDForDisplay, mode: selectedMode
+            ), let image = NSImage(data: data) else { return nil }
+            return .image(image)
+        }
 
         let connectedID = bleManager.deviceUUIDForDisplay
         func confirmedArtwork(_ entry: UInt8) -> StudioCanvasScreen? {
             guard let actual = resourceInspectorModel.readback(for: entry, on: connectedID) else {
-                return .status(NSLocalizedString("尚未读取画面", comment: ""))
+                return nil
             }
             if actual.reportsValidUserResource {
                 if let draft = resourceInspectorModel.drafts[entry], let thumbnail = draft.thumbnail,
@@ -775,6 +795,7 @@ struct AhaKeyStudioView: View {
             if let artwork = confirmedArtwork(entry) { return artwork }
         }
         if entry != idleEntry, let artwork = confirmedArtwork(idleEntry) { return artwork }
+        if let artwork = confirmedArtworkFromCache() { return artwork }
         return defaultArtwork()
     }
 
@@ -1237,21 +1258,17 @@ struct AhaKeyStudioView: View {
                         .buttonStyle(.bordered)
                 }
 
-                GroupBox(NSLocalizedString("系统连接", comment: "")) {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(voiceRelay.isListening ? Color.green : Color.orange)
-                                .frame(width: 10, height: 10)
-                            Text(voiceRelay.isListening ? NSLocalizedString("后台监听中", comment: "") : NSLocalizedString("等待系统权限", comment: ""))
-                                .font(.callout.weight(.semibold))
-                            Spacer()
+                        HStack(spacing: 6) {
+                            permissionBadge(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted, kind: .bluetooth, compact: true,
+                                            bluetoothState: bleManager.bluetoothSetupState)
+                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, kind: .microphone, compact: true,
+                                            authorizationNeedsRestart: nativeSpeech.microphoneAuthorizationNeedsRestart)
+                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, kind: .speechRecognition, compact: true,
+                                            authorizationNeedsRestart: nativeSpeech.speechAuthorizationNeedsRestart)
                         }
-                        HStack(spacing: 10) {
-                            permissionBadge(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted, kind: .bluetooth)
-                            permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, kind: .inputMonitoring)
-                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility)
-                        }
+                        Divider()
                         Text(voiceRelay.activeRouteSummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1263,29 +1280,27 @@ struct AhaKeyStudioView: View {
                         }
                     }
                     .padding(.top, 4)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(NSLocalizedString("系统连接", comment: ""))
+                        Circle()
+                            .fill(voiceRelay.isListening ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(voiceRelay.isListening ? NSLocalizedString("后台监听中", comment: "") : NSLocalizedString("等待系统权限", comment: ""))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity)
 
-                GroupBox(NSLocalizedString("AhaType 转写", comment: "")) {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : (nativeSpeech.microphoneGranted && nativeSpeech.speechRecognitionGranted ? Color.green : Color.orange)))
-                                .frame(width: 10, height: 10)
-                            Text(nativeSpeech.isStartingRecording ? NSLocalizedString("正在启动麦克风", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("录音转写中", comment: "") : NSLocalizedString("等待触发", comment: "")))
-                                .font(.callout.weight(.semibold))
-                            Spacer()
-                        }
                         HStack(spacing: 6) {
-                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, kind: .microphone, compact: true)
-                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, kind: .speechRecognition, compact: true)
-                            permissionBadge(title: "Siri", granted: nativeSpeech.siriEnabled, kind: .siri, compact: true)
+                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility, compact: true)
+                            permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, kind: .inputMonitoring, compact: true,
+                                            needsConfirmation: voiceRelay.inputMonitoringNeedsConfirmation)
                             permissionBadge(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled, kind: .dictation, compact: true)
                         }
-                        Text(nativeSpeech.statusMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         Divider()
-
                         HStack(spacing: 10) {
                             Circle()
                                 .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : Color.clear))
@@ -1305,6 +1320,9 @@ struct AhaKeyStudioView: View {
                                     .lineLimit(1)
                             }
                         }
+                        Text(nativeSpeech.statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
                             Button(nativeSpeech.isStartingRecording ? NSLocalizedString("取消启动", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("结束并写入", comment: "") : NSLocalizedString("开始录音", comment: ""))) {
                                 nativeSpeech.toggleRecordingFromVoiceKey()
@@ -1317,7 +1335,17 @@ struct AhaKeyStudioView: View {
                         }
                     }
                     .padding(.top, 4)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(NSLocalizedString("AhaType 转写", comment: ""))
+                        Circle()
+                            .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : (nativeSpeech.microphoneGranted && nativeSpeech.speechRecognitionGranted ? Color.green : Color.orange)))
+                            .frame(width: 8, height: 8)
+                        Text(nativeSpeech.isStartingRecording ? NSLocalizedString("正在启动麦克风", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("录音转写中", comment: "") : NSLocalizedString("等待触发", comment: "")))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity)
 
                 let voiceKey = currentModeDraft.key(for: .voice)
                 if let preset = voiceKey.voicePreset, preset == .typeless {
@@ -1341,33 +1369,41 @@ struct AhaKeyStudioView: View {
                         }
                         .padding(.top, 4)
                     }
+                    .frame(maxWidth: .infinity)
                 }
 
-                GroupBox(NSLocalizedString("AhaType 状态", comment: "")) {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Toggle(isOn: Binding(
-                                get: { ahaType.isEnabled },
-                                set: { ahaType.setEnabled($0) }
-                            )) {
-                                Text(NSLocalizedString("AhaType 云端整理", comment: ""))
-                                    .font(.callout.weight(.semibold))
-                            }
-                            .toggleStyle(.switch)
-                            Spacer()
-                            Button(NSLocalizedString("刷新", comment: "")) { ahaType.refreshFromDisk() }
-                                .buttonStyle(.borderless)
-                                .font(.caption)
-                        }
                         Text(ahaType.statusMessage)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(ahaType.lastQuotaSummary)
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                        HStack(spacing: 8) {
+                            Button(NSLocalizedString("刷新", comment: "")) { ahaType.refreshFromDisk() }
+                                .buttonStyle(.bordered)
+                            if !cloudAccount.isLoggedIn {
+                                Button(NSLocalizedString("登录", comment: "")) { showsCloudAccount = true }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
                     }
                     .padding(.top, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    HStack {
+                        Text(NSLocalizedString("AhaType 整理", comment: ""))
+                        Toggle(isOn: Binding(
+                            get: { ahaType.isEnabled },
+                            set: { ahaType.setEnabled($0) }
+                        )) { EmptyView() }
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                        Spacer()
+                    }
                 }
+                .frame(maxWidth: .infinity)
             }
             .padding(24)
         }
@@ -1385,7 +1421,7 @@ struct AhaKeyStudioView: View {
             }
             .background(chromeBarBackground)
         }
-        .frame(width: 500, height: 620)
+        .frame(width: 600, height: 620)
     }
 
     // MARK: - Inspector Level 1 Summary
@@ -1462,10 +1498,10 @@ struct AhaKeyStudioView: View {
         if readable && preset.usesAppTranscription {
             summaryRow(NSLocalizedString("触发方式", comment: ""), value: NSLocalizedString("短按 + 长按", comment: ""))
             let permCount = [nativeSpeech.microphoneGranted, nativeSpeech.speechRecognitionGranted,
-                             nativeSpeech.siriEnabled, nativeSpeech.dictationEnabled].filter { $0 }.count
+                             nativeSpeech.dictationEnabled].filter { $0 }.count
             summaryRow(NSLocalizedString("转写权限", comment: ""),
-                       value: String(format: NSLocalizedString("%d/4 已授权", comment: ""), permCount),
-                       dot: permCount == 4 ? .green : .orange)
+                       value: String(format: NSLocalizedString("%d/3 已授权", comment: ""), permCount),
+                       dot: permCount == 3 ? .green : .orange)
         }
         summaryRow(NSLocalizedString("语音桥", comment: ""), value: voiceRelay.isListening ? NSLocalizedString("运行中", comment: "") : NSLocalizedString("等待权限", comment: ""),
                    dot: voiceRelay.isListening ? .green : .orange)
@@ -2283,7 +2319,13 @@ struct AhaKeyStudioView: View {
         return currentModeDraft.key(for: role)
     }
 
-    private var currentSwitchTitle: String { bleManager.leverTitleForDisplay }
+    private var currentSwitchTitle: String {
+        switch bleManager.leverTitleForDisplay {
+        case "上次自动": return NSLocalizedString("自动批准", comment: "")
+        case "上次手动": return NSLocalizedString("手动批准", comment: "")
+        default: return bleManager.leverTitleForDisplay
+        }
+    }
 
     /// 取键盘当前实时状态 (lightMode/switchState/workMode)：
     /// - 主 App 已自连 BLE（编辑配置时）→ 用主 App 自己的 BLE 读数
@@ -2372,18 +2414,55 @@ struct AhaKeyStudioView: View {
         return preset.detail
     }
 
-    private func permissionBadge(title: String, granted: Bool, kind: AhaKeyOnboardingPermissionKind, compact: Bool = false) -> some View {
-        HStack(spacing: compact ? 4 : 6) {
+    private func permissionBadge(title: String, granted: Bool, kind: AhaKeyOnboardingPermissionKind,
+                                 compact: Bool = false, bluetoothState: BluetoothSetupState? = nil,
+                                 authorizationNeedsRestart: Bool = false,
+                                 needsConfirmation: Bool = false) -> some View {
+        let restartRequired = authorizationNeedsRestart || bluetoothState == .restartRequired
+        let ready = !restartRequired && !needsConfirmation &&
+            (bluetoothState == .ready || (bluetoothState == nil && granted))
+        let actionTitle: String?
+        if restartRequired {
+            actionTitle = NSLocalizedString("重启生效", comment: "")
+        } else if bluetoothState == .permissionNeeded && bleManager.bluetoothAuthorizationCanPrompt {
+            actionTitle = NSLocalizedString("申请", comment: "")
+        } else if let bluetoothState {
+            actionTitle = bluetoothState.actionTitle
+        } else if (kind == .microphone && MicrophonePermissionPolicy.currentStatus() == .notDetermined) ||
+                    (kind == .speechRecognition && SFSpeechRecognizer.authorizationStatus() == .notDetermined) {
+            actionTitle = NSLocalizedString("申请", comment: "")
+        } else {
+            actionTitle = NSLocalizedString("去设置", comment: "")
+        }
+        return HStack(spacing: compact ? 4 : 6) {
             Circle()
-                .fill(granted ? Color.green : Color.orange)
+                .fill(ready ? Color.green : Color.orange)
                 .frame(width: 8, height: 8)
             Text(title)
                 .font(.caption.weight(.semibold))
-            if granted {
+            if needsConfirmation {
+                Text(NSLocalizedString("待检测", comment: "")).font(.caption).foregroundStyle(.secondary)
+            } else if restartRequired {
+                Text(NSLocalizedString("待重启生效", comment: "")).font(.caption).foregroundStyle(.secondary)
+            } else if let bluetoothState {
+                Text(bluetoothState.statusText).font(.caption).foregroundStyle(.secondary)
+            } else if ready {
                 Text(NSLocalizedString("已开启", comment: "")).font(.caption).foregroundStyle(.secondary)
-            } else {
-                Button(NSLocalizedString("去开启", comment: "")) {
-                    requestSingleSystemPermission(kind, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
+            }
+            if !ready, let actionTitle {
+                Button(actionTitle) {
+                    if restartRequired {
+                        relaunchApplicationForPermissionRefresh()
+                    } else if bluetoothState == .powerOff {
+                        openOnboardingPermissionSettings(kind, bluetoothState: bluetoothState)
+                    } else if kind == .bluetooth || kind == .microphone || kind == .speechRecognition {
+                        Task { @MainActor in
+                            await requestSingleSystemPermission(kind, bleManager: bleManager,
+                                voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
+                        }
+                    } else {
+                        openOnboardingPermissionSettings(kind, bluetoothState: bluetoothState)
+                    }
                 }
                 .buttonStyle(.link)
                 .font(.caption)
@@ -2634,6 +2713,8 @@ struct AhaKeyStudioView: View {
     private func enterEditingConfiguration() -> Bool {
         guard !reconnectKeyRead.isReading, let deviceID = scope.deviceID,
               inspectorSession.beginEditing(deviceID: deviceID, isConnected: true) else { return false }
+        bleManager.isStudioEditingVisitActive = true
+        agentManager.setBluetoothConnectionOwner(.ahaKeyStudio, bleManager: bleManager)
         if usesLegacyEditor {
             legacyComponentEditing = true
             if inspectorSession.editingDeviceID == nil { readLegacyEditorIdentity() }
@@ -2768,6 +2849,7 @@ struct AhaKeyStudioView: View {
     }
 
     private func returnToKeyboardControl() {
+        bleManager.isStudioEditingVisitActive = false
         isTransitioningToKeyboardControl = true
         agentManager.setBluetoothConnectionOwner(.agentDaemon, bleManager: bleManager)
         syncStatusMessage = NSLocalizedString("正在恢复键盘控制，Agent 正在连接键盘…", comment: "")
@@ -3016,17 +3098,20 @@ struct AhaKeyStudioView: View {
         }
     }
 
-    private func infoPill(title: String, subtitle: String, accent: Color, width: CGFloat = 86) -> some View {
+    private func infoPill(title: String, subtitle: String, accent: Color, subtitleColor: Color = .primary, width: CGFloat = 86) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !title.isEmpty {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 6) {
                 Circle()
                     .fill(accent)
                     .frame(width: 8, height: 8)
                 Text(NSLocalizedString(subtitle, comment: ""))
                     .font(.callout.weight(.medium))
+                    .foregroundStyle(subtitleColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -3068,27 +3153,24 @@ struct AhaKeyStudioView: View {
     }
 
     private var nativeSpeechPermissionsReady: Bool {
-        nativeSpeech.microphoneGranted &&
-            nativeSpeech.speechRecognitionGranted &&
-            nativeSpeech.siriEnabled &&
+        nativeSpeech.microphoneGranted && !nativeSpeech.microphoneAuthorizationNeedsRestart &&
+            nativeSpeech.speechRecognitionGranted && !nativeSpeech.speechAuthorizationNeedsRestart &&
             nativeSpeech.dictationEnabled
     }
 
     private var startupPermissionsReady: Bool {
-        bleManager.bluetoothPermissionGranted &&
-            bleManager.bluetoothPoweredOn &&
+        bleManager.bluetoothSetupState == .ready &&
             voiceRelay.inputMonitoringGranted &&
             voiceRelay.accessibilityGranted &&
-            nativeSpeech.microphoneGranted &&
-            nativeSpeech.speechRecognitionGranted &&
-            nativeSpeech.siriEnabled &&
+            nativeSpeech.microphoneGranted && !nativeSpeech.microphoneAuthorizationNeedsRestart &&
+            nativeSpeech.speechRecognitionGranted && !nativeSpeech.speechAuthorizationNeedsRestart &&
             nativeSpeech.dictationEnabled
     }
 
     private var hasMissingPermissions: Bool {
-        !bleManager.bluetoothPermissionGranted || !voiceRelay.inputMonitoringGranted ||
+        bleManager.bluetoothSetupState != .ready || !voiceRelay.inputMonitoringGranted ||
         !voiceRelay.accessibilityGranted || !nativeSpeech.microphoneGranted ||
-        !nativeSpeech.speechRecognitionGranted || !nativeSpeech.siriEnabled || !nativeSpeech.dictationEnabled
+        !nativeSpeech.speechRecognitionGranted || !nativeSpeech.dictationEnabled
     }
 
     private func scheduleStartupPermissionOnboarding() {
@@ -3118,7 +3200,7 @@ private struct VoicePermissionOnboardingSheet: View {
             Text(NSLocalizedString("新手权限引导", comment: ""))
                 .font(.system(size: 24, weight: .semibold))
 
-            Text("AhaKey Studio 首次使用需要完成几项系统授权：连接键盘需要蓝牙，后台接管语音键需要输入监控与辅助功能，macOS 原生语音需要麦克风、语音转写、Siri 与听写。")
+            Text("AhaKey Studio 首次使用需要完成几项系统授权：连接键盘需要蓝牙，后台接管语音键需要输入监控与辅助功能，macOS 原生语音需要麦克风、语音转写与听写。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -3126,7 +3208,6 @@ private struct VoicePermissionOnboardingSheet: View {
                 permissionRow(title: NSLocalizedString("蓝牙", comment: ""), granted: bleManager.bluetoothPermissionGranted && bleManager.bluetoothPoweredOn, detail: bleManager.bluetoothPermissionGranted ? NSLocalizedString("打开系统蓝牙，用于发现、连接和同步 AhaKey 键盘。", comment: "") : NSLocalizedString("在「隐私与安全性 > 蓝牙」中允许 AhaKey Studio 使用蓝牙。", comment: ""))
                 permissionRow(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, detail: NSLocalizedString("允许 AhaKey Studio 使用苹果原生语音采集。", comment: ""))
                 permissionRow(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, detail: NSLocalizedString("允许 AhaKey Studio 使用苹果原生语音识别。", comment: ""))
-                permissionRow(title: "Siri", granted: nativeSpeech.siriEnabled, detail: NSLocalizedString("在「系统设置 > Siri 与聚焦」里开启 Siri，供 macOS 原生语音能力使用。", comment: ""))
                 permissionRow(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled, detail: NSLocalizedString("在「系统设置 > 键盘 > 听写」里开启听写，保证系统语音组件完整可用。", comment: ""))
                 permissionRow(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, detail: NSLocalizedString("允许 AhaKey Studio 把语音键转换成苹果原生转写或 Fn/Globe。", comment: ""))
                 permissionRow(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, detail: NSLocalizedString("允许 AhaKey Studio 在后台监听实体语音键；设置完成后通常需要退出并重新打开。", comment: ""))
@@ -3137,7 +3218,7 @@ private struct VoicePermissionOnboardingSheet: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
                 Text("1. 点「现在申请权限」，按系统弹窗允许蓝牙、麦克风和语音转写。")
-                Text(NSLocalizedString("2. 自动打开系统设置后，依次开启 Siri、听写、辅助功能。", comment: ""))
+                Text(NSLocalizedString("2. 自动打开系统设置后，依次开启听写、辅助功能。", comment: ""))
                 Text(NSLocalizedString("3. 最后开启输入监控；系统提示重启时退出并重新打开。", comment: ""))
                 Text(NSLocalizedString("4. 回到这里点「我已完成，重新检查」继续体验输入。", comment: ""))
             }
@@ -3151,7 +3232,7 @@ private struct VoicePermissionOnboardingSheet: View {
                 .foregroundStyle(.secondary)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("蓝牙 \(bleManager.bluetoothPermissionGranted ? (bleManager.bluetoothPoweredOn ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("已授权但蓝牙关闭", comment: "")) : NSLocalizedString("未授权", comment: ""))")
+                Text("蓝牙 \(bleManager.bluetoothSetupState.statusText)")
                 Text(voiceRelay.lastPermissionCheckSummary)
                 Text(nativeSpeech.lastPermissionCheckSummary)
             }
@@ -3257,13 +3338,11 @@ private struct VoicePermissionOnboardingSheet: View {
     }
 
     private var allPermissionsReady: Bool {
-        bleManager.bluetoothPermissionGranted &&
-            bleManager.bluetoothPoweredOn &&
+        bleManager.bluetoothSetupState == .ready &&
             voiceRelay.inputMonitoringGranted &&
             voiceRelay.accessibilityGranted &&
-            nativeSpeech.microphoneGranted &&
-            nativeSpeech.speechRecognitionGranted &&
-            nativeSpeech.siriEnabled &&
+            nativeSpeech.microphoneGranted && !nativeSpeech.microphoneAuthorizationNeedsRestart &&
+            nativeSpeech.speechRecognitionGranted && !nativeSpeech.speechAuthorizationNeedsRestart &&
             nativeSpeech.dictationEnabled
     }
 
@@ -3660,8 +3739,8 @@ private struct AhaKeyKeyboardCanvasView: View {
             // BLE 连接且 mode tab 与物理 workMode 一致：直接信任固件回报的 ws2812_mode + claude_state
             effect = lightModeToEffect(live)
             let liveIDE: IDEState? = liveIDEStateValue.flatMap { IDEState(rawValue: UInt8($0)) }
-            // 颜色：仅 preToolUse + manual 是蓝，其他均红（与固件 ws2812_single_color 设定一致）
-            if let s = liveIDE, s == .preToolUse, switchState != 0 {
+            // 颜色：进行中的 Hook 状态统一为蓝，与灵动岛保持一致。
+            if let s = liveIDE, [.postToolUse, .preToolUse, .userPromptSubmit].contains(s) {
                 baseColor = Self.firmwareBlue
             } else {
                 baseColor = Self.firmwareRed
@@ -3792,7 +3871,7 @@ private struct AhaKeyKeyboardCanvasView: View {
             case .image(let image):
                 Image(nsImage: image).resizable().scaledToFit()
             case .bundled(let path):
-                AnimatedGIFView(path: path, fps: 10, isFocused: selectedPart == .oledDisplay).id(path)
+                AnimatedGIFView(path: path, fps: 10).id(path)
             case .status(let title):
                 Text(title)
                     .font(.system(size: max(9, screenHeight * 0.17), weight: .medium))
@@ -3800,15 +3879,18 @@ private struct AhaKeyKeyboardCanvasView: View {
                     .multilineTextAlignment(.center)
                     .padding(4)
             }
-        } else if let gifPath = modeDraft.oled.localAssetPath {
+        } else if let gifPath = modeDraft.oled.localAssetPath,
+                  FileManager.default.fileExists(atPath: gifPath) {
             // .id(gifPath) 强制 SwiftUI 在路径切换时销毁并重建播放器，
             // 否则旧路径的图片源与新路径可能短暂错位，
             // 导致 Mode 切换瞬间画布渲染上一档 GIF 的某一帧（claude / cursor 互窜）。
             AnimatedGIFView(
                 path: gifPath,
-                fps: modeDraft.oled.framesPerSecond,
-                isFocused: selectedPart == .oledDisplay
+                fps: modeDraft.oled.framesPerSecond
             )
+                .id(gifPath)
+        } else if let gifPath = DefaultOLEDAssets.bundledAssetPath(for: modeDraft.mode) {
+            AnimatedGIFView(path: gifPath, fps: 10)
                 .id(gifPath)
         } else {
             ZStack {
@@ -4154,7 +4236,6 @@ private struct AhaKeyKeyboardCanvasView: View {
 private struct AnimatedGIFView: NSViewRepresentable {
     let path: String
     let fps: Int
-    var isFocused: Bool = true
     var maxPixelSize: Int = 320
 
     @Environment(\.scenePhase) private var scenePhase
@@ -4166,7 +4247,7 @@ private struct AnimatedGIFView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AnimatedGIFLayerView, context: Context) {
-        let effectiveFPS = isFocused ? max(fps, 1) : min(max(fps, 1), 2)
+        let effectiveFPS = max(fps, 1)
         nsView.configure(
             path: path,
             fps: effectiveFPS,
@@ -4185,130 +4266,11 @@ private struct AnimatedGIFView: NSViewRepresentable {
 /// Updates only a backing layer's contents. Keeping the GIF clock out of SwiftUI state
 /// prevents every frame from invalidating the surrounding keyboard layout tree.
 @MainActor
-final class AnimatedGIFLayerView: NSView {
-    private let frames = GIFPreviewFrames()
-    private var requestedPlayback = false
-    private var requestedFPS = 1
-    private var currentFrame = 0
-    private var gifTimer: Timer?
-    private var playbackFPS = 0
-    private var observers: [NSObjectProtocol] = []
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.backgroundColor = NSColor.black.cgColor
-        layer?.contentsGravity = .resizeAspect
-        layer?.masksToBounds = true
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        layer?.contentsScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers.removeAll()
-        if let window {
-            for name in [NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification,
-                         NSWindow.didChangeOcclusionStateNotification, NSWindow.willCloseNotification] {
-                observers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] note in
-                    MainActor.assumeIsolated {
-                        guard let self else { return }
-                        if note.name == NSWindow.willCloseNotification { self.stopPlayback() }
-                        else { self.refreshPlayback() }
-                    }
-                })
-            }
-            for name in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
-                         NSApplication.didHideNotification, NSApplication.didUnhideNotification] {
-                observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.refreshPlayback() }
-                })
-            }
-        }
-        refreshFrameSizing()
-        refreshPlayback()
-    }
-
-    override func layout() {
-        super.layout()
-        refreshFrameSizing()
-    }
-
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        layer?.contentsScale = window?.backingScaleFactor ?? 2
-        refreshFrameSizing()
-    }
-
-    private func refreshFrameSizing() {
-        if frames.updateViewport(size: bounds.size, backingScale: window?.backingScaleFactor ?? 2) {
-            layer?.contents = frames.image(at: currentFrame)
-        }
-    }
-
-    func configure(path: String, fps: Int, maxPixelSize: Int, plays: Bool) {
-        if frames.load(path: path, maximumPixelSize: maxPixelSize) {
-            stopPlayback()
-            currentFrame = 0
-            refreshFrameSizing()
-            layer?.contents = frames.image(at: 0)
-        }
-
-        requestedPlayback = plays
-        requestedFPS = fps
-        refreshPlayback()
-    }
-
-    private func refreshPlayback() {
-        if requestedPlayback, frames.count > 1, let window,
-           window.isVisible, !window.isMiniaturized, NSApp.isActive {
-            startPlayback(fps: requestedFPS)
-        } else {
-            stopPlayback()
-        }
-    }
-
-    private func startPlayback(fps: Int) {
-        let fps = max(fps, 1)
-        guard gifTimer == nil || playbackFPS != fps else { return }
-        stopPlayback()
-        playbackFPS = fps
-        let timer = Timer(timeInterval: 1.0 / Double(fps), repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.advanceFrame() }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        gifTimer = timer
-    }
-
-    private func advanceFrame() {
-        guard frames.count > 0 else { return }
-        currentFrame = (currentFrame + 1) % frames.count
-        layer?.contents = frames.image(at: currentFrame)
-    }
-
-    deinit {
-        gifTimer?.invalidate()
-        observers.forEach(NotificationCenter.default.removeObserver)
-    }
-
-    func stopPlayback() {
-        gifTimer?.invalidate()
-        gifTimer = nil
-        playbackFPS = 0
-    }
-}
-
-@MainActor
 private func openNativeSpeechPrivacySettingsURL() {
     let candidates = [
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth",
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
         "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
-        "x-apple.systempreferences:com.apple.Siri-Settings.extension",
         "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
         "x-apple.systempreferences:com.apple.preference.security?Privacy"
     ]
@@ -4327,7 +4289,6 @@ private func openCombinedVoicePrivacySettingsURL() {
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
         "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
-        "x-apple.systempreferences:com.apple.Siri-Settings.extension",
         "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
         "x-apple.systempreferences:com.apple.preference.security?Privacy",
     ]
@@ -4369,20 +4330,22 @@ private func openFirstMissingVoicePermissionSettings(
     voiceRelay: VoiceRelayService,
     nativeSpeech: NativeSpeechTranscriptionService
 ) {
-    if !bleManager.bluetoothPermissionGranted || !bleManager.bluetoothPoweredOn {
-        if openFirstAvailableSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth"]) { return }
+    let bluetoothState = bleManager.bluetoothSetupState
+    if bluetoothState == .permissionNeeded || bluetoothState == .powerOff {
+        openOnboardingPermissionSettings(.bluetooth, bluetoothState: bluetoothState)
+        return
     }
-    if !nativeSpeech.microphoneGranted {
-        if openFirstAvailableSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"]) { return }
+    if !nativeSpeech.microphoneGranted && MicrophonePermissionPolicy.currentStatus() != .notDetermined {
+        openOnboardingPermissionSettings(.microphone)
+        return
     }
-    if !nativeSpeech.speechRecognitionGranted {
-        if openFirstAvailableSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"]) { return }
-    }
-    if !nativeSpeech.siriEnabled {
-        if openFirstAvailableSystemSettingsURL(["x-apple.systempreferences:com.apple.Siri-Settings.extension"]) { return }
+    if !nativeSpeech.speechRecognitionGranted && SFSpeechRecognizer.authorizationStatus() != .notDetermined {
+        openOnboardingPermissionSettings(.speechRecognition)
+        return
     }
     if !nativeSpeech.dictationEnabled {
-        if openFirstAvailableSystemSettingsURL(["x-apple.systempreferences:com.apple.Keyboard-Settings.extension"]) { return }
+        openOnboardingPermissionSettings(.dictation)
+        return
     }
     if !voiceRelay.accessibilityGranted {
         if openFirstAvailableSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]) { return }
@@ -4398,21 +4361,19 @@ private func openFirstMissingVoicePermissionSettings(
 private func requestPermissionsThenOpenPrivacySettingsIfNeeded(
     bleManager: AhaKeyBLEManager,
     voiceRelay: VoiceRelayService,
-    nativeSpeech: NativeSpeechTranscriptionService,
-    delay: TimeInterval = 0.45
+    nativeSpeech: NativeSpeechTranscriptionService
 ) {
-    bleManager.refreshBluetoothAuthorization()
-    voiceRelay.refreshPermissions(requestIfNeeded: true)
-    nativeSpeech.refreshPermissions(requestIfNeeded: true)
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-        bleManager.refreshBluetoothAuthorization()
+    Task { @MainActor in
+        await requestSingleSystemPermission(.bluetooth, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
+        await requestSingleSystemPermission(.microphone, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
+        await requestSingleSystemPermission(.speechRecognition, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
         openFirstMissingVoicePermissionSettings(bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
     }
 }
 
 /// 先启动一个延迟重开助手，再退出当前进程。不要在旧进程仍存活时 `open -n`：
 /// AppDelegate 有单实例保护，新实例会发现旧实例还在并立即退出，造成"新程序闪退、旧程序不关"。
-private func relaunchApplicationForPermissionRefresh() {
+func relaunchApplicationForPermissionRefresh() {
     let bundlePath = Bundle.main.bundleURL.path
     let script = "sleep 0.8; /usr/bin/open \(shellQuoted(bundlePath))"
 
@@ -5096,6 +5057,7 @@ private extension AhaKeyStudioView {
         let retainDraft = partIsDirty(selectedPart)
         let original = currentSelectedKey
         let expectedDevice = inlineKeyFact?.deviceID
+        let wasLegacy = bleManager.firmwareCapabilityProfile?.identity == .legacy
         if target.index == 0 { inlineVoiceState = nil; inlineKeyFact = nil }
         inlineKeyReadID = ticket
         inlineKeyTask = Task { @MainActor in
@@ -5109,8 +5071,10 @@ private extension AhaKeyStudioView {
                         }
                         let actual = try await bleManager.readOrdinaryKeyForEditing(mode: target.mode, index: target.index)
                         return (StudioInlineKeyFact(deviceID: context.deviceID, value: actual), nil)
-                    } catch OLEDUploadError.unsupportedReadOnlyProfile where bleManager.firmwareCapabilityProfile?.identity == .legacy {
+                    } catch OLEDUploadError.unsupportedReadOnlyProfile where wasLegacy || bleManager.firmwareCapabilityProfile?.identity == .legacy {
                         // Carry the verified legacy result across lease release, which clears the live profile.
+                        return nil
+                    } catch let error as OLEDUploadError where wasLegacy && StudioLegacyComponentWriter.isRecoverableReadbackFailure(error) {
                         return nil
                     }
                 }
@@ -5317,7 +5281,7 @@ private extension AhaKeyStudioView {
         }
         if (key.voicePreset ?? .custom).usesAppTranscription {
             guard nativeSpeech.microphoneGranted, nativeSpeech.speechRecognitionGranted,
-                  nativeSpeech.siriEnabled, nativeSpeech.dictationEnabled else {
+                  nativeSpeech.dictationEnabled else {
                 throw ConfirmedVoiceHandoff.Failure.hostNotReady
             }
             let policy = key.voiceProcessingPolicy ?? .legacy()

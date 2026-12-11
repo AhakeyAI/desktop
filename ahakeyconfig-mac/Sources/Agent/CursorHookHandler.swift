@@ -16,7 +16,6 @@ enum CursorHookHandler {
         let switchState = HookSupport.approvalSwitchState(reply, client: .cursor)
         let isAuto = switchState == 0
 
-        let permission = permissionForEvent(hookEvent, isAuto: isAuto)
         if !isAuto {
             HookSupport.emitPermissionStderr(
                 ide: "Cursor",
@@ -26,17 +25,8 @@ enum CursorHookHandler {
             )
         }
 
-        // 拨杆状态未知时也撤销此前的宽松配置，避免 Agent/BLE 失联后继续自动执行。
-        CursorCliLeverSync.apply(switchStateAuto: isAuto)
-        CursorPermissionsJsonLeverSync.apply(switchStateAuto: isAuto)
-
-        // preToolUse 不执行 ask；交回 Cursor 自身权限层。beforeShellExecution / beforeMCPExecution 支持 ask。
-        let out: [String: Any] = ["permission": permission]
-        if let data = try? JSONSerialization.data(withJSONObject: out, options: []),
-           let str = String(data: data, encoding: .utf8) {
-            print(str)
-        }
-        // 未验证的自动条件按手动处理，并恢复此前的 Cursor 自动权限。
+        let output = standardOutput(for: switchState)
+        if let output { print(output) }
 
         let cursorDebug = HookSupport.buildCursorHookDebug(
             stdinData: stdinData,
@@ -50,14 +40,9 @@ enum CursorHookHandler {
             switchState: switchState,
             isAuto: isAuto,
             claudeBehavior: nil,
-            cursorPermission: permission,
+            cursorPermission: output == nil ? nil : "allow",
             cursorDebug: cursorDebug,
             kimiPreToolDecision: nil
         )
-    }
-
-    static func permissionForEvent(_ hookEvent: String, isAuto: Bool) -> String {
-        if isAuto { return "allow" }
-        return hookEvent == "beforeShellExecution" || hookEvent == "beforeMCPExecution" ? "ask" : "allow"
     }
 }

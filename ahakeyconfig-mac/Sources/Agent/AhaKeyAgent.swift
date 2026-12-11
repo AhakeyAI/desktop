@@ -4,7 +4,7 @@ import AppKit
 import Foundation
 import os.log
 
-private let log = Logger(subsystem: "lab.jawa.ahakeyconfig.agent", category: "BLE")
+private let log = Logger(subsystem: "labs.aha.ahakeyconfig.agent", category: "BLE")
 
 /// 设备 8 字节状态解析结果。
 ///
@@ -33,10 +33,12 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private var connectionAttempt = BLEConnectionAttemptGuard()
     private var connectionDeadline: DispatchWorkItem?
     private let serviceUUID = CBUUID(string: "7340")
+    private let deviceInfoServiceUUID = CBUUID(string: "180A")
     private let hidServiceUUID = CBUUID(string: "1812")
     private let batteryServiceUUID = CBUUID(string: "180F")
     private let commandCharUUID = CBUUID(string: "7343")
     private let notifyCharUUID = CBUUID(string: "7344")
+    private var connectedPeripheralPollTimer: DispatchSourceTimer?
     /// 设备名前缀白名单：官方 "AhaKey" 及 vibe coding 固件的 "vibe code"（与主 App 保持一致）。
     private let deviceNamePrefixes = ["AhaKey", "vibe code"]
     private let socketPath: String
@@ -61,6 +63,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     /// 等待下一次 status 回包的回调队列（用于 querySwitchState）
     private var statusWaiters = AgentStatusQueries()
     private var connectionGeneration: UInt64 = 0
+    private var connectionSessionID: UUID?
     private var pendingRSSIRead: (id: UUID, fd: Int32)?
     private var presentationSession: AgentPresentationSession!
     private var foregroundReceiver: WS3ForegroundReceiver?
@@ -166,7 +169,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     init(socketPath: String = "/tmp/ahakey.sock") {
         self.socketPath = socketPath
         // 旧版虚拟拨杆的持久化值不得再影响实体拨杆的批准行为。
-        UserDefaults.standard.removeObject(forKey: "lab.jawa.ahakeyconfig.agent.userSwitchOverride")
+        UserDefaults.standard.removeObject(forKey: "labs.aha.ahakeyconfig.agent.userSwitchOverride")
         super.init()
         presentationSession = AgentPresentationSession(exchange: { [weak self] data in
             guard let self else { throw WS3PresentationError.unavailable }
@@ -181,6 +184,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     deinit {
+        connectedPeripheralPollTimer?.cancel()
         if let workspaceSleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(workspaceSleepObserver) }
     }
 
@@ -369,7 +373,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         guard !nativePermissionTerminationInProgress, !presentationSession.isChangingMode, !presentationDraining,
               pendingPresentationRead == nil, !presentationPoisoned,
               reportBinding || ApprovalAutomationControl.isEnabled() else {
-            completion(["switchState": 1, "physicalSwitchState": NSNull(), "approvalAutoVerified": false, "approvalPolicyVersion": 1])
+            completion(Self.approvalReply(nil, profile: nil, binding: nil, fresh: false, terminating: true))
             return
         }
         approvalWaiters.append(completion)
@@ -446,10 +450,11 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
            let position = status?.switchState, let binding, binding.positions.indices.contains(position) {
             body["leverActionBytes"] = Array(binding.positions[position].action)
         }
-        // Approval endpoints fail closed even for older clients that only read switchState.
-        // The raw display endpoint remains unchanged.
-        body["switchState"] = allowed ? 0 : 1
+        if allowed { body["switchState"] = 0 }
+        else if action == .manual { body["switchState"] = 1 }
+        else { body["switchState"] = NSNull() }
         body["approvalAutoVerified"] = allowed
+        body["approvalProofComplete"] = fresh && !terminating && action != nil
         return body
     }
 
@@ -505,7 +510,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
         // accept 线程只负责收连接；读请求放到并发队列并设读超时，
         // 避免一个不发数据的客户端卡死 accept、塞满 backlog。
-        let clientQueue = DispatchQueue(label: "lab.jawa.ahakeyconfig.agent.client", qos: .utility,
+        let clientQueue = DispatchQueue(label: "labs.aha.ahakeyconfig.agent.client", qos: .utility,
                                         attributes: .concurrent)
         DispatchQueue.global(qos: .utility).async { [weak self] in
             while true {
@@ -957,16 +962,55 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         pendingStateReset = nil
         // 把 pending 的 waiter 全部通知为 nil（避免 hook 客户端一直等）
         statusWaiters.resolveAll(with: nil)
+        connectionSessionID = nil
+    }
+
+    private func systemConnectedAhaKeyPeripheral() -> CBPeripheral? {
+        let candidates = central.retrieveConnectedPeripherals(
+            withServices: [serviceUUID, deviceInfoServiceUUID, hidServiceUUID, batteryServiceUUID]
+        ).filter { matchesDeviceName($0.name) }
+        guard let id = BLEConnectionAttemptGuard.preferredConnectedID(
+            among: candidates.map(\.identifier), previous: lastUUID
+        ) else { return nil }
+        return candidates.first { $0.identifier == id }
+    }
+
+    /// 键盘休眠后由 macOS HID 自动重连时会停止 BLE 广播，单纯 scanForPeripherals 永远扫不到；
+    /// 扫描期间低频轮询系统已连接外设，发现 AhaKey 后立刻停止扫描并建立配置链路。
+    private func startConnectedPeripheralPolling() {
+        stopConnectedPeripheralPolling()
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + 3.0, repeating: 3.0)
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            guard self.central.state == .poweredOn,
+                  self.peripheral == nil,
+                  self.connectionAttempt.mayBegin,
+                  self.connectionLock.holdsLock else {
+                self.stopConnectedPeripheralPolling()
+                return
+            }
+            guard let p = self.systemConnectedAhaKeyPeripheral() else { return }
+            self.central.stopScan()
+            self.stopConnectedPeripheralPolling()
+            self.emit("系统已连接: \(p.name ?? "?")")
+            self.beginPeripheralConnection(p)
+        }
+        connectedPeripheralPollTimer = timer
+        timer.resume()
+    }
+
+    private func stopConnectedPeripheralPolling() {
+        connectedPeripheralPollTimer?.cancel()
+        connectedPeripheralPollTimer = nil
     }
 
     private func connectAutomatically() {
         guard central.state == .poweredOn, connectionAttempt.mayBegin else { return }
         guard acquireConnectionLock() else { return }
         // Prefer the only live HID/config device to a cached, disconnected UUID.
-        let candidates = central.retrieveConnectedPeripherals(withServices: [serviceUUID, hidServiceUUID, batteryServiceUUID])
-            .filter { matchesDeviceName($0.name) }
-        if let id = BLEConnectionAttemptGuard.preferredConnectedID(among: candidates.map(\.identifier), previous: lastUUID),
-           let p = candidates.first(where: { $0.identifier == id }) {
+        if let p = systemConnectedAhaKeyPeripheral() {
+            stopConnectedPeripheralPolling()
             emit("系统已连接: \(p.name ?? "?")")
             beginPeripheralConnection(p)
             return
@@ -974,19 +1018,22 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
         if let uuid = lastUUID, uuid != timedOutKnownUUID,
            let p = central.retrievePeripherals(withIdentifiers: [uuid]).first {
+            stopConnectedPeripheralPolling()
             emit("直连已知设备: \(uuid.uuidString.prefix(8))…")
             beginPeripheralConnection(p)
             return
         }
 
-        // 3. 扫描
+        // 3. 扫描（同时每 3 秒复查系统已连接 HID 设备，避免键盘唤醒直连系统后永久卡死在扫描态）
         emit("开始扫描…")
         // Freshly paired WS3 keyboards may advertise only HID/Battery. Keep the
         // name whitelist in didDiscover; discovering is never approval evidence.
         central.scanForPeripherals(withServices: [serviceUUID, hidServiceUUID, batteryServiceUUID], options: nil)
+        startConnectedPeripheralPolling()
     }
 
     private func beginPeripheralConnection(_ target: CBPeripheral) {
+        stopConnectedPeripheralPolling()
         guard connectionLock.holdsLock,
               let ticket = connectionAttempt.begin(target: target.identifier,
                   retryAutomatically: lastUUID == target.identifier) else { return }
@@ -1049,9 +1096,11 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn {
+            timedOutKnownUUID = nil
             emit(NSLocalizedString("蓝牙就绪", comment: ""))
             connectAutomatically()
         } else if central.state == .poweredOff {
+            stopConnectedPeripheralPolling()
             connectionDeadline?.cancel()
             connectionDeadline = nil
             connectionAttempt.reset()
@@ -1077,6 +1126,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         connectionDeadline?.cancel()
         connectionDeadline = nil
         connectionGeneration &+= 1
+        connectionSessionID = UUID()
         resetFirmwareIdentity()
         approvalChannelReady = true
         presentationPoisoned = false
@@ -1197,6 +1247,14 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     private func handleDeviceStatus(_ status: AgentDeviceStatus) {
+        if let connectionSessionID, let peripheral {
+            _ = LastConfirmedDeviceStore.record(ConfirmedDeviceSnapshot(
+                sessionID: connectionSessionID, deviceUUID: peripheral.identifier, deviceName: peripheral.name,
+                battery: status.battery, switchState: status.switchState,
+                workMode: status.workMode, lightMode: status.lightMode,
+                confirmedAt: Date().timeIntervalSince1970
+            ))
+        }
         let leverChanged = cachedSwitchState != UInt8(clamping: status.switchState)
         if let previous = lastLoggedStatus, previous.workMode != status.workMode {
             presentationSession.keyboardWorkModeChanged()

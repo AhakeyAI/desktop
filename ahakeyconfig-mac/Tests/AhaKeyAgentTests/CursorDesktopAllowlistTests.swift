@@ -2,11 +2,11 @@ import XCTest
 @testable import AhaKeyConfigAgent
 
 final class CursorDesktopAllowlistTests: XCTestCase {
-    func testManualDialUsesNativeCursorPromptInsteadOfBlockingTool() {
-        XCTAssertEqual(CursorHookHandler.permissionForEvent("preToolUse", isAuto: false), "allow")
-        XCTAssertEqual(CursorHookHandler.permissionForEvent("beforeShellExecution", isAuto: false), "ask")
-        XCTAssertEqual(CursorHookHandler.permissionForEvent("beforeMCPExecution", isAuto: false), "ask")
-        XCTAssertEqual(CursorHookHandler.permissionForEvent("beforeShellExecution", isAuto: true), "allow")
+    func testManualAndUnavailableDialNeverOverrideNativeCursorSettings() {
+        for event in ["preToolUse", "beforeShellExecution", "beforeMCPExecution"] {
+            XCTAssertNil(CursorHookHandler.standardOutput(for: 1), event)
+            XCTAssertNil(CursorHookHandler.standardOutput(for: nil), event)
+        }
     }
 
     func testAutoDialCoversArbitraryCommandsAndManualRestoresSettings() throws {

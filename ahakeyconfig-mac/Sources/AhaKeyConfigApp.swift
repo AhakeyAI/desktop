@@ -28,9 +28,11 @@ struct AhaKeyConfigApp: App {
                     }
                     TaskForegroundBridge.shared.attach(bleManager)
                     updateManager.checkAutomaticallyIfNeeded()
-                    vibeBarBridge.attach(bleManager: bleManager) { [weak appDelegate] in
+                    vibeBarBridge.attach(bleManager: bleManager, onOpenMainWindow: { [weak appDelegate] in
                         appDelegate?.reopenMainWindow()
-                    }
+                    }, onOpenDestination: { [weak appDelegate] destination in
+                        appDelegate?.openStudio(destination)
+                    })
                     if vibeBarEnabled {
                         VibeBarController.shared.start(state: vibeBarBridge.state) {
                             UserDefaults.standard.set(false, forKey: VibeBarVisibilityPreference.enabledKey)
@@ -73,6 +75,9 @@ struct AhaKeyConfigApp: App {
 enum AhaKeyEntryPoint {
     @MainActor
     static func main() {
+        if CommandLine.arguments.count == 2, CommandLine.arguments[1] == "--verify-input-monitor" {
+            InputMonitoringEventProbe.run()
+        }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--permission-status-json" {
             guard UUID(uuidString: CommandLine.arguments[2]) != nil else { exit(2) }
             let snapshot = SystemPermissionSnapshot.capture(nonce: CommandLine.arguments[2])
@@ -122,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 单实例：检查是否已有实例在运行
-        let bundleID = Bundle.main.bundleIdentifier ?? "lab.jawa.ahakeyconfig"
+        let bundleID = Bundle.main.bundleIdentifier ?? "labs.aha.ahakeyconfig"
         let currentBundlePath = Bundle.main.bundlePath
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
         if running.count > 1 {
@@ -148,6 +153,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         VoiceRelayService.shared.start()
         NativeSpeechTranscriptionService.shared.start()
+        DispatchQueue.main.async {
+            NSApp.windows.first(where: { $0.canBecomeMain })?.center()
+        }
     }
 
     func userNotificationCenter(
@@ -172,11 +180,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func reopenMainWindow() {
         NSApp.activate(ignoringOtherApps: true)
-        if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain && !$0.isMiniaturized }) {
+        if let mainWindow = NSApp.windows.first(where: {
+            $0.canBecomeMain && $0.title == "AhaKey Studio" && $0.frame.width >= 500 && !$0.isMiniaturized
+        }) {
             mainWindow.makeKeyAndOrderFront(nil)
-        } else if let mainWindow = NSApp.windows.first(where: { $0.canBecomeMain }) {
+        } else if let mainWindow = NSApp.windows.first(where: {
+            $0.canBecomeMain && $0.title == "AhaKey Studio" && $0.frame.width >= 500
+        }) {
             mainWindow.deminiaturize(nil)
             mainWindow.makeKeyAndOrderFront(nil)
         }
+    }
+
+    func openStudio(_ destination: StudioDestination) {
+        reopenMainWindow()
+        NotificationCenter.default.post(name: .ahaKeyStudioOpenDestination, object: destination)
     }
 }

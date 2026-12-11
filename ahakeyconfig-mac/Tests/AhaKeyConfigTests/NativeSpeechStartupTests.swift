@@ -213,6 +213,26 @@ final class NativeSpeechStartupTests: XCTestCase {
         XCTAssertEqual(injected, ["first phrase complete"])
     }
 
+    func testRecognitionReceivedDuringStartupIsRetainedWhenReady() async {
+        let entered = expectation(description: "capture entered")
+        let ready = expectation(description: "recording ready")
+        let capture = SuspendedSpeechCapture(entered)
+        let service = NativeSpeechTranscriptionService(captureFactory: { capture }, authorizationCheck: { true },
+            hud: { state, _ in if state.kind == .recording { ready.fulfill() } }, diagnosticSink: { _ in })
+
+        shortPress(service)
+        await fulfillment(of: [entered], timeout: 1)
+        capture.emit("开头几个字")
+        XCTAssertTrue(service.isStartingRecording)
+        XCTAssertFalse(service.isRecording)
+        capture.complete()
+        await fulfillment(of: [ready], timeout: 1)
+
+        XCTAssertTrue(service.isRecording)
+        XCTAssertEqual(service.transcriptPreview, "开头几个字")
+        service.stopRecording(bypassAhaType: true)
+    }
+
     func testColdStartupShowsFeedbackBeforeReadyAndRetryCancelsWithoutQueuedRecording() async {
         let entered = expectation(description: "cold capture suspended")
         let discarded = expectation(description: "obsolete start discarded")

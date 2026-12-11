@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>lab.jawa.ahakeyconfig</string>
+	<string>labs.aha.ahakeyconfig</string>
 	<key>CFBundleDisplayName</key>
 	<string>AhaKey Studio</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

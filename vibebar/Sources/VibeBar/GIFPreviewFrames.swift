@@ -1,32 +1,58 @@
 import Foundation
 import CoreGraphics
+import Darwin
 import ImageIO
 
 /// Decoded preview frames only; never changes source artwork or device payloads.
 @MainActor
-final class GIFPreviewFrames {
+public final class GIFPreviewFrames {
+    private struct FileIdentity: Equatable {
+        let path: String
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let size: Int64
+        let inode: UInt64
+        let exists: Bool
+
+        static func capture(path: String) -> Self {
+            var st = stat()
+            guard stat(path, &st) == 0 else {
+                return Self(path: path, mtimeSec: 0, mtimeNsec: 0, size: 0, inode: 0, exists: false)
+            }
+            return Self(
+                path: path,
+                mtimeSec: st.st_mtimespec.tv_sec,
+                mtimeNsec: st.st_mtimespec.tv_nsec,
+                size: st.st_size,
+                inode: st.st_ino,
+                exists: true
+            )
+        }
+    }
+
     private var source: CGImageSource?
-    private var loadedPath: String?
+    private var loadedFile: FileIdentity?
     private var maximumPixelSize = 320
     private var sourceSize = CGSize.zero
     private var viewport = CGSize.zero
     private var backingScale: CGFloat = 2
-    private let cache = NSCache<NSNumber, CGImage>()
-    private(set) var count = 0
+    private var cache: [Int: CGImage] = [:]
+    private var cacheCost = 0
+    private let maximumCacheCost = 32 * 1024 * 1024
+    public private(set) var count = 0
     private(set) var thumbnailPixelSize = 320
 
-    // A complete 120-frame Retina LCD loop is about 17 MiB including row
-    // alignment. Keep it reusable instead of evicting it just before it loops.
-    init() { cache.totalCostLimit = 32 * 1024 * 1024 }
+    public init() {}
 
     @discardableResult
-    func load(path: String, maximumPixelSize: Int) -> Bool {
+    public func load(path: String, maximumPixelSize: Int) -> Bool {
         let limit = max(1, maximumPixelSize)
-        guard loadedPath != path || self.maximumPixelSize != limit else { return false }
-        loadedPath = path
+        let identity = FileIdentity.capture(path: path)
+        guard loadedFile != identity || self.maximumPixelSize != limit else { return false }
+        loadedFile = identity
         self.maximumPixelSize = limit
         thumbnailPixelSize = limit
-        cache.removeAllObjects()
+        clearCache()
         source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL,
             [kCGImageSourceShouldCache: false] as CFDictionary)
         count = source.map(CGImageSourceGetCount) ?? 0
@@ -46,7 +72,7 @@ final class GIFPreviewFrames {
     }
 
     @discardableResult
-    func updateViewport(size: CGSize, backingScale: CGFloat) -> Bool {
+    public func updateViewport(size: CGSize, backingScale: CGFloat) -> Bool {
         // SwiftUI can briefly supply a zero-sized layout while hiding/reparenting.
         // Keep the last valid resolution and its cache through that transition.
         guard size.width.isFinite, size.height.isFinite, backingScale.isFinite,
@@ -56,7 +82,7 @@ final class GIFPreviewFrames {
         let target = fittedPixelLimit()
         guard target != thumbnailPixelSize else { return false }
         thumbnailPixelSize = target
-        cache.removeAllObjects()
+        clearCache()
         return true
     }
 
@@ -72,10 +98,14 @@ final class GIFPreviewFrames {
         return max(1, Int(needed))
     }
 
-    func image(at index: Int) -> CGImage? {
+    private func clearCache() {
+        cache.removeAll()
+        cacheCost = 0
+    }
+
+    public func image(at index: Int) -> CGImage? {
         guard index >= 0, index < count, let source else { return nil }
-        let key = NSNumber(value: index)
-        if let frame = cache.object(forKey: key) { return frame }
+        if let frame = cache[index] { return frame }
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -84,7 +114,10 @@ final class GIFPreviewFrames {
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary
         guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options) else { return nil }
-        cache.setObject(frame, forKey: key, cost: frame.bytesPerRow * frame.height)
+        let cost = frame.bytesPerRow * frame.height
+        if cacheCost + cost > maximumCacheCost { clearCache() }
+        cache[index] = frame
+        cacheCost += cost
         return frame
     }
 }
