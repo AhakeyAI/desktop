@@ -4,11 +4,23 @@ public struct LatestHookActivity: Codable, Equatable, Sendable {
     public let client: WS3TaskClient
     public let host: HookExecutionHost
     public let timestamp: TimeInterval
+    public let stateValue: Int?
 
-    public init(client: WS3TaskClient, host: HookExecutionHost, timestamp: TimeInterval) {
+    public init(client: WS3TaskClient, host: HookExecutionHost, timestamp: TimeInterval, stateValue: Int? = nil) {
         self.client = client
         self.host = host
         self.timestamp = timestamp
+        self.stateValue = stateValue
+    }
+
+    public var isTaskActive: Bool {
+        guard let stateValue else { return false }
+        return [0, 1, 2, 3, 7].contains(stateValue)
+    }
+
+    public var isTaskCompleted: Bool {
+        guard let stateValue else { return false }
+        return [5, 6, 8].contains(stateValue)
     }
 
     public var presentationClient: WS3TaskClient {
@@ -27,9 +39,10 @@ public struct LatestHookActivity: Codable, Equatable, Sendable {
               ["state", "state_with_reset", "permission"].contains(command),
               let task = request["task"] as? [String: String],
               let metadata = WS3TaskMetadata(dictionary: task),
+              let stateValue = request["value"] as? Int, (0...8).contains(stateValue),
               timestamp.isFinite, timestamp > 0 else { return false }
         let activity = LatestHookActivity(client: metadata.client,
-            host: host ?? HookExecutionHost.capture(), timestamp: timestamp)
+            host: host ?? HookExecutionHost.capture(), timestamp: timestamp, stateValue: stateValue)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700])

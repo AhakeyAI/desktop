@@ -462,7 +462,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     }
 
     private func attemptResetAndRequestSpeechRecognitionPermission() {
-        let bundleId = Bundle.main.bundleIdentifier ?? "lab.jawa.ahakeyconfig"
+        let bundleId = Bundle.main.bundleIdentifier ?? "labs.aha.ahakeyconfig"
         appendDiagnostic("attemptResetAndRequestSpeechRecognition bundleId=\(bundleId)")
 
         let alert = NSAlert()

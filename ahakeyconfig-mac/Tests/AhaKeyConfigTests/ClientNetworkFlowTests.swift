@@ -221,7 +221,7 @@ final class ClientNetworkFlowTests: XCTestCase {
         ClientStubProtocol.handle = { _ in (401, "") }
         let (optimizer, folder) = try optimizer { _ in }
         defer { try? FileManager.default.removeItem(at: folder) }
-        let suite = "AhaKey.ClientNetworkFlowTests.\(UUID())", tokenKey = "lab.jawa.ahakeyconfig.cloud.accessToken"
+        let suite = "AhaKey.ClientNetworkFlowTests.\(UUID())", tokenKey = "labs.aha.ahakeyconfig.cloud.accessToken"
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set("new-token", forKey: tokenKey)

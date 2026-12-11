@@ -94,7 +94,7 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
         let resources = app.appendingPathComponent("Contents/Resources/FirmwareFlasher")
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let info: [String: Any] = ["CFBundleIdentifier": "lab.jawa.ahakeyconfig", "CFBundlePackageType": "APPL",
+        let info: [String: Any] = ["CFBundleIdentifier": "labs.aha.ahakeyconfig", "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "0.2.3", "CFBundleExecutable": "AhaKeyConfig"]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
         try JSONEncoder().encode(keys).write(to: resources.appendingPathComponent("FirmwareCatalogTrust.json"))

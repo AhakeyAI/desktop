@@ -7,7 +7,7 @@ import AhaKeyConfigShared
 @MainActor
 final class TaskForegroundBridge: ObservableObject {
     static let shared = TaskForegroundBridge()
-    private static let preferenceKey = "lab.jawa.ahakeyconfig.followTerminalForeground"
+    private static let preferenceKey = "labs.aha.ahakeyconfig.followTerminalForeground"
     @Published var enabled = UserDefaults.standard.bool(forKey: preferenceKey) {
         didSet {
             guard enabled != oldValue else { return }

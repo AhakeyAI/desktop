@@ -8,7 +8,7 @@ import Foundation
 import IOKit.hidsystem
 import os.log
 
-private let voiceRelayLog = Logger(subsystem: "lab.jawa.ahakeyconfig", category: "VoiceRelay")
+private let voiceRelayLog = Logger(subsystem: "labs.aha.ahakeyconfig", category: "VoiceRelay")
 
 extension VoiceTriggerBinding {
     var displayLabel: String {
@@ -32,7 +32,7 @@ final class VoiceRelayService: ObservableObject {
     @Published private(set) var lastPermissionCheckSummary = NSLocalizedString("尚未检查权限。", comment: "")
     @Published private(set) var lastInspectorSimulateHint: String?
 
-    private let routeQueue = DispatchQueue(label: "lab.jawa.ahakeyconfig.voiceRelay.routes")
+    private let routeQueue = DispatchQueue(label: "labs.aha.ahakeyconfig.voiceRelay.routes")
     private var routes: [VoiceRoute] = []
     private let hidFnBridge = HIDFunctionKeyBridge()
     private var routesDeviceID: String?
@@ -56,7 +56,7 @@ final class VoiceRelayService: ObservableObject {
 
     private var suppressPermissionOnboardingUntil: Date?
     private var inputMonitoringConfirmationKey: String {
-        "lab.jawa.ahakeyconfig.inputMonitoringConfirmed.\(Bundle.main.executablePath ?? "unknown")"
+        "labs.aha.ahakeyconfig.inputMonitoringConfirmed.\(Bundle.main.executablePath ?? "unknown")"
     }
     private var inputMonitoringConfirmed: Bool {
         get { UserDefaults.standard.bool(forKey: inputMonitoringConfirmationKey) }

@@ -13,7 +13,7 @@ final class LatestHookActivityTests: XCTestCase {
         XCTAssertTrue(LatestHookActivity.record(request: request, directory: directory,
             host: .codexDesktop, timestamp: 100))
         XCTAssertEqual(LatestHookActivity.load(directory: directory),
-            LatestHookActivity(client: .kimi, host: .codexDesktop, timestamp: 100))
+            LatestHookActivity(client: .kimi, host: .codexDesktop, timestamp: 100, stateValue: 2))
 
         XCTAssertTrue(LatestHookActivity.record(request: request, directory: directory,
             host: .orca, timestamp: 90))
@@ -22,7 +22,7 @@ final class LatestHookActivityTests: XCTestCase {
         XCTAssertTrue(LatestHookActivity.record(request: request, directory: directory,
             host: .terminal, timestamp: 120))
         XCTAssertEqual(LatestHookActivity.load(directory: directory),
-            LatestHookActivity(client: .kimi, host: .terminal, timestamp: 120))
+            LatestHookActivity(client: .kimi, host: .terminal, timestamp: 120, stateValue: 2))
     }
 
     func testCodexSpecializedRouteProducesCodexActivity() throws {
@@ -67,5 +67,27 @@ final class LatestHookActivityTests: XCTestCase {
         XCTAssertTrue(LatestHookActivity.record(request: request, directory: directory,
             host: .terminal, timestamp: 200))
         XCTAssertEqual(LatestHookActivity.load(directory: directory)?.client, .claude)
+    }
+
+    func testCompletionHookReplacesActiveState() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let running: [String: Any] = [
+            "cmd": "state", "value": 7,
+            "task": ["client": "codex", "session": "session-1", "event": "CodexUserPromptSubmit"],
+        ]
+        let completed: [String: Any] = [
+            "cmd": "state", "value": 5,
+            "task": ["client": "codex", "session": "session-1", "event": "CodexStop"],
+        ]
+        XCTAssertTrue(LatestHookActivity.record(request: running, directory: directory,
+            host: .terminal, timestamp: 100))
+        XCTAssertTrue(try XCTUnwrap(LatestHookActivity.load(directory: directory)).isTaskActive)
+        XCTAssertTrue(LatestHookActivity.record(request: completed, directory: directory,
+            host: .terminal, timestamp: 101))
+        let activity = try XCTUnwrap(LatestHookActivity.load(directory: directory))
+        XCTAssertEqual(activity.stateValue, 5)
+        XCTAssertFalse(activity.isTaskActive)
+        XCTAssertTrue(activity.isTaskCompleted)
     }
 }

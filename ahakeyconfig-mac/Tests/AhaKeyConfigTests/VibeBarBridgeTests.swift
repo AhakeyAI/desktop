@@ -19,6 +19,36 @@ final class VibeBarBridgeTests: XCTestCase {
             coreHasProtocolReadback: true, agentBattery: nil, agentConnected: false), 0)
     }
 
+    func testAgentWorkingStateFollowsHookLifecycleRatherThanTimestamp() {
+        let running = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 1, stateValue: 2)
+        let waiting = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 1, stateValue: 1)
+        let completed = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 100, stateValue: 5)
+        let sessionEnded = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 100, stateValue: 8)
+        XCTAssertTrue(VibeBarBridge.agentIsWorking(activity: running))
+        XCTAssertTrue(VibeBarBridge.agentIsWorking(activity: waiting))
+        XCTAssertFalse(VibeBarBridge.agentIsWorking(activity: completed))
+        XCTAssertFalse(VibeBarBridge.agentIsWorking(activity: sessionEnded))
+        XCTAssertFalse(VibeBarBridge.agentIsWorking(activity: nil))
+    }
+
+    func testHookLightsFollowCurrentMultiTaskPresentation() throws {
+        var registry = WS3TaskRegistry()
+        let running = try XCTUnwrap(WS3TaskMetadata(client: .codex, session: "running", event: "CodexUserPromptSubmit"))
+        let waiting = try XCTUnwrap(WS3TaskMetadata(client: .kimi, session: "waiting", event: "KimiPermissionRequest"))
+        let done = try XCTUnwrap(WS3TaskMetadata(client: .claude, session: "done", event: "Stop"))
+        registry.observe(running, state: 7, at: 100)
+        registry.observe(waiting, state: 1, at: 100)
+        registry.observe(done, state: 7, at: 100)
+        registry.observe(done, state: 5, at: 101)
+        let overview = registry.overview(connected: true, at: 101)
+            .reportingPresentation(mode: .multi, busy: false)
+        let mapped = VibeBarBridge.hookTaskStates(overview: overview)
+        XCTAssertTrue(mapped.isMulti)
+        XCTAssertEqual(mapped.states, [.running, .waiting, .done, nil])
+        XCTAssertFalse(VibeBarBridge.hookTaskStates(overview: nil).isMulti)
+        XCTAssertFalse(VibeBarBridge.hookTaskStates(overview: overview.reportingPresentation(mode: .single, busy: false)).isMulti)
+    }
+
     func testLCDArtworkDefaultsToMode0ClaudeGifWhenUnset() {
         let resolved = VibeBarBridge.resolveLCDArtwork(
             mode: .mode3,

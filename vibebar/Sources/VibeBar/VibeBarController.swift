@@ -47,7 +47,6 @@ public final class VibeBarController {
                     self?.expandedContentFrame = frame
                     self?.schedulePointerUpdate()
                 },
-                onCompact: { self?.compactNow() },
                 onOpenDevice: { state.onOpenDevice?() },
                 onOpenLever: { state.onOpenLever?() },
                 onOpenVoice: { state.onOpenVoice?() },
@@ -118,7 +117,7 @@ public final class VibeBarController {
     }
 
     private func expandedHoverChanged(_ hovering: Bool) {
-        if hovering, pointerIsInExpandedInteractionZone {
+        if hovering {
             cancelPendingCompact()
         } else {
             scheduleCompactIfIdle()
@@ -128,7 +127,7 @@ public final class VibeBarController {
     private func scheduleCompactIfIdle() {
         guard pendingCompactTask == nil else { return }
         pendingCompactTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(200))
             guard !Task.isCancelled else { return }
             self?.pendingCompactTask = nil
             self?.compactIfIdle()
@@ -136,6 +135,10 @@ public final class VibeBarController {
     }
 
     private func compactIfIdle() {
+        guard presentationTask == nil else {
+            scheduleCompactIfIdle()
+            return
+        }
         guard isExpanded, !pointerIsInExpandedInteractionZone else { return }
         compactNow()
     }
@@ -249,24 +252,23 @@ public final class VibeBarController {
         let hasNotch = screen.auxiliaryTopLeftArea != nil && screen.auxiliaryTopRightArea != nil
         let height = hasNotch ? screen.safeAreaInsets.top : screen.frame.maxY - screen.visibleFrame.maxY
         let frame = VibeBarHoverGeometry.compactFrame(
-            leading: leadingFrame, trailing: trailingFrame, screen: screen.frame, height: height)
+            leading: leadingFrame, trailing: trailingFrame, screen: screen.frame, height: height,
+            horizontalInset: hasNotch ? 0 : 20)
         let centeredFallback = CGRect(x: screen.frame.midX - 180, y: screen.frame.maxY - height,
             width: 360, height: height)
-        return VibeBarHoverGeometry.shouldExpand(
+        let canExpand = VibeBarHoverGeometry.shouldExpand(
             at: NSEvent.mouseLocation, compactFrame: frame, pressedMouseButtons: NSEvent.pressedMouseButtons) ||
             VibeBarHoverGeometry.shouldExpand(
                 at: NSEvent.mouseLocation, compactFrame: centeredFallback, pressedMouseButtons: NSEvent.pressedMouseButtons)
+        return canExpand
     }
 
     private var pointerIsInExpandedInteractionZone: Bool {
         guard let screen = presentationScreen else { return false }
-        if let content = expandedContentFrame,
-           VibeBarHoverGeometry.contains(NSEvent.mouseLocation,
+        guard let content = expandedContentFrame else { return true }
+        return VibeBarHoverGeometry.contains(NSEvent.mouseLocation,
             frame: VibeBarHoverGeometry.expandedFrame(content: content, screen: screen.frame),
-            topRadius: 15, bottomRadius: 20) { return true }
-        let fallback = CGRect(x: screen.frame.midX - 480, y: screen.frame.maxY - 220,
-            width: 960, height: 220)
-        return fallback.contains(NSEvent.mouseLocation)
+            topRadius: 15, bottomRadius: 20)
     }
 
     private var preferredScreen: NSScreen {

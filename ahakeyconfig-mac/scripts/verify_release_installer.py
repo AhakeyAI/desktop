@@ -80,7 +80,7 @@ def verify(root, report_path, commit, version, team, command=run):
                 verify_signature(agent, team, True, command)
                 with (app / "Contents/Info.plist").open("rb") as stream:
                     info = plistlib.load(stream)
-                if info.get("AhaKeyGitCommit") != commit or info.get("CFBundleShortVersionString") != version or info.get("CFBundleIdentifier") != "lab.jawa.ahakeyconfig":
+                if info.get("AhaKeyGitCommit") != commit or info.get("CFBundleShortVersionString") != version or info.get("CFBundleIdentifier") != "labs.aha.ahakeyconfig":
                     raise ValueError("Signed application does not match the tested client")
             finally:
                 if attached:

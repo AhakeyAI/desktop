@@ -22,8 +22,9 @@ final class NativeDesktopTerminationAuthorityTests: XCTestCase {
         let active = AhaKeyAgent.approvalReply(status, profile: profile, binding: nil, fresh: true)
         XCTAssertEqual(ApprovalBindingPolicy.effectiveSwitchState(active), 0)
         let exiting = AhaKeyAgent.approvalReply(status, profile: profile, binding: nil, fresh: true, terminating: true)
-        XCTAssertEqual(exiting["switchState"] as? Int, 1)
+        XCTAssertTrue(exiting["switchState"] is NSNull)
         XCTAssertEqual(exiting["approvalAutoVerified"] as? Bool, false)
+        XCTAssertEqual(exiting["approvalProofComplete"] as? Bool, false)
         XCTAssertEqual(ApprovalBindingPolicy.effectiveSwitchState(exiting), 1)
     }
 

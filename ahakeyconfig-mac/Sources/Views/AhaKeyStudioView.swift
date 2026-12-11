@@ -44,7 +44,7 @@ struct AhaKeyStudioView: View {
     @StateObject private var leverKimiPermissionsModel = StudioKimiPermissionsModel()
     @State private var syncStatusMessage = NSLocalizedString("修改会先保存在本地，连接设备后再同步。", comment: "")
     @State private var isSyncing = false
-    // AhaKeyStudio 交还蓝牙给 Agent 的过渡期：保持"已连接"显示，直到 Agent 接管或超时。
+    // AhaKeyStudio 交还蓝牙给 Agent 的过渡期：保持设备连接态与键盘名称显示，直到 Agent 接管或超时。
     @State private var isTransitioningToKeyboardControl = false
     @State private var showsOLEDPlaybackPreview = false
     @State private var showsDeviceInfo = false
@@ -490,25 +490,24 @@ struct AhaKeyStudioView: View {
 
             HStack(spacing: 8) {
                 infoPill(
-                    title: isEffectivelyConnected ? NSLocalizedString("已连接", comment: "")
-                        : (bleManager.isScanning ? NSLocalizedString("扫描中", comment: "") : NSLocalizedString("未连接", comment: "")),
-                    // 未连接时不再笼统显示「等待设备」，而是给出细分链路诊断（Issue #34）。
-                    subtitle: isEffectivelyConnected ? (bleManager.deviceNameForDisplay ?? NSLocalizedString("已连接", comment: "")) : bleManager.linkDiagnostic.shortMessage,
-                    accent: isEffectivelyConnected ? .green : .orange,
+                    title: NSLocalizedString("设备", comment: ""),
+                    subtitle: bleManager.deviceNameForDisplay ?? NSLocalizedString("未连接", comment: ""),
+                    accent: isEffectivelyConnected ? .green : .secondary,
+                    subtitleColor: isEffectivelyConnected ? .primary : .secondary,
                     width: 118
                 )
                 .help(isEffectivelyConnected ? "" : bleManager.linkDiagnostic.detail)
                 infoPill(
                     title: NSLocalizedString("电量", comment: ""),
-                    subtitle: isEffectivelyConnected
-                        ? bleManager.batteryLevelForDisplay.map { "\($0)%" } ?? "—"
-                        : "—",
-                    accent: .blue
+                    subtitle: bleManager.batteryLevelForDisplay.map { "\($0)%" } ?? "—",
+                    accent: bleManager.telemetryIsStaleForDisplay ? .secondary : .blue,
+                    subtitleColor: bleManager.telemetryIsStaleForDisplay ? .secondary : .primary
                 )
                 infoPill(
                     title: NSLocalizedString("拨杆", comment: ""),
                     subtitle: currentSwitchTitle,
-                    accent: currentSwitchTitle == NSLocalizedString("自动批准", comment: "") ? .mint : .indigo
+                    accent: bleManager.telemetryIsStaleForDisplay ? .secondary : (currentSwitchTitle == NSLocalizedString("自动批准", comment: "") ? .mint : .indigo),
+                    subtitleColor: bleManager.telemetryIsStaleForDisplay ? .secondary : .primary
                 )
             }
             .layoutPriority(2)
@@ -769,11 +768,17 @@ struct AhaKeyStudioView: View {
             if let path = DefaultOLEDAssets.bundledAssetPath(for: selectedMode) { return .bundled(path) }
             return .status(NSLocalizedString("默认画面", comment: ""))
         }
+        func confirmedArtworkFromCache() -> StudioCanvasScreen? {
+            guard let data = StudioConfirmedLCDArtworkStore.shared.confirmedArtwork(
+                deviceID: bleManager.deviceUUIDForDisplay, mode: selectedMode
+            ), let image = NSImage(data: data) else { return nil }
+            return .image(image)
+        }
 
         let connectedID = bleManager.deviceUUIDForDisplay
         func confirmedArtwork(_ entry: UInt8) -> StudioCanvasScreen? {
             guard let actual = resourceInspectorModel.readback(for: entry, on: connectedID) else {
-                return .status(NSLocalizedString("尚未读取画面", comment: ""))
+                return nil
             }
             if actual.reportsValidUserResource {
                 if let draft = resourceInspectorModel.drafts[entry], let thumbnail = draft.thumbnail,
@@ -790,6 +795,7 @@ struct AhaKeyStudioView: View {
             if let artwork = confirmedArtwork(entry) { return artwork }
         }
         if entry != idleEntry, let artwork = confirmedArtwork(idleEntry) { return artwork }
+        if let artwork = confirmedArtworkFromCache() { return artwork }
         return defaultArtwork()
     }
 
@@ -1252,23 +1258,17 @@ struct AhaKeyStudioView: View {
                         .buttonStyle(.bordered)
                 }
 
-                GroupBox(NSLocalizedString("系统连接", comment: "")) {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(voiceRelay.isListening ? Color.green : Color.orange)
-                                .frame(width: 10, height: 10)
-                            Text(voiceRelay.isListening ? NSLocalizedString("后台监听中", comment: "") : NSLocalizedString("等待系统权限", comment: ""))
-                                .font(.callout.weight(.semibold))
-                            Spacer()
-                        }
-                        HStack(spacing: 10) {
-                            permissionBadge(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted, kind: .bluetooth,
+                        HStack(spacing: 6) {
+                            permissionBadge(title: "蓝牙", granted: bleManager.bluetoothPermissionGranted, kind: .bluetooth, compact: true,
                                             bluetoothState: bleManager.bluetoothSetupState)
-                            permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, kind: .inputMonitoring,
-                                            needsConfirmation: voiceRelay.inputMonitoringNeedsConfirmation)
-                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility)
+                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, kind: .microphone, compact: true,
+                                            authorizationNeedsRestart: nativeSpeech.microphoneAuthorizationNeedsRestart)
+                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, kind: .speechRecognition, compact: true,
+                                            authorizationNeedsRestart: nativeSpeech.speechAuthorizationNeedsRestart)
                         }
+                        Divider()
                         Text(voiceRelay.activeRouteSummary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1280,30 +1280,27 @@ struct AhaKeyStudioView: View {
                         }
                     }
                     .padding(.top, 4)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(NSLocalizedString("系统连接", comment: ""))
+                        Circle()
+                            .fill(voiceRelay.isListening ? Color.green : Color.orange)
+                            .frame(width: 8, height: 8)
+                        Text(voiceRelay.isListening ? NSLocalizedString("后台监听中", comment: "") : NSLocalizedString("等待系统权限", comment: ""))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity)
 
-                GroupBox(NSLocalizedString("AhaType 转写", comment: "")) {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : (nativeSpeech.microphoneGranted && nativeSpeech.speechRecognitionGranted ? Color.green : Color.orange)))
-                                .frame(width: 10, height: 10)
-                            Text(nativeSpeech.isStartingRecording ? NSLocalizedString("正在启动麦克风", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("录音转写中", comment: "") : NSLocalizedString("等待触发", comment: "")))
-                                .font(.callout.weight(.semibold))
-                            Spacer()
-                        }
                         HStack(spacing: 6) {
-                            permissionBadge(title: NSLocalizedString("麦克风", comment: ""), granted: nativeSpeech.microphoneGranted, kind: .microphone, compact: true,
-                                            authorizationNeedsRestart: nativeSpeech.microphoneAuthorizationNeedsRestart)
-                            permissionBadge(title: NSLocalizedString("语音转写", comment: ""), granted: nativeSpeech.speechRecognitionGranted, kind: .speechRecognition, compact: true,
-                                            authorizationNeedsRestart: nativeSpeech.speechAuthorizationNeedsRestart)
+                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility, compact: true)
+                            permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, kind: .inputMonitoring, compact: true,
+                                            needsConfirmation: voiceRelay.inputMonitoringNeedsConfirmation)
                             permissionBadge(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled, kind: .dictation, compact: true)
                         }
-                        Text(nativeSpeech.statusMessage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
                         Divider()
-
                         HStack(spacing: 10) {
                             Circle()
                                 .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : Color.clear))
@@ -1323,6 +1320,9 @@ struct AhaKeyStudioView: View {
                                     .lineLimit(1)
                             }
                         }
+                        Text(nativeSpeech.statusMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
                             Button(nativeSpeech.isStartingRecording ? NSLocalizedString("取消启动", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("结束并写入", comment: "") : NSLocalizedString("开始录音", comment: ""))) {
                                 nativeSpeech.toggleRecordingFromVoiceKey()
@@ -1335,7 +1335,17 @@ struct AhaKeyStudioView: View {
                         }
                     }
                     .padding(.top, 4)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(NSLocalizedString("AhaType 转写", comment: ""))
+                        Circle()
+                            .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : (nativeSpeech.microphoneGranted && nativeSpeech.speechRecognitionGranted ? Color.green : Color.orange)))
+                            .frame(width: 8, height: 8)
+                        Text(nativeSpeech.isStartingRecording ? NSLocalizedString("正在启动麦克风", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("录音转写中", comment: "") : NSLocalizedString("等待触发", comment: "")))
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .frame(maxWidth: .infinity)
 
                 let voiceKey = currentModeDraft.key(for: .voice)
                 if let preset = voiceKey.voicePreset, preset == .typeless {
@@ -1359,33 +1369,41 @@ struct AhaKeyStudioView: View {
                         }
                         .padding(.top, 4)
                     }
+                    .frame(maxWidth: .infinity)
                 }
 
-                GroupBox(NSLocalizedString("AhaType 状态", comment: "")) {
+                GroupBox {
                     VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Toggle(isOn: Binding(
-                                get: { ahaType.isEnabled },
-                                set: { ahaType.setEnabled($0) }
-                            )) {
-                                Text(NSLocalizedString("AhaType 云端整理", comment: ""))
-                                    .font(.callout.weight(.semibold))
-                            }
-                            .toggleStyle(.switch)
-                            Spacer()
-                            Button(NSLocalizedString("刷新", comment: "")) { ahaType.refreshFromDisk() }
-                                .buttonStyle(.borderless)
-                                .font(.caption)
-                        }
                         Text(ahaType.statusMessage)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text(ahaType.lastQuotaSummary)
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
+                        HStack(spacing: 8) {
+                            Button(NSLocalizedString("刷新", comment: "")) { ahaType.refreshFromDisk() }
+                                .buttonStyle(.bordered)
+                            if !cloudAccount.isLoggedIn {
+                                Button(NSLocalizedString("登录", comment: "")) { showsCloudAccount = true }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        }
                     }
                     .padding(.top, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    HStack {
+                        Text(NSLocalizedString("AhaType 整理", comment: ""))
+                        Toggle(isOn: Binding(
+                            get: { ahaType.isEnabled },
+                            set: { ahaType.setEnabled($0) }
+                        )) { EmptyView() }
+                            .labelsHidden()
+                            .toggleStyle(.switch)
+                        Spacer()
+                    }
                 }
+                .frame(maxWidth: .infinity)
             }
             .padding(24)
         }
@@ -1403,7 +1421,7 @@ struct AhaKeyStudioView: View {
             }
             .background(chromeBarBackground)
         }
-        .frame(width: 500, height: 620)
+        .frame(width: 600, height: 620)
     }
 
     // MARK: - Inspector Level 1 Summary
@@ -1483,7 +1501,7 @@ struct AhaKeyStudioView: View {
                              nativeSpeech.dictationEnabled].filter { $0 }.count
             summaryRow(NSLocalizedString("转写权限", comment: ""),
                        value: String(format: NSLocalizedString("%d/3 已授权", comment: ""), permCount),
-                       dot: permCount == 4 ? .green : .orange)
+                       dot: permCount == 3 ? .green : .orange)
         }
         summaryRow(NSLocalizedString("语音桥", comment: ""), value: voiceRelay.isListening ? NSLocalizedString("运行中", comment: "") : NSLocalizedString("等待权限", comment: ""),
                    dot: voiceRelay.isListening ? .green : .orange)
@@ -2301,7 +2319,13 @@ struct AhaKeyStudioView: View {
         return currentModeDraft.key(for: role)
     }
 
-    private var currentSwitchTitle: String { bleManager.leverTitleForDisplay }
+    private var currentSwitchTitle: String {
+        switch bleManager.leverTitleForDisplay {
+        case "上次自动": return NSLocalizedString("自动批准", comment: "")
+        case "上次手动": return NSLocalizedString("手动批准", comment: "")
+        default: return bleManager.leverTitleForDisplay
+        }
+    }
 
     /// 取键盘当前实时状态 (lightMode/switchState/workMode)：
     /// - 主 App 已自连 BLE（编辑配置时）→ 用主 App 自己的 BLE 读数
@@ -2689,6 +2713,8 @@ struct AhaKeyStudioView: View {
     private func enterEditingConfiguration() -> Bool {
         guard !reconnectKeyRead.isReading, let deviceID = scope.deviceID,
               inspectorSession.beginEditing(deviceID: deviceID, isConnected: true) else { return false }
+        bleManager.isStudioEditingVisitActive = true
+        agentManager.setBluetoothConnectionOwner(.ahaKeyStudio, bleManager: bleManager)
         if usesLegacyEditor {
             legacyComponentEditing = true
             if inspectorSession.editingDeviceID == nil { readLegacyEditorIdentity() }
@@ -2823,6 +2849,7 @@ struct AhaKeyStudioView: View {
     }
 
     private func returnToKeyboardControl() {
+        bleManager.isStudioEditingVisitActive = false
         isTransitioningToKeyboardControl = true
         agentManager.setBluetoothConnectionOwner(.agentDaemon, bleManager: bleManager)
         syncStatusMessage = NSLocalizedString("正在恢复键盘控制，Agent 正在连接键盘…", comment: "")
@@ -3071,17 +3098,20 @@ struct AhaKeyStudioView: View {
         }
     }
 
-    private func infoPill(title: String, subtitle: String, accent: Color, width: CGFloat = 86) -> some View {
+    private func infoPill(title: String, subtitle: String, accent: Color, subtitleColor: Color = .primary, width: CGFloat = 86) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            if !title.isEmpty {
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 6) {
                 Circle()
                     .fill(accent)
                     .frame(width: 8, height: 8)
                 Text(NSLocalizedString(subtitle, comment: ""))
                     .font(.callout.weight(.medium))
+                    .foregroundStyle(subtitleColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -3709,8 +3739,8 @@ private struct AhaKeyKeyboardCanvasView: View {
             // BLE 连接且 mode tab 与物理 workMode 一致：直接信任固件回报的 ws2812_mode + claude_state
             effect = lightModeToEffect(live)
             let liveIDE: IDEState? = liveIDEStateValue.flatMap { IDEState(rawValue: UInt8($0)) }
-            // 颜色：仅 preToolUse + manual 是蓝，其他均红（与固件 ws2812_single_color 设定一致）
-            if let s = liveIDE, s == .preToolUse, switchState != 0 {
+            // 颜色：进行中的 Hook 状态统一为蓝，与灵动岛保持一致。
+            if let s = liveIDE, [.postToolUse, .preToolUse, .userPromptSubmit].contains(s) {
                 baseColor = Self.firmwareBlue
             } else {
                 baseColor = Self.firmwareRed
@@ -3841,7 +3871,7 @@ private struct AhaKeyKeyboardCanvasView: View {
             case .image(let image):
                 Image(nsImage: image).resizable().scaledToFit()
             case .bundled(let path):
-                AnimatedGIFView(path: path, fps: 10, isFocused: selectedPart == .oledDisplay).id(path)
+                AnimatedGIFView(path: path, fps: 10).id(path)
             case .status(let title):
                 Text(title)
                     .font(.system(size: max(9, screenHeight * 0.17), weight: .medium))
@@ -3849,15 +3879,18 @@ private struct AhaKeyKeyboardCanvasView: View {
                     .multilineTextAlignment(.center)
                     .padding(4)
             }
-        } else if let gifPath = modeDraft.oled.localAssetPath {
+        } else if let gifPath = modeDraft.oled.localAssetPath,
+                  FileManager.default.fileExists(atPath: gifPath) {
             // .id(gifPath) 强制 SwiftUI 在路径切换时销毁并重建播放器，
             // 否则旧路径的图片源与新路径可能短暂错位，
             // 导致 Mode 切换瞬间画布渲染上一档 GIF 的某一帧（claude / cursor 互窜）。
             AnimatedGIFView(
                 path: gifPath,
-                fps: modeDraft.oled.framesPerSecond,
-                isFocused: selectedPart == .oledDisplay
+                fps: modeDraft.oled.framesPerSecond
             )
+                .id(gifPath)
+        } else if let gifPath = DefaultOLEDAssets.bundledAssetPath(for: modeDraft.mode) {
+            AnimatedGIFView(path: gifPath, fps: 10)
                 .id(gifPath)
         } else {
             ZStack {
@@ -4203,7 +4236,6 @@ private struct AhaKeyKeyboardCanvasView: View {
 private struct AnimatedGIFView: NSViewRepresentable {
     let path: String
     let fps: Int
-    var isFocused: Bool = true
     var maxPixelSize: Int = 320
 
     @Environment(\.scenePhase) private var scenePhase
@@ -4215,7 +4247,7 @@ private struct AnimatedGIFView: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: AnimatedGIFLayerView, context: Context) {
-        let effectiveFPS = isFocused ? max(fps, 1) : min(max(fps, 1), 2)
+        let effectiveFPS = max(fps, 1)
         nsView.configure(
             path: path,
             fps: effectiveFPS,
@@ -5025,6 +5057,7 @@ private extension AhaKeyStudioView {
         let retainDraft = partIsDirty(selectedPart)
         let original = currentSelectedKey
         let expectedDevice = inlineKeyFact?.deviceID
+        let wasLegacy = bleManager.firmwareCapabilityProfile?.identity == .legacy
         if target.index == 0 { inlineVoiceState = nil; inlineKeyFact = nil }
         inlineKeyReadID = ticket
         inlineKeyTask = Task { @MainActor in
@@ -5038,8 +5071,10 @@ private extension AhaKeyStudioView {
                         }
                         let actual = try await bleManager.readOrdinaryKeyForEditing(mode: target.mode, index: target.index)
                         return (StudioInlineKeyFact(deviceID: context.deviceID, value: actual), nil)
-                    } catch OLEDUploadError.unsupportedReadOnlyProfile where bleManager.firmwareCapabilityProfile?.identity == .legacy {
+                    } catch OLEDUploadError.unsupportedReadOnlyProfile where wasLegacy || bleManager.firmwareCapabilityProfile?.identity == .legacy {
                         // Carry the verified legacy result across lease release, which clears the live profile.
+                        return nil
+                    } catch let error as OLEDUploadError where wasLegacy && StudioLegacyComponentWriter.isRecoverableReadbackFailure(error) {
                         return nil
                     }
                 }

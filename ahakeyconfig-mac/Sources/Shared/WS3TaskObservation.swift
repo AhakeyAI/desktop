@@ -9,7 +9,7 @@ public enum WS3TaskClient: String, CaseIterable, Codable, Sendable {
         case .workBuddy: return "WorkBuddy"
         case .openCode: return "OpenCode"
         case .openClaw: return "OpenClaw"
-        case .cursor: return "Grok Build"
+        case .cursor: return "GrokBuild"
         case .deepSeekHarness: return "DeepSeek Harness"
         case .orca: return "Orca"
         case .t3Code: return "T3 Code"

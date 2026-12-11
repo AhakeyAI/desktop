@@ -36,13 +36,13 @@ public final class GIFPreviewFrames {
     private var sourceSize = CGSize.zero
     private var viewport = CGSize.zero
     private var backingScale: CGFloat = 2
-    private let cache = NSCache<NSNumber, CGImage>()
+    private var cache: [Int: CGImage] = [:]
+    private var cacheCost = 0
+    private let maximumCacheCost = 32 * 1024 * 1024
     public private(set) var count = 0
     private(set) var thumbnailPixelSize = 320
 
-    // A complete 120-frame Retina LCD loop is about 17 MiB including row
-    // alignment. Keep it reusable instead of evicting it just before it loops.
-    public init() { cache.totalCostLimit = 32 * 1024 * 1024 }
+    public init() {}
 
     @discardableResult
     public func load(path: String, maximumPixelSize: Int) -> Bool {
@@ -52,7 +52,7 @@ public final class GIFPreviewFrames {
         loadedFile = identity
         self.maximumPixelSize = limit
         thumbnailPixelSize = limit
-        cache.removeAllObjects()
+        clearCache()
         source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL,
             [kCGImageSourceShouldCache: false] as CFDictionary)
         count = source.map(CGImageSourceGetCount) ?? 0
@@ -82,7 +82,7 @@ public final class GIFPreviewFrames {
         let target = fittedPixelLimit()
         guard target != thumbnailPixelSize else { return false }
         thumbnailPixelSize = target
-        cache.removeAllObjects()
+        clearCache()
         return true
     }
 
@@ -98,10 +98,14 @@ public final class GIFPreviewFrames {
         return max(1, Int(needed))
     }
 
+    private func clearCache() {
+        cache.removeAll()
+        cacheCost = 0
+    }
+
     public func image(at index: Int) -> CGImage? {
         guard index >= 0, index < count, let source else { return nil }
-        let key = NSNumber(value: index)
-        if let frame = cache.object(forKey: key) { return frame }
+        if let frame = cache[index] { return frame }
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -110,7 +114,10 @@ public final class GIFPreviewFrames {
             kCGImageSourceShouldCacheImmediately: true,
         ] as CFDictionary
         guard let frame = CGImageSourceCreateThumbnailAtIndex(source, index, options) else { return nil }
-        cache.setObject(frame, forKey: key, cost: frame.bytesPerRow * frame.height)
+        let cost = frame.bytesPerRow * frame.height
+        if cacheCost + cost > maximumCacheCost { clearCache() }
+        cache[index] = frame
+        cacheCost += cost
         return frame
     }
 }

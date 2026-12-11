@@ -42,7 +42,7 @@ class InstallerVerificationTests(unittest.TestCase):
             (app / "MacOS/ahakeyconfig-agent").write_bytes(b"synthetic agent")
             with (app / "Info.plist").open("wb") as stream:
                 plistlib.dump({"AhaKeyGitCommit": self.app_commit, "CFBundleShortVersionString": "0.2.3",
-                              "CFBundleIdentifier": "lab.jawa.ahakeyconfig"}, stream)
+                              "CFBundleIdentifier": "labs.aha.ahakeyconfig"}, stream)
         if self.reject_agent and args[:2] == ["/usr/bin/codesign", "--verify"] and args[-1].endswith("ahakeyconfig-agent"):
             raise subprocess.CalledProcessError(1, args)
         stderr = (f"TeamIdentifier={self.signing_team}\nAuthority=Developer ID Application: Synthetic Test\n"

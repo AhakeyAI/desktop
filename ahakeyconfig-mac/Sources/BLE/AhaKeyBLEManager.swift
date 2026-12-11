@@ -7,7 +7,7 @@ import Foundation
 import os.log
 import UserNotifications
 
-private let log = Logger(subsystem: "lab.jawa.ahakeyconfig", category: "BLE")
+private let log = Logger(subsystem: "labs.aha.ahakeyconfig", category: "BLE")
 
 /// 0x83 查询回来的某个 mode 的图片元信息（用 Equatable struct 方便 SwiftUI .onChange 监听）
 struct KeyboardPictureState: Equatable {
@@ -186,7 +186,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     @Published private(set) var firmwareCapabilityProfile: FirmwareCapabilityProfile?
     @Published private(set) var firmwarePreparation = FirmwareFlashingPreparation()
     private var firmwarePreparationDefaults: UserDefaults?
-    private static let firmwarePreparationDefaultsKey = "lab.jawa.ahakeyconfig.firmwarePreparation"
+    private static let firmwarePreparationDefaultsKey = "labs.aha.ahakeyconfig.firmwarePreparation"
 
     func selectFirmwarePreparationDevice(_ uuid: UUID?) {
         var next = firmwarePreparation
@@ -232,14 +232,39 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     @Published private(set) var agentFirmwareCatalogKey: String?
     @Published private(set) var agentKeyboardIdentity: ConnectedKeyboardIdentity?
     var deviceNameForDisplay: String? {
-        isConnected ? deviceName : (agentBLEConnectedProvider() ? agentKeyboardIdentity?.name : nil)
+        if isConnected { return deviceName ?? lastConfirmedDevice?.deviceName }
+        if agentBLEConnectedProvider() { return agentKeyboardIdentity?.name ?? lastConfirmedDevice?.deviceName }
+        return lastConfirmedDevice?.deviceName
     }
     var deviceUUIDForDisplay: String? {
         isConnected ? bleDeviceUUID : (agentBLEConnectedProvider() ? agentKeyboardIdentity?.uuid.uuidString : nil)
     }
     @Published fileprivate(set) var reportedLeverAction: LeverAssignedAction?
+    private(set) var lastConfirmedDevice: ConfirmedDeviceSnapshot?
+    private(set) var hasFreshCoreStatus = false
+    private var hasConfirmedDeviceForDisplay: ConfirmedDeviceSnapshot? {
+        guard let lastConfirmedDevice else { return nil }
+        if isConnected, let uuid = UUID(uuidString: bleDeviceUUID) {
+            return lastConfirmedDevice.deviceUUID == uuid ? lastConfirmedDevice : nil
+        }
+        if agentBLEConnectedProvider(), let uuid = agentKeyboardIdentity?.uuid {
+            return lastConfirmedDevice.deviceUUID == uuid ? lastConfirmedDevice : nil
+        }
+        if let uuid = lastPeripheralUUID, lastConfirmedDevice.deviceUUID != uuid { return nil }
+        return lastConfirmedDevice
+    }
+    var telemetryIsStaleForDisplay: Bool {
+        guard hasConfirmedDeviceForDisplay != nil else { return false }
+        if isConnected { return !hasFreshCoreStatus }
+        if agentBLEConnectedProvider() { return agentSwitchState == nil }
+        return true
+    }
     var leverTitleForDisplay: String {
         if let action = reportedLeverAction { return action.title }
+        if telemetryIsStaleForDisplay {
+            if switchStateForDisplay == 0 { return NSLocalizedString("上次自动", comment: "") }
+            if switchStateForDisplay == 1 { return NSLocalizedString("上次手动", comment: "") }
+        }
         switch switchStateForDisplay {
         case 0: return NSLocalizedString("拨杆在上", comment: "")
         case 1: return NSLocalizedString("拨杆在下", comment: "")
@@ -248,16 +273,22 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
 
     var batteryLevelForDisplay: Int? {
-        isConnected ? (hasValidStatusReadback ? batteryLevel : nil) : (agentBLEConnectedProvider() ? agentBatteryLevel : nil)
+        if isConnected { return hasFreshCoreStatus ? batteryLevel : hasConfirmedDeviceForDisplay?.battery }
+        if agentBLEConnectedProvider(), let agentBatteryLevel { return agentBatteryLevel }
+        return hasConfirmedDeviceForDisplay?.battery
     }
     var switchStateForDisplay: Int? {
-        isConnected ? (hasValidStatusReadback ? switchState : nil) : (agentBLEConnectedProvider() ? agentSwitchState : nil)
+        if isConnected { return hasFreshCoreStatus ? switchState : hasConfirmedDeviceForDisplay?.switchState }
+        if agentBLEConnectedProvider(), let agentSwitchState { return agentSwitchState }
+        return hasConfirmedDeviceForDisplay?.switchState
     }
     var workModeForDisplay: Int? {
-        isConnected ? (hasValidStatusReadback ? workMode : nil) : (agentBLEConnectedProvider() ? agentWorkMode : nil)
+        isConnected ? (hasFreshCoreStatus ? workMode : nil) : (agentBLEConnectedProvider() ? agentWorkMode : nil)
     }
     var lightModeForDisplay: Int? {
-        isConnected ? (hasValidStatusReadback ? lightMode : nil) : (agentBLEConnectedProvider() ? agentLightMode : nil)
+        if isConnected { return hasFreshCoreStatus ? lightMode : hasConfirmedDeviceForDisplay?.lightMode }
+        if agentBLEConnectedProvider(), let agentLightMode { return agentLightMode }
+        return hasConfirmedDeviceForDisplay?.lightMode
     }
     var firmwareStatusVersionForDisplay: String? {
         if isConnected {
@@ -349,16 +380,21 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     /// 为 true 时 current-ide-state.json 中的 agent* 状态不因文件老化而作废；默认 false（纯 mtime 过期）。
     var agentBLEConnectedProvider: () -> Bool = { false }
     private let ideStateMonitorQueue = DispatchQueue(
-        label: "lab.jawa.ahakeyconfig.ide-state-monitor",
+        label: "labs.aha.ahakeyconfig.ide-state-monitor",
         qos: .utility
     )
     /// 记住上次连接的 UUID，用于快速重连
     private var lastPeripheralUUID: UUID?
     private var timedOutKnownPeripheralUUID: UUID?
+    private var coreSessionID: UUID?
+    private var coreFreshnessExpiryTask: Task<Void, Never>?
+    private var readinessDeadlineTask: Task<Void, Never>?
+    private var automaticConnectionYieldUntil: TimeInterval?
     private var connectionAttempt = BLEConnectionAttemptGuard()
     private var connectionDeadlineTask: Task<Void, Never>?
     /// 为 true 时，本 App 不扫描、不连接、不响应掉线/轮询重连（物理键盘由 `ahakeyconfig-agent` 占用时由 AgentManager 置位）
     private var suppressAutomaticConnection = false
+    var isStudioEditingVisitActive = false
     /// Do not start a new CoreBluetooth connection before cancellation completes.
     private var awaitingPeripheralDisconnect = false
     /// 自动重连退避（阶段 3）：4s → 8s → 15s → 30s 封顶；用户显式操作或扫到目标设备广播时重置回 4s
@@ -409,8 +445,15 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
     private var pendingDataWrite: PendingDataWrite?
     private var nextDataWriteID: UInt64 = 0
+    private var commandResponseNotificationReady = false
     private var dataNotificationFramer = DeviceNotificationFramer()
+    private var commandNotificationFramer = DeviceNotificationFramer()
     private var notifyNotificationFramer = DeviceNotificationFramer()
+    private var commandResponseChannelReady: Bool {
+        guard let commandChar else { return false }
+        guard commandChar.properties.contains(.notify) || commandChar.properties.contains(.indicate) else { return true }
+        return commandResponseNotificationReady
+    }
     nonisolated static let dataWriteResultTimeoutSeconds: Double = 10.0
     nonisolated static let oledChunkMaxAttempts = 3
     var dataWriteRequiresReconnect: Bool { commandChannelUnsynchronized }
@@ -435,8 +478,11 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             firmwarePreparation = cached
         }
         super.init()
+        lastConfirmedDevice = LastConfirmedDeviceStore.load(
+            url: self.ideStateDirectoryURL.appendingPathComponent("last-confirmed-device.json")
+        )
         guard startServices else { return }
-        let storedOwner = UserDefaults.standard.string(forKey: "lab.jawa.ahakeyconfig.bluetoothConnectionOwner")
+        let storedOwner = UserDefaults.standard.string(forKey: "labs.aha.ahakeyconfig.bluetoothConnectionOwner")
         if storedOwner == nil || storedOwner == BluetoothConnectionOwner.agentDaemon.rawValue {
             suppressAutomaticConnection = true
         }
@@ -519,6 +565,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
 
     /// 由「设备信息 / 顶栏」等**用户显式**发起连接时调用：取消「交给 Agent」时的抑制并尝试连接。
     func userInitiatedConnect() {
+        automaticConnectionYieldUntil = nil
         guard !awaitingPeripheralDisconnect, connectionAttempt.resumeByUser() else { return }
         ensureCentralManager()
         setSuppressedForAgentOwningKeyboard(false)
@@ -529,6 +576,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     func setSuppressedForAgentOwningKeyboard(_ suppress: Bool) {
         suppressAutomaticConnection = suppress
         if suppress {
+            readinessDeadlineTask?.cancel()
+            readinessDeadlineTask = nil
             connectionDeadlineTask?.cancel()
             connectionDeadlineTask = nil
             connectionAttempt.reset()
@@ -554,6 +603,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             }
             didLogConnectionLockBusy = false
         } else {
+            automaticConnectionYieldUntil = nil
             // Restore retries even when the first attempt cannot acquire the lock or find a device.
             reconnectBackoff.reset()
             if !isConnected { startAutoReconnectPolling() }
@@ -584,6 +634,12 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             linkDiagnostic = .ownedByAgent
             return
         }
+        guard ConnectionYieldPolicy.shouldAttempt(now: Date().timeIntervalSince1970,
+            yieldUntil: automaticConnectionYieldUntil) else {
+            linkDiagnostic = .ownedByAgent
+            return
+        }
+        automaticConnectionYieldUntil = nil
         guard !awaitingPeripheralDisconnect else { return }
         guard connectionAttempt.mayBegin else { return }
         guard central?.state == .poweredOn else {
@@ -649,6 +705,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
 
     private func beginPeripheralConnection(_ target: CBPeripheral) {
+        guard ConnectionYieldPolicy.shouldAttempt(now: Date().timeIntervalSince1970,
+            yieldUntil: automaticConnectionYieldUntil) else { return }
         guard acceptsConnectionCallbacks, !awaitingPeripheralDisconnect,
               let ticket = connectionAttempt.begin(target: target.identifier,
                   retryAutomatically: lastPeripheralUUID == target.identifier) else { return }
@@ -2525,6 +2583,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
 
     private func pollIDEStateFile() {
+        refreshLastConfirmedDevice()
         guard let data = try? Data(contentsOf: ideStateFileURL),
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             scheduleIDEStateExpiry(at: nil)
@@ -2629,7 +2688,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
 
     /// 所有 AhaKey 主服务特征就绪后触发（仅一次）
     private func onAllCharacteristicsReady() {
-        guard !didQueryAfterConnect else { return }
+        guard !didQueryAfterConnect, dataCharReady, commandCharReady, notifyCharReady,
+              commandResponseChannelReady else { return }
         didQueryAfterConnect = true
         appendLog(NSLocalizedString("所有特征就绪，查询设备状态", comment: ""))
         queryDeviceStatus()
@@ -2666,7 +2726,74 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         catch CommandTurnQueue.Failure.reset { throw OLEDUploadError.channelNotReady }
     }
 
+    private func refreshLastConfirmedDevice() {
+        let snapshot = LastConfirmedDeviceStore.load(
+            url: self.ideStateDirectoryURL.appendingPathComponent("last-confirmed-device.json")
+        )
+        if snapshot != lastConfirmedDevice {
+            lastConfirmedDevice = snapshot
+            objectWillChange.send()
+        }
+    }
+
+    private func recordConfirmedStatus(_ status: AhaKeyDeviceStatus) {
+        guard let sessionID = coreSessionID,
+              let deviceUUID = UUID(uuidString: bleDeviceUUID) else { return }
+        let snapshot = ConfirmedDeviceSnapshot(
+            sessionID: sessionID, deviceUUID: deviceUUID, deviceName: deviceName,
+            battery: status.battery, switchState: status.switchState,
+            workMode: status.workMode, lightMode: status.lightMode,
+            confirmedAt: Date().timeIntervalSince1970
+        )
+        let url = ideStateDirectoryURL.appendingPathComponent("last-confirmed-device.json")
+        if LastConfirmedDeviceStore.record(snapshot, url: url) {
+            lastConfirmedDevice = snapshot
+        }
+    }
+
+    private func markCoreStatusFresh() {
+        hasFreshCoreStatus = true
+        coreFreshnessExpiryTask?.cancel()
+        let sessionID = coreSessionID
+        coreFreshnessExpiryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled, self?.coreSessionID == sessionID else { return }
+            self?.hasFreshCoreStatus = false
+            self?.objectWillChange.send()
+        }
+        scheduleReadinessYield()
+    }
+
+    private func scheduleReadinessYield() {
+        guard !isStudioEditingVisitActive, !isConfigurationOperationInProgress else {
+            readinessDeadlineTask?.cancel()
+            readinessDeadlineTask = nil
+            return
+        }
+        readinessDeadlineTask?.cancel()
+        let sessionID = coreSessionID
+        readinessDeadlineTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(ConnectionYieldPolicy.readinessTimeout * 1_000_000_000))
+            guard let self, let sessionID,
+                  ConnectionYieldPolicy.shouldYield(sessionID: sessionID,
+                    currentSessionID: self.coreSessionID, hasValidStatus: self.hasFreshCoreStatus,
+                    editingInProgress: self.isStudioEditingVisitActive || self.isConfigurationOperationInProgress) else { return }
+            self.appendLog(NSLocalizedString("连接后持续未读到状态，暂时交由后台 Agent 接管", comment: ""), isError: true)
+            self.automaticConnectionYieldUntil = Date().timeIntervalSince1970 + ConnectionYieldPolicy.retryCooldown
+            self.linkDiagnostic = .ownedByAgent
+            self.connectionLock.release()
+            if let peripheral { self.central?.cancelPeripheralConnection(peripheral) }
+            self.startAutoReconnectPolling()
+        }
+    }
+
     private func resetCommandSession() {
+        readinessDeadlineTask?.cancel()
+        readinessDeadlineTask = nil
+        coreFreshnessExpiryTask?.cancel()
+        coreFreshnessExpiryTask = nil
+        coreSessionID = nil
+        hasFreshCoreStatus = false
         isManagingDeviceTheme = false
         deviceThemeReadbackGeneration = nil
         resourceUploadGeneration = nil
@@ -2718,7 +2845,9 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         dataCharReady = false
         commandCharReady = false
         notifyCharReady = false
+        commandResponseNotificationReady = false
         dataNotificationFramer.reset()
+        commandNotificationFramer.reset()
         notifyNotificationFramer.reset()
         supportsConfigurableLighting = nil
         keyboardPictureStates.removeAll()
@@ -2890,6 +3019,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
                     continuation: continuation, timeoutTask: timeoutTask
                 )
                 dataNotificationFramer.expectResponse(to: data)
+                commandNotificationFramer.expectResponse(to: data)
                 notifyNotificationFramer.expectResponse(to: data)
                 writeCommand(data, confirmedWrite: confirmedWrite)
             }
@@ -3187,7 +3317,7 @@ final class SwitchStateNotifier: ObservableObject {
         // notification and never implicitly grants session management.
         if notice.offersCodexManagement { _ = CodexApprovalSetupController.shared.requestOffer() }
         postNotification(title: notice.title, subtitle: notice.subtitle, body: notice.message,
-            identifier: switchedToAuto ? "lab.jawa.ahakey.switch.auto" : "lab.jawa.ahakey.switch.manual",
+            identifier: switchedToAuto ? "labs.aha.ahakeyconfig.switch.auto" : "labs.aha.ahakeyconfig.switch.manual",
             isCritical: switchedToAuto)
     }
 
@@ -3432,6 +3562,8 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
             self.connectionDeadlineTask?.cancel()
             self.connectionDeadlineTask = nil
             self.resetCommandSession()
+            self.coreSessionID = UUID()
+            self.scheduleReadinessYield()
             self.selectFirmwarePreparationDevice(peripheral.identifier)
             self.apply(.connected(name: peripheral.name, uuid: peripheral.identifier.uuidString))
             self.lastPeripheralUUID = peripheral.identifier
@@ -3556,6 +3688,9 @@ extension AhaKeyBLEManager: CBPeripheralDelegate {
                 case Self.commandCharUUID:
                     self.commandChar = char
                     self.commandCharReady = true
+                    if char.properties.contains(.notify) || char.properties.contains(.indicate) {
+                        peripheral.setNotifyValue(true, for: char)
+                    }
                     self.appendLog(NSLocalizedString("命令特征(0x7343) 就绪", comment: ""))
                 case Self.notifyCharUUID:
                     self.notifyChar = char
@@ -3592,15 +3727,25 @@ extension AhaKeyBLEManager: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateNotificationStateFor characteristic: CBCharacteristic, error: Error?) {
         Task { @MainActor in
-            guard self.acceptsConnectionCallbacks, self.peripheral === peripheral,
-                  self.notifyChar === characteristic else { return }
-            self.notifyCharReady = error == nil && characteristic.isNotifying
-            guard self.notifyCharReady else {
-                self.appendLog("通知特征(0x7344) 未能订阅：\(error?.localizedDescription ?? "通知未启用")", isError: true)
+            guard self.acceptsConnectionCallbacks, self.peripheral === peripheral else { return }
+            if self.notifyChar === characteristic {
+                self.notifyCharReady = error == nil && characteristic.isNotifying
+                guard self.notifyCharReady else {
+                    self.appendLog("通知特征(0x7344) 未能订阅：\(error?.localizedDescription ?? "通知未启用")", isError: true)
+                    return
+                }
+                self.appendLog("通知特征(0x7344) 已确认订阅")
+            } else if self.commandChar === characteristic {
+                self.commandResponseNotificationReady = error == nil && characteristic.isNotifying
+                guard self.commandResponseNotificationReady else {
+                    self.appendLog("命令回包特征(0x7343) 未能订阅：\(error?.localizedDescription ?? "通知未启用")", isError: true)
+                    return
+                }
+                self.appendLog("命令回包特征(0x7343) 已确认订阅")
+            } else {
                 return
             }
-            self.appendLog("通知特征(0x7344) 已确认订阅")
-            if self.dataCharReady && self.commandCharReady { self.onAllCharacteristicsReady() }
+            self.onAllCharacteristicsReady()
         }
     }
 
@@ -3643,18 +3788,21 @@ extension AhaKeyBLEManager: CBPeripheralDelegate {
 
     /// 仅协议 ACK 需要当前写入通道身份；标准电量/设备信息读回不受 OLED 写入状态影响。
     func acceptsNotification(_ characteristic: CBCharacteristic) -> Bool {
-        if characteristic.uuid == Self.dataCharUUID || characteristic.uuid == Self.notifyCharUUID {
-            return !dataWriteRequiresReconnect && (characteristic === notifyChar || characteristic === dataChar)
+        if characteristic.uuid == Self.dataCharUUID || characteristic.uuid == Self.commandCharUUID || characteristic.uuid == Self.notifyCharUUID {
+            return !dataWriteRequiresReconnect && (characteristic === notifyChar || characteristic === commandChar || characteristic === dataChar)
         }
         return true
     }
 
-    private func handleNotification(from uuid: CBUUID, data: Data) {
+    func handleNotification(from uuid: CBUUID, data: Data) {
         let hex = data.hexString
         switch uuid {
         case Self.dataCharUUID:
             appendLog("← DATA(0x7341): \(hex)", category: .verbose)
             for frame in dataNotificationFramer.append(data) { parseProtocolResponse(frame) }
+        case Self.commandCharUUID:
+            appendLog("← CMD RESPONSE(0x7343): \(hex)", category: .verbose)
+            for frame in commandNotificationFramer.append(data) { parseProtocolResponse(frame) }
         case Self.notifyCharUUID:
             appendLog("← NOTIFY(0x7344): \(hex)", category: .verbose)
             for frame in notifyNotificationFramer.append(data) { parseProtocolResponse(frame) }
@@ -3679,6 +3827,8 @@ extension AhaKeyBLEManager: CBPeripheralDelegate {
     func parseProtocolResponse(_ data: Data) {
         if let status = AhaKeyResponseParser.parseDeviceStatus(data) {
             hasValidStatusReadback = true
+            recordConfirmedStatus(status)
+            markCoreStatusFresh()
             apply(.fullStatus(
                 battery: status.battery, firmwareMain: status.firmwareMain,
                 firmwareSub: status.firmwareSub, workMode: status.workMode,
@@ -3739,7 +3889,7 @@ extension AhaKeyBLEManager: CBPeripheralDelegate {
 
 extension Notification.Name {
     /// `userInfo["workMode"]` 为 `Int`，与键盘物理档位一致。
-    static let ahaKeyKeyboardWorkModeChanged = Notification.Name("lab.jawa.ahakeyconfig.keyboardWorkModeChanged")
+    static let ahaKeyKeyboardWorkModeChanged = Notification.Name("labs.aha.ahakeyconfig.keyboardWorkModeChanged")
 }
 
 // MARK: - Data Extension

@@ -53,6 +53,14 @@ final class StudioLegacyComponentWriterTests: XCTestCase {
         } catch { XCTAssertTrue(error is CancellationError) }
         XCTAssertEqual(writes, 1); XCTAssertEqual(releases, 1)
     }
+    func testLegacyTimeoutAndChannelFailuresAllowFallback() {
+        XCTAssertTrue(StudioLegacyComponentWriter.isRecoverableReadbackFailure(.unsupportedReadOnlyProfile))
+        XCTAssertTrue(StudioLegacyComponentWriter.isRecoverableReadbackFailure(.responseChannelUnsynchronized))
+        XCTAssertTrue(StudioLegacyComponentWriter.isRecoverableReadbackFailure(.timeout(command: 0x87)))
+        XCTAssertFalse(StudioLegacyComponentWriter.isRecoverableReadbackFailure(.disconnected))
+        XCTAssertFalse(StudioLegacyComponentWriter.isRecoverableReadbackFailure(.invalidReadback))
+    }
+
     func testNoConfirmationDoesNotAcquireOrProbe() async throws {
         var probes = 0
         do {

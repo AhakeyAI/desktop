@@ -136,8 +136,10 @@ struct DeviceInfoView: View {
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 3) {
-                Text(bleManager.batteryLevelForDisplay.map { String(format: NSLocalizedString("电量 %d%%", comment: ""), $0) }
-                     ?? NSLocalizedString("电量未读取", comment: ""))
+                Text(bleManager.batteryLevelForDisplay.map {
+                    String(format: NSLocalizedString("电量 %d%%", comment: ""), $0) +
+                        (bleManager.telemetryIsStaleForDisplay ? "·\(NSLocalizedString("上次", comment: ""))" : "")
+                } ?? NSLocalizedString("电量未读取", comment: ""))
                     .monospacedDigit()
                 Text(signalLabel).foregroundStyle(.secondary)
             }
@@ -748,7 +750,7 @@ struct DeviceInfoView: View {
     private func workModeName(_ mode: Int) -> String {
         switch mode {
         case 0: return "Mode 1 / Claude"
-        case 1: return "Mode 2 / Cursor"
+        case 1: return "Mode 2 / GrokBuild"
         case 2: return "Mode 3 / Codex"
         case 3: return "Mode 4 / custom"
         default: return "Mode \(mode)"

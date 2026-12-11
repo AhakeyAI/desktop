@@ -53,7 +53,12 @@ enum StudioHarnessWindowActivator {
                 $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame ||
                     $0.bundleURL?.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(name) == .orderedSame
             }) else { continue }
-            return application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            _ = application.unhide()
+            guard application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]) else { return false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                _ = application.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            }
+            return true
         }
         return false
     }

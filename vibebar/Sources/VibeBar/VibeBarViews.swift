@@ -26,20 +26,69 @@ struct VibeBarLCDArtworkView: NSViewRepresentable {
     }
 }
 
+enum VibeBarCompactLeadingStatus: Equatable {
+    case voiceInput
+    case agentArtwork
+    case battery
+
+    init(voiceRecording: Bool, agentIsWorking: Bool, agentIsCompleted: Bool = false) {
+        if voiceRecording {
+            self = .voiceInput
+        } else if agentIsWorking || agentIsCompleted {
+            self = .agentArtwork
+        } else {
+            self = .battery
+        }
+    }
+}
+
 struct VibeBarCompactKeyboardItem: View {
     @ObservedObject var state: VibeBarState
     let onFrameChanged: (CGRect, NSScreen) -> Void
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: state.keyboardConnected ? "keyboard.fill" : "keyboard")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(state.keyboardConnected ? .cyan : .secondary)
-            Text(label)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
+            switch VibeBarCompactLeadingStatus(
+                voiceRecording: state.voiceRecording,
+                agentIsWorking: state.agentIsWorking,
+                agentIsCompleted: state.agentIsCompleted
+            ) {
+            case .voiceInput:
+                Group {
+                    if let path = Bundle.main.url(forResource: "voice-waveform-white", withExtension: "gif",
+                                                  subdirectory: "StatusHookIcons")?.path {
+                        VibeBarLCDArtworkView(path: path, revision: 0)
+                    } else {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .frame(width: 20, height: 20)
+                .accessibilityLabel(vibeBarText("录音中", "Recording"))
+            case .agentArtwork:
+                if let path = state.agentArtworkPath {
+                    VibeBarLCDArtworkView(path: path, revision: 0)
+                        .frame(width: 20, height: 20)
+                        .accessibilityLabel(vibeBarText(state.agentIsCompleted ? "已完成" : "工作中",
+                                                        state.agentIsCompleted ? "Done" : "Working"))
+                } else {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.indigo)
+                        .frame(width: 20, height: 20)
+                }
+                VibeBarHookLightsView(state: state)
+            case .battery:
+                Image(systemName: state.keyboardConnected ? "keyboard.fill" : "keyboard")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(state.keyboardConnected ? .cyan : .secondary)
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 0)
         .padding(.vertical, 3)
         .background(GeometryReader { geometry in
             VibeBarFrameReporter(contentFrame: geometry.frame(in: .global), report: onFrameChanged)
@@ -48,8 +97,35 @@ struct VibeBarCompactKeyboardItem: View {
     }
 
     private var label: String {
-        if !state.keyboardConnected { return "—" }
-        return state.batteryLevel.map { "\($0)%" } ?? "—"
+        guard let battery = state.batteryLevel else { return "—" }
+        return state.telemetryIsStale ? "\(battery)%·\(vibeBarText("上次", "Last"))" : "\(battery)%"
+    }
+}
+
+struct VibeBarHookLightsView: View {
+    @ObservedObject var state: VibeBarState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.125, paused: !isAnimated)) { timeline in
+            Canvas { context, _ in
+                let colors = colors(at: timeline.date.timeIntervalSince1970)
+                for index in colors.indices {
+                    let rect = CGRect(x: CGFloat(index * 6), y: 1, width: 4, height: 4)
+                    context.fill(Path(ellipseIn: rect), with: .color(colors[index]))
+                }
+            }
+        }
+        .frame(width: 46, height: 6)
+        .accessibilityLabel("Hook")
+    }
+
+    private var isAnimated: Bool {
+        VibeBarHookLightPalette.isAnimated(state: state, reduceMotion: reduceMotion)
+    }
+
+    private func colors(at time: TimeInterval) -> [Color] {
+        VibeBarHookLightPalette.colors(state: state, at: time)
     }
 }
 
@@ -73,8 +149,17 @@ struct VibeBarCompactAgentItem: View {
             Text(state.agentName ?? vibeBarText("会话", "Session"))
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white)
+            if state.agentIsWorking {
+                Text(vibeBarText("工作中", "Working"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+            } else if state.agentIsCompleted {
+                Text(vibeBarText("已完成", "Done"))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 0)
         .padding(.vertical, 3)
         .background(GeometryReader { geometry in
             VibeBarFrameReporter(contentFrame: geometry.frame(in: .global), report: onFrameChanged)
@@ -85,13 +170,14 @@ struct VibeBarCompactAgentItem: View {
 
 struct VibeBarLeverIcon: View {
     let isAuto: Bool?
+    var isStale: Bool = false
 
     var body: some View {
         Group {
             if let isAuto {
                 Canvas { context, size in
                     let unit = min(size.width, size.height)
-                    let tint = isAuto ? Color.green : Color.orange
+                    let tint = Color.white
                     let base = CGRect(x: unit * 0.24, y: unit * 0.46,
                         width: unit * 0.52, height: unit * 0.42)
                     let basePath = Path(roundedRect: base, cornerRadius: unit * 0.09)
@@ -120,6 +206,7 @@ struct VibeBarLeverIcon: View {
             }
         }
         .accessibilityLabel(isAuto == nil ? vibeBarText("未知", "Unknown") :
+            vibeBarText(isStale ? "上次" : "当前", isStale ? "Last" : "Current") + " " +
             vibeBarText(isAuto! ? "自动" : "手动", isAuto! ? "Auto" : "Ask"))
     }
 }
@@ -129,7 +216,6 @@ struct VibeBarExpandedMenu: View {
     let onAppear: () -> Void
     let onHoverChanged: (Bool) -> Void
     let onFrameChanged: (CGRect, NSScreen) -> Void
-    let onCompact: () -> Void
     let onOpenDevice: () -> Void
     let onOpenLever: () -> Void
     let onOpenVoice: () -> Void
@@ -137,67 +223,40 @@ struct VibeBarExpandedMenu: View {
     let onExitIsland: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Group {
-                    if let image = state.lcdArtworkImage {
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFit()
-                    } else if let path = state.lcdArtworkPath {
-                        VibeBarLCDArtworkView(path: path, revision: state.lcdArtworkRevision)
-                            .id("\(path)#\(state.lcdArtworkRevision)")
-                    } else {
-                        Image(systemName: state.keyboardConnected ? "keyboard.fill" : "keyboard")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(state.keyboardConnected ? .cyan : .secondary)
-                    }
-                }
-                .frame(width: 56, height: 36)
-                .background(Color.black, in: RoundedRectangle(cornerRadius: 6))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.14), lineWidth: 1))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AhaKey Island")
-                        .font(.system(size: 16, weight: .semibold))
-                    Text(subtitle)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button(action: onCompact) {
-                    Image(systemName: "chevron.up")
-                }
-                .buttonStyle(.plain)
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("AhaKey Island")
+                    .font(.system(size: 16, weight: .semibold))
+                Text(String(format: vibeBarText("当前模式：%@", "Mode: %@"),
+                            state.keyboardModeName ?? vibeBarText("未知", "Unknown")))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
             }
 
             HStack(spacing: 8) {
                 statusTile(
-                    title: vibeBarText("设备", "Device"),
                     systemName: state.keyboardConnected ? "keyboard.fill" : "keyboard",
-                    value: state.keyboardConnected ? state.batteryLevel.map { "\($0)%" } ?? "—" : vibeBarText("未连接", "Off"),
-                    tint: state.keyboardConnected ? .cyan : .secondary,
+                    value: batteryValue,
+                    tint: .white,
                     action: onOpenDevice
                 )
                 statusTile(
-                    title: vibeBarText("拨杆", "Lever"),
                     systemName: "",
                     value: leverValue,
-                    tint: leverTint,
-                    customIcon: AnyView(VibeBarLeverIcon(isAuto: state.leverKnown ? state.leverIsAuto : nil)),
+                    tint: .white,
+                    customIcon: AnyView(VibeBarLeverIcon(isAuto: state.leverKnown ? state.leverIsAuto : nil,
+                        isStale: state.telemetryIsStale)),
                     action: onOpenLever
                 )
                 statusTile(
-                    title: vibeBarText("语音", "Voice"),
                     systemName: voiceIcon,
                     value: voiceValue,
                     tint: voiceTint,
                     action: onOpenVoice
                 )
                 statusTile(
-                    title: vibeBarText("会话", "Session"),
                     systemName: "macwindow",
-                    value: state.agentName ?? vibeBarText("打开", "Open"),
+                    value: agentValue,
                     tint: .indigo,
                     image: state.agentIcon,
                     action: onOpenAgent
@@ -205,24 +264,17 @@ struct VibeBarExpandedMenu: View {
             }
 
             HStack(spacing: 8) {
+                Spacer()
                 Button(action: onExitIsland) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "power")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 28, height: 28)
-                            .background(.white.opacity(0.12), in: Circle())
-                        Text(vibeBarText("关闭灵动岛", "Exit island"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white)
-                    }
+                    Image(systemName: "power")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(.white.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
+                .help(vibeBarText("关闭灵动岛", "Exit island"))
                 .accessibilityLabel(vibeBarText("关闭灵动岛", "Exit island"))
-                Spacer()
-                Text(vibeBarText("移开光标即可收起", "Move cursor away to collapse"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
             }
         }
         .frame(width: 420)
@@ -235,21 +287,20 @@ struct VibeBarExpandedMenu: View {
         .onHover(perform: onHoverChanged)
     }
 
-    private var subtitle: String {
-        if let name = state.deviceName, state.keyboardConnected {
-            return name
+    private var batteryValue: String {
+        let prefix = vibeBarText("设备", "Device")
+        if let battery = state.batteryLevel {
+            let value = state.telemetryIsStale ? "\(battery)%·\(vibeBarText("上次", "Last"))" : "\(battery)%"
+            return prefix + value
         }
-        return state.keyboardConnected ? vibeBarText("已连接", "Connected") : vibeBarText("未连接", "Disconnected")
+        return prefix + (state.keyboardConnected ? "—" : vibeBarText("未连接", "Off"))
     }
 
     private var leverValue: String {
-        guard state.leverKnown else { return vibeBarText("未知", "Unknown") }
-        return state.leverIsAuto ? vibeBarText("自动", "Auto") : vibeBarText("手动", "Ask")
-    }
-
-    private var leverTint: Color {
-        guard state.leverKnown else { return .secondary }
-        return state.leverIsAuto ? .green : .orange
+        let prefix = vibeBarText("拨杆", "Switch")
+        guard state.leverKnown else { return prefix + vibeBarText("未知", "Unknown") }
+        let value = state.leverIsAuto ? vibeBarText("自动", "Auto") : vibeBarText("手动", "Ask")
+        return prefix + (state.telemetryIsStale ? "\(value)·\(vibeBarText("上次", "Last"))" : value)
     }
 
     private var voiceIcon: String {
@@ -259,19 +310,25 @@ struct VibeBarExpandedMenu: View {
     }
 
     private var voiceValue: String {
-        if state.voiceRecording { return vibeBarText("录音中", "Rec") }
-        if state.voiceListening { return vibeBarText("已开启", "On") }
-        return vibeBarText("Off", "Off")
+        let prefix = vibeBarText("语音", "Voice")
+        if state.voiceRecording { return prefix + vibeBarText("录音中", "Recording") }
+        if state.voiceListening { return prefix + vibeBarText("开启", "On") }
+        return prefix + vibeBarText("Off", "Off")
     }
 
     private var voiceTint: Color {
         if state.voiceRecording { return .red }
-        if state.voiceListening { return .green }
+        if state.voiceListening { return .white }
         return .secondary
     }
 
+    private var agentValue: String {
+        guard state.agentIsWorking else { return vibeBarText("打开", "Open") }
+        let working = vibeBarText("工作中", "Working")
+        return state.agentName.map { "\($0)\(working)" } ?? working
+    }
+
     private func statusTile(
-        title: String,
         systemName: String,
         value: String,
         tint: Color,
@@ -289,21 +346,21 @@ struct VibeBarExpandedMenu: View {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()
-                        .frame(width: 18, height: 18)
+                        .frame(width: 20, height: 20)
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                 } else {
                     Image(systemName: systemName)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(tint)
+                        .frame(width: 20, height: 20)
                 }
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white)
                 Text(value)
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
             }
-            .frame(width: 90, height: 64)
+            .frame(width: 96, height: 48)
         }
         .buttonStyle(.borderless)
         .disabled(action == nil)

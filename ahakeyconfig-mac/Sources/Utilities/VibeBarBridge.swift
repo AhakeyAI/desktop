@@ -95,6 +95,7 @@ final class VibeBarBridge {
     let state = VibeBarState()
     private var cancellables = Set<AnyCancellable>()
     private var lastAppliedArtwork: LCDArtwork?
+    private var taskOverviewReadInFlight = false
 
     func attach(
         bleManager: AhaKeyBLEManager,
@@ -148,16 +149,10 @@ final class VibeBarBridge {
             bleManager.$agentBatteryLevel.removeDuplicates(),
             agentManager.$isAgentBLEConnected.removeDuplicates()
         )
-        .map { coreBattery, agentBattery, agentConnected in
-            Self.batteryLevel(coreBattery: coreBattery,
-                coreConnected: bleManager.isConnected,
-                coreHasProtocolReadback: bleManager.coreSnapshot.hasProtocolBatteryReadback,
-                agentBattery: agentBattery,
-                agentConnected: agentConnected)
-        }
+        .map { _ in bleManager.batteryLevelForDisplay }
         .removeDuplicates()
         .receive(on: RunLoop.main)
-        .sink { [weak self] in self?.state.batteryLevel = $0 }
+        .sink { [weak self] _ in self?.updateTelemetry(bleManager: bleManager) }
         .store(in: &cancellables)
 
         Publishers.CombineLatest3(
@@ -178,15 +173,8 @@ final class VibeBarBridge {
             agentManager.$isAgentBLEConnected.removeDuplicates()
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] connected, _, _, agentConnected in
-            guard let self else { return }
-            if connected || agentConnected, let switchState = bleManager.switchStateForDisplay {
-                self.state.leverKnown = true
-                self.state.leverIsAuto = switchState == 0
-            } else {
-                self.state.leverKnown = false
-                self.state.leverIsAuto = false
-            }
+        .sink { [weak self] _, _, _, _ in
+            self?.updateTelemetry(bleManager: bleManager)
         }
         .store(in: &cancellables)
 
@@ -221,11 +209,15 @@ final class VibeBarBridge {
             .autoconnect()
             .sink { [weak self] _ in
                 self?.updateAgentActivity()
+                self?.updateTelemetry(bleManager: bleManager)
                 self?.updateLCDArtwork(bleManager: bleManager)
+                self?.updateHookLights(bleManager: bleManager, agentManager: agentManager)
             }
             .store(in: &cancellables)
         updateAgentActivity()
+        updateTelemetry(bleManager: bleManager)
         updateLCDArtwork(bleManager: bleManager)
+        updateHookLights(bleManager: bleManager, agentManager: agentManager)
     }
 
     static func batteryLevel(coreBattery: Int, coreConnected: Bool, coreHasProtocolReadback: Bool,
@@ -277,9 +269,85 @@ final class VibeBarBridge {
         }
     }
 
+    private func updateTelemetry(bleManager: AhaKeyBLEManager) {
+        state.batteryLevel = bleManager.batteryLevelForDisplay
+        state.telemetryIsStale = bleManager.telemetryIsStaleForDisplay
+        let modeName = bleManager.workModeForDisplay.flatMap { AhaKeyModeSlot(rawValue: $0)?.defaultName }
+        if state.keyboardModeName != modeName { state.keyboardModeName = modeName }
+        if let switchState = bleManager.switchStateForDisplay {
+            state.leverKnown = true
+            state.leverIsAuto = switchState == 0
+        } else {
+            state.leverKnown = false
+            state.leverIsAuto = false
+        }
+    }
+
+    static func agentIsWorking(activity: LatestHookActivity?) -> Bool {
+        activity?.isTaskActive ?? false
+    }
+
+    static func hookTaskStates(overview: WS3TaskOverview?) -> (isMulti: Bool, states: [VibeBarHookTaskState?]) {
+        guard let overview, overview.connected, overview.requestedMode == .multi else {
+            return (false, Array(repeating: nil, count: 4))
+        }
+        var states: [VibeBarHookTaskState?] = Array(repeating: nil, count: 4)
+        for task in overview.tasks where (0..<4).contains(task.slot) {
+            switch task.state {
+            case .running: states[task.slot] = .running
+            case .waiting: states[task.slot] = .waiting
+            case .done: states[task.slot] = .done
+            }
+        }
+        return (true, states)
+    }
+
+    private func updateHookLights(bleManager: AhaKeyBLEManager, agentManager: AgentManager) {
+        let singleState = bleManager.liveIDEStateValue ?? state.agentStateValue
+        if state.hookSingleStateValue != singleState { state.hookSingleStateValue = singleState }
+        let lightMode = bleManager.lightModeForDisplay
+        if state.hookLightMode != lightMode { state.hookLightMode = lightMode }
+        guard state.agentIsWorking else {
+            if state.hookPresentationIsMulti { state.hookPresentationIsMulti = false }
+            let empty: [VibeBarHookTaskState?] = Array(repeating: nil, count: 4)
+            if state.hookTaskStates != empty { state.hookTaskStates = empty }
+            return
+        }
+        if agentManager.bluetoothConnectionOwner == .ahaKeyStudio {
+            applyHookOverview(bleManager.studioPresentation.overview)
+            return
+        }
+        guard !taskOverviewReadInFlight else { return }
+        taskOverviewReadInFlight = true
+        Task { @MainActor [weak self] in
+            let overview = await agentManager.readTaskOverview()
+            guard let self else { return }
+            self.taskOverviewReadInFlight = false
+            guard self.state.agentIsWorking else { return }
+            self.applyHookOverview(overview)
+        }
+    }
+
+    private func applyHookOverview(_ overview: WS3TaskOverview?) {
+        let mapped = Self.hookTaskStates(overview: overview)
+        if state.hookPresentationIsMulti != mapped.isMulti { state.hookPresentationIsMulti = mapped.isMulti }
+        if state.hookTaskStates != mapped.states { state.hookTaskStates = mapped.states }
+    }
+
     private func updateAgentActivity() {
         let activity = LatestHookActivity.load()
-        state.agentIcon = StudioHookIconImage.named(activity?.presentationClient.rawValue)
-        state.agentName = activity?.presentationClient.displayName
+        let name = activity?.presentationClient.displayName
+        if state.agentName != name {
+            state.agentName = name
+            state.agentIcon = StudioHookIconImage.named(activity?.presentationClient.rawValue)
+        }
+        let isWorking = Self.agentIsWorking(activity: activity)
+        if state.agentIsWorking != isWorking { state.agentIsWorking = isWorking }
+        let stateValue = activity?.stateValue
+        if state.agentStateValue != stateValue { state.agentStateValue = stateValue }
+        let isCompleted = activity?.isTaskCompleted ?? false
+        if state.agentIsCompleted != isCompleted { state.agentIsCompleted = isCompleted }
+        let artworkPath = DefaultOLEDAssets.bundledAssetPath(forName: "claude-heart-transparent")
+        if state.agentArtworkPath != artworkPath { state.agentArtworkPath = artworkPath }
     }
 }

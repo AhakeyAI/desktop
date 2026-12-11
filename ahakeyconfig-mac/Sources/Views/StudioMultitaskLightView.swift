@@ -7,7 +7,7 @@ struct StudioMultitaskLightView: View {
     let mockStartedAt: TimeInterval
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let states: [(String, Color, String)] = [
-        ("进行中", .green, "arrow.triangle.2.circlepath"),
+        ("进行中", .blue, "arrow.triangle.2.circlepath"),
         ("等待处理", .yellow, "hourglass"),
         ("已完成", .red, "checkmark"),
         ("空位", .gray.opacity(0.2), "minus")
@@ -35,7 +35,7 @@ struct StudioMultitaskLightView: View {
                         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.025)))
                 }
             }
-            Text(NSLocalizedString("绿：进行中 · 黄：等待处理 · 红：已完成。颜色随任务状态变化，空位熄灭。", comment: ""))
+            Text(NSLocalizedString("蓝：进行中 · 黄：等待处理 · 红：已完成。颜色随任务状态变化，空位熄灭。", comment: ""))
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(alignment: .bottom, spacing: 12) {
                 Text("预览约 10 秒，屏幕会同步展示模拟任务；不会保存或添加真实会话。")

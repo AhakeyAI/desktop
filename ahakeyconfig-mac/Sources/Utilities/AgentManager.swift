@@ -3,7 +3,7 @@ import CoreBluetooth
 import Foundation
 import os.log
 
-private let log = Logger(subsystem: "lab.jawa.ahakeyconfig", category: "AgentManager")
+private let log = Logger(subsystem: "labs.aha.ahakeyconfig", category: "AgentManager")
 
 // MARK: - 蓝牙占用方（AhaKey Studio 与 Agent 是两套独立进程，同一时刻只应有一个 GATT 连接键盘）
 
@@ -45,7 +45,7 @@ enum AgentBluetoothLaunchPolicy {
 final class AgentManager: ObservableObject {
     static let shared = AgentManager()
 
-    private static let bluetoothOwnerKey = "lab.jawa.ahakeyconfig.bluetoothConnectionOwner"
+    private static let bluetoothOwnerKey = "labs.aha.ahakeyconfig.bluetoothConnectionOwner"
     private static var didApplyLaunchBluetoothPreference = false
 
     @Published private(set) var isInstalled = false
@@ -83,7 +83,7 @@ final class AgentManager: ObservableObject {
 
     private weak var agentFallbackBLEManager: AhaKeyBLEManager?
 
-    private let label = "lab.jawa.ahakeyconfig.agent"
+    private let label = "labs.aha.ahakeyconfig.agent"
     private let hookInstallation = CodexHookInstallation()
     private let socketPath: String
     private var ownershipTransitionGeneration: UInt64 = 0
@@ -1254,10 +1254,21 @@ final class AgentManager: ObservableObject {
     private let kimiHookBlockEnd = KimiHooksConfiguration.blockEnd
 
 
+    static func hookInstallationSchedule(_ clients: [StudioHookClient]) -> [StudioHookClient] {
+        var scheduled: [StudioHookClient] = []
+        for client in clients where !scheduled.contains(client) { scheduled.append(client) }
+        if clients.contains(where: { [.orca, .t3Code, .lobeHub].contains($0) }) {
+            for client in [StudioHookClient.claude, .cursor, .codex, .kimi] where !scheduled.contains(client) {
+                scheduled.append(client)
+            }
+        }
+        return scheduled
+    }
+
     private func installHookEntries(_ clients: [StudioHookClient] = StudioHookClient.allCases,
                                     using entry: CodexHookInstallation.EntryIdentity) -> [String] {
         let hookPath = hookInstallation.entryURL.path
-        return clients.compactMap { client in
+        return Self.hookInstallationSchedule(clients).compactMap { client in
             let message: String
             switch client {
             case .claude: message = installClaudeHooks(at: hookPath)
@@ -1276,13 +1287,7 @@ final class AgentManager: ObservableObject {
             case .cline, .pi, .openClaw, .deepSeekHarness:
                 message = updateAdditionalStatusHook(client, install: true) ?? ""
             case .orca, .t3Code, .lobeHub:
-                message = [
-                    updateAdditionalStatusHook(client, install: true) ?? "",
-                    installClaudeHooks(at: hookPath),
-                    installCursorHooks(at: hookPath),
-                    installCodexHooks(using: entry),
-                    installKimiHooks(at: hookPath),
-                ].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                message = updateAdditionalStatusHook(client, install: true) ?? ""
             }
             return message.isEmpty ? nil : message
         }

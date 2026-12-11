@@ -7,13 +7,13 @@ enum StudioHookClient: String, CaseIterable, Identifiable {
     var name: String {
         switch self {
         case .claude: return "Claude Code"
-        case .cursor: return "Grok Build"
+        case .cursor: return "GrokBuild"
         case .codex: return "Codex"
         case .kimi: return "Kimi Code"
         case .workBuddy: return "WorkBuddy"
         case .copilot: return "GitHub Copilot CLI"
         case .antigravity: return "Antigravity"
-        case .openCode: return "OpenCode V1"
+        case .openCode: return "OpenCode V2"
         case .cline: return "Cline CLI"
         case .pi: return "Pi"
         case .openClaw: return "OpenClaw"
