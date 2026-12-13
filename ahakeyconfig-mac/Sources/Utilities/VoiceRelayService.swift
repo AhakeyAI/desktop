@@ -150,7 +150,7 @@ final class VoiceRelayService: ObservableObject {
             listenEventAccess = snapshot.inputMonitoring
             postEventAccess = snapshot.postEvents
         } else {
-            listenEventAccess = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted
+            listenEventAccess = CGPreflightListenEventAccess()
             postEventAccess = CGPreflightPostEventAccess()
         }
 

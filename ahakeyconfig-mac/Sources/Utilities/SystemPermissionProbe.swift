@@ -1,9 +1,14 @@
 import ApplicationServices
-import Carbon
 import AVFoundation
 import CoreBluetooth
 import Foundation
 import Speech
+
+enum PermissionGrantEvidence {
+    static func isGranted(system: Bool, settings: Bool?) -> Bool {
+        system || settings == true
+    }
+}
 
 /// A fresh process of the same app reads permission APIs without requesting access,
 /// starting Bluetooth, recording audio, or booting SwiftUI/AppDelegate.
@@ -41,10 +46,20 @@ struct SystemPermissionSnapshot: Codable, Equatable, Sendable {
         case .restricted: speech = .restricted
         default: speech = .notDetermined
         }
+        let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+            ?? Bundle.main.bundleURL.deletingPathExtension().lastPathComponent
+        let settingsInput = SystemSettingsInputMonitoringReader.readCurrentApplicationState(
+            appName: appName, kind: .inputMonitoring)
+        let settingsAccessibility = SystemSettingsInputMonitoringReader.readCurrentApplicationState(
+            appName: appName, kind: .accessibility)
+        let inputMonitoring = PermissionGrantEvidence.isGranted(
+            system: CGPreflightListenEventAccess(), settings: settingsInput)
+        let accessibility = PermissionGrantEvidence.isGranted(
+            system: AXIsProcessTrusted(), settings: settingsAccessibility)
         return Self(nonce: nonce, executablePath: Bundle.main.executablePath ?? "",
             bundleIdentifier: Bundle.main.bundleIdentifier ?? "", microphone: microphone,
-            bluetooth: bluetooth, speech: speech, inputMonitoring: IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted,
-            accessibility: AXIsProcessTrusted(), postEvents: CGPreflightPostEventAccess())
+            bluetooth: bluetooth, speech: speech, inputMonitoring: inputMonitoring,
+            accessibility: accessibility, postEvents: CGPreflightPostEventAccess())
     }
 
     static func decode(_ data: Data, nonce: String, executable: URL, bundleIdentifier: String) -> Self? {

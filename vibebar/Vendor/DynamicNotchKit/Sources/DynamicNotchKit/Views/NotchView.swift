@@ -47,9 +47,7 @@ struct NotchView<Expanded, CompactLeading, CompactTrailing>: View where Expanded
         dynamicNotch.presentingScreen?.notchSize == nil ? 380 : 420
     }
 
-    private var compactHorizontalInset: CGFloat {
-        dynamicNotch.presentingScreen?.notchSize == nil ? 20 : 0
-    }
+    private let compactHorizontalInset: CGFloat = 15
 
     var body: some View {
         notchContent()

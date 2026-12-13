@@ -2,8 +2,23 @@ import ApplicationServices
 import AppKit
 import Foundation
 
+enum SystemSettingsPermissionKind {
+    case inputMonitoring
+    case accessibility
+
+    var windowTitles: Set<String> {
+        switch self {
+        case .inputMonitoring: ["输入监控", "Input Monitoring"]
+        case .accessibility: ["辅助功能", "Accessibility"]
+        }
+    }
+}
+
 enum SystemSettingsInputMonitoringReader {
-    static func readCurrentApplicationState(appName: String) -> Bool? {
+    static func readCurrentApplicationState(
+        appName: String,
+        kind: SystemSettingsPermissionKind = .inputMonitoring
+    ) -> Bool? {
         guard AXIsProcessTrusted() else { return nil }
         guard let settings = NSRunningApplication.runningApplications(
             withBundleIdentifier: "com.apple.systempreferences").first else { return nil }
@@ -14,6 +29,12 @@ enum SystemSettingsInputMonitoringReader {
 
         var states: [Bool] = []
         for window in windows {
+            var windowTexts: [String] = []
+            walk(window) { element in
+                guard string(element, kAXRoleAttribute) == "AXStaticText" else { return }
+                windowTexts.append(string(element, kAXValueAttribute))
+            }
+            guard !Set(windowTexts).isDisjoint(with: kind.windowTitles) else { continue }
             walk(window) { element in
                 guard string(element, kAXRoleAttribute) == "AXStaticText",
                       string(element, kAXValueAttribute) == appName,

@@ -1,4 +1,5 @@
 import AVFoundation
+import AhaKeyAudioTapGuard
 import Foundation
 import Speech
 
@@ -53,7 +54,10 @@ final class NativeSpeechCaptureSession: NativeSpeechCapturing, @unchecked Sendab
                     let format = input.outputFormat(forBus: 0)
                     guard format.sampleRate > 0, format.channelCount > 0 else { throw StartError.microphoneUnavailable }
                     try self.checkCancellation()
-                    input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+                    var tapError: NSError?
+                    guard AhaKeyInstallAudioTap(input, format, { buffer, _ in request.append(buffer) }, &tapError) else {
+                        throw tapError ?? StartError.microphoneUnavailable
+                    }
                     self.tapInstalled = true
                     engine.prepare()
                     try self.checkCancellation()

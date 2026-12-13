@@ -253,7 +253,7 @@ public final class VibeBarController {
         let height = hasNotch ? screen.safeAreaInsets.top : screen.frame.maxY - screen.visibleFrame.maxY
         let frame = VibeBarHoverGeometry.compactFrame(
             leading: leadingFrame, trailing: trailingFrame, screen: screen.frame, height: height,
-            horizontalInset: hasNotch ? 0 : 20)
+            horizontalInset: 15)
         let centeredFallback = CGRect(x: screen.frame.midX - 180, y: screen.frame.maxY - height,
             width: 360, height: height)
         let canExpand = VibeBarHoverGeometry.shouldExpand(
