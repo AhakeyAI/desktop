@@ -4,31 +4,11 @@ import XCTest
 
 final class VibeBarViewStateTests: XCTestCase {
     func testCompactLeadingStatusPrioritizesVoiceOverAgentArtwork() {
-        XCTAssertEqual(
-            VibeBarCompactLeadingStatus(voiceRecording: true, agentIsWorking: true),
-            .voiceInput
-        )
+        XCTAssertEqual(VibeBarCompactLeadingStatus(voiceRecording: true), .voiceInput)
     }
 
-    func testCompactLeadingStatusShowsAgentArtworkWhileWorking() {
-        XCTAssertEqual(
-            VibeBarCompactLeadingStatus(voiceRecording: false, agentIsWorking: true),
-            .agentArtwork
-        )
-    }
-
-    func testCompactLeadingStatusShowsAgentArtworkAfterCompletion() {
-        XCTAssertEqual(
-            VibeBarCompactLeadingStatus(voiceRecording: false, agentIsWorking: false, agentIsCompleted: true),
-            .agentArtwork
-        )
-    }
-
-    func testCompactLeadingStatusFallsBackToBattery() {
-        XCTAssertEqual(
-            VibeBarCompactLeadingStatus(voiceRecording: false, agentIsWorking: false),
-            .battery
-        )
+    func testCompactLeadingStatusUsesAgentArtworkWheneverNotRecording() {
+        XCTAssertEqual(VibeBarCompactLeadingStatus(voiceRecording: false), .agentArtwork)
     }
 
     @MainActor
