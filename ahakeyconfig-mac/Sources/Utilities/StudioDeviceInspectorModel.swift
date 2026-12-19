@@ -24,6 +24,7 @@ final class StudioDeviceInspectorModel: ObservableObject {
     @Published private(set) var unconfirmed: Set<Setting> = [] { didSet { persistDrafts() } }
     let writeCompleted = PassthroughSubject<KeyboardWriteOutcome, Never>()
     private var operation: Task<Void, Never>?
+    private var operationID: UUID?
     private let defaults: UserDefaults
     private var history: StudioDeviceDraftHistory
     private var activeDeviceID: String?
@@ -100,7 +101,11 @@ final class StudioDeviceInspectorModel: ObservableObject {
         }
     }
     func cancel(ble: AhaKeyBLEManager) {
+        let wasReading = isReading
         operation?.cancel()
+        if wasReading {
+            operationID = nil; operation = nil; isBusy = false; isReading = false
+        }
         if ble.isConfigurationOperationInProgress { ble.cancelConfigurationOperation() }
     }
     func read(lever: Bool, ble: AhaKeyBLEManager, session: StudioInspectorSession) {
@@ -177,12 +182,19 @@ final class StudioDeviceInspectorModel: ObservableObject {
     private func perform(session: StudioInspectorSession, reading: Bool = false, action: @escaping @MainActor () async throws -> Void) {
         guard !isBusy, !session.isBusy else { return }
         isBusy = true; isReading = reading; message = nil; conflict = nil
+        let id = UUID(); operationID = id
         operation = Task { @MainActor in
-            defer { isReading = false; isBusy = false; operation = nil }
+            defer {
+                if operationID == id {
+                    isReading = false; isBusy = false; operation = nil; operationID = nil
+                }
+            }
             do { try await action() }
             catch {
-                message = KeyboardSettingsFeedback.message(for: error)
-                if !unconfirmed.isEmpty { message = (message ?? "") + "\n" + NSLocalizedString("已发出的修改可能生效，请重新读取后核对。", comment: "") }
+                if operationID == id {
+                    message = KeyboardSettingsFeedback.message(for: error)
+                    if !unconfirmed.isEmpty { message = (message ?? "") + "\n" + NSLocalizedString("已发出的修改可能生效，请重新读取后核对。", comment: "") }
+                }
             }
         }
     }

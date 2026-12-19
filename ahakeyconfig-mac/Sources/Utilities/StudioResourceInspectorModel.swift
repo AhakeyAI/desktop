@@ -54,6 +54,7 @@ final class StudioResourceInspectorModel: ObservableObject {
     @Published var conflict: Conflict?
     let writeCompleted = PassthroughSubject<KeyboardWriteOutcome, Never>()
     private var operation: Task<Void, Never>?
+    private var operationID: UUID?
     private var preparation: Task<Void, Never>?
     private let draftStore: StudioResourceDraftStore?
     private var isLoadingDrafts = false
@@ -167,7 +168,11 @@ final class StudioResourceInspectorModel: ObservableObject {
         message = nil; conflict = nil; confirmsUpload = false; confirmsRestore = false
     }
     func cancel(ble: AhaKeyBLEManager) {
+        let wasReading = isReading
         preparation?.cancel(); operation?.cancel()
+        if wasReading {
+            operationID = nil; operation = nil; isBusy = false; isReading = false
+        }
         if ble.isConfigurationOperationInProgress { ble.cancelConfigurationOperation() }
     }
     func discardSelection() {
@@ -315,12 +320,17 @@ final class StudioResourceInspectorModel: ObservableObject {
                          action: @escaping @MainActor () async throws -> Void) {
         guard !isBusy, !session.isBusy, !isPreparing else { completion?(false); return }
         isBusy = true; isReading = reading; message = nil
+        let id = UUID(); operationID = id
         operation = Task { @MainActor in
             var succeeded = false
-            defer { isReading = false; isBusy = false; operation = nil; completion?(succeeded) }
+            defer {
+                if operationID == id {
+                    isReading = false; isBusy = false; operation = nil; operationID = nil; completion?(succeeded)
+                }
+            }
             do { try await action(); succeeded = true }
             catch {
-                message = KeyboardSettingsFeedback.message(for: error)
+                if operationID == id { message = KeyboardSettingsFeedback.message(for: error) }
             }
         }
     }

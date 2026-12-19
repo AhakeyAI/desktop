@@ -106,6 +106,7 @@ struct AhaKeyStudioView: View {
     @State private var legacyWritePlan: StudioLegacyComponentPlan?
     @State private var legacyComponentTask: Task<Void, Never>?
     @State private var isReadingLegacyEditor = false
+    @State private var agentReconnectMonitorID: UUID?
 
     init(bleManager: AhaKeyBLEManager, scope: StudioDeviceScope, showsDiagnostics: Binding<Bool>) {
         self.bleManager = bleManager
@@ -1086,21 +1087,37 @@ struct AhaKeyStudioView: View {
                     }
                     if inlineKeyTarget != nil && inspectorSession.isBusy {
                         Button(NSLocalizedString("取消当前操作", comment: "")) {
+                            let wasReading = inlineKeyReadID != nil
                             inlineKeyTask?.cancel()
+                            if wasReading {
+                                inlineKeyOperationID = UUID(); inlineKeyReadID = nil; inlineKeyTask = nil
+                                inspectorSession.cancelCurrentOperation()
+                            }
                             if bleManager.isConfigurationOperationInProgress { bleManager.cancelConfigurationOperation() }
                         }
                     }
                     if resourceInspectorModel.isBusy || resourceInspectorModel.isPreparing {
                         Button(NSLocalizedString("取消当前操作", comment: "")) {
+                            let wasReading = resourceInspectorModel.isReading
                             let wasUploading = resourceInspectorModel.isBusy && bleManager.oledUploadProgress != nil
                             resourceInspectorModel.cancel(ble: bleManager)
+                            if wasReading {
+                                inspectorSession.cancelCurrentOperation()
+                                deviceThemeModel.cancel()
+                            }
                             lcdInspectorModel.cancelWrite()
                             showsResourceCancellationNotice = wasUploading
                         }
                     } else if lcdInspectorModel.isReading || lcdInspectorModel.isWriting {
-                        Button(NSLocalizedString("取消当前操作", comment: "")) { lcdInspectorModel.cancelRead(); lcdInspectorModel.cancelWrite() }
+                        Button(NSLocalizedString("取消当前操作", comment: "")) {
+                            if lcdInspectorModel.isReading { inspectorSession.cancelCurrentOperation() }
+                            lcdInspectorModel.cancelRead(); lcdInspectorModel.cancelWrite()
+                        }
                     } else if deviceInspectorModel.isBusy {
-                        Button(NSLocalizedString("取消当前操作", comment: "")) { deviceInspectorModel.cancel(ble: bleManager) }
+                        Button(NSLocalizedString("取消当前操作", comment: "")) {
+                            if deviceInspectorModel.isReading { inspectorSession.cancelCurrentOperation() }
+                            deviceInspectorModel.cancel(ble: bleManager)
+                        }
                     }
 
                     if usesInlineLightEditor {
@@ -2366,7 +2383,8 @@ struct AhaKeyStudioView: View {
     }
 
     private var isEditingConfiguration: Bool {
-        agentManager.bluetoothConnectionOwner == .ahaKeyStudio
+        agentManager.bluetoothConnectionOwner == .ahaKeyStudio &&
+            (isEditingInspector || bleManager.isStudioEditingVisitActive)
     }
 
     // AhaKeyStudio 直连、Agent 已连上键盘、或正在交还蓝牙的过渡期，任一满足即视为设备已连接。
@@ -2863,29 +2881,30 @@ struct AhaKeyStudioView: View {
         monitorAgentReconnect()
     }
 
-    // 返回键盘控制后每 2s 轮询一次 Agent BLE 状态（等待异步 socket 查询完成后再读值），
-    // 最多等待 20s；超时后尝试重启 Agent。过渡期结束时清除 isTransitioningToKeyboardControl。
     private func monitorAgentReconnect() {
+        let id = UUID()
+        agentReconnectMonitorID = id
         Task { @MainActor in
-            for i in 0..<10 {
-                // 第一次等短些，让 Agent 有时间启动
-                let waitMs: UInt64 = i == 0 ? 1_500_000_000 : 2_000_000_000
-                try? await Task.sleep(nanoseconds: waitMs)
-                agentManager.refresh()
-                // 等待 refresh() 内部的异步 socket 查询写回主线程（最多 2.5s timeout）
-                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            for i in 0..<40 {
+                guard agentReconnectMonitorID == id else { return }
+                try? await Task.sleep(nanoseconds: UInt64(i == 0 ? 200 : 500) * 1_000_000)
+                agentManager.refreshBLEConnectionStatus(shouldQuery: true)
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard agentReconnectMonitorID == id else { return }
                 if agentManager.isAgentBLEConnected {
                     syncStatusMessage = NSLocalizedString("已返回键盘控制，Agent 将接管蓝牙。", comment: "")
                     isTransitioningToKeyboardControl = false
+                    agentReconnectMonitorID = nil
                     return
                 }
-                // 约 10s 后 Agent 仍未连上，尝试重启
-                if i == 2, !agentManager.isAgentBLEConnected {
+                if i == 16 {
                     agentManager.start()
                 }
             }
-            syncStatusMessage = NSLocalizedString("已返回键盘控制，Agent 将接管蓝牙。", comment: "")
+            guard agentReconnectMonitorID == id else { return }
+            syncStatusMessage = NSLocalizedString("Agent 尚未连接键盘，请检查后台状态。", comment: "")
             isTransitioningToKeyboardControl = false
+            agentReconnectMonitorID = nil
         }
     }
 

@@ -42,6 +42,8 @@ final class StudioInspectorSession: ObservableObject {
     private let timeout: Duration
     private let workspaceDeviceID: String?
     private var activeLease: UInt64?
+    private var activeOperationID: UUID?
+    private var activeRelease: ((UInt64) -> Void)?
 
     init(access: Access, timeout: Duration = .seconds(15), workspaceDeviceID: String? = nil) {
         self.access = access
@@ -72,24 +74,29 @@ final class StudioInspectorSession: ObservableObject {
                                operation: (Context) async throws -> Value) async throws -> Value {
         guard !isBusy else { throw Failure.busy }
         try Task.checkCancellation()
+        let operationID = UUID()
+        activeOperationID = operationID
         isBusy = true
-        defer { isBusy = false }
-        let lease = try access.begin()
-        activeLease = lease
-        // Check ownership before releasing: an old finally must not change a
-        // user's newer App/Agent choice, even if it selected App again.
+        var lease: UInt64?
         defer {
-            if access.isCurrent(lease) {
-                (backgroundRead ? access.releasePreservingOwner ?? access.release : access.release)(lease)
+            if activeOperationID == operationID {
+                if let lease, access.isCurrent(lease) { activeRelease?(lease) }
+                activeLease = nil
+                activeRelease = nil
+                activeOperationID = nil
+                isBusy = false
             }
-            activeLease = nil
         }
+        let acquiredLease = try access.begin()
+        lease = acquiredLease
+        activeLease = acquiredLease
+        activeRelease = backgroundRead ? access.releasePreservingOwner ?? access.release : access.release
         if !backgroundRead { try await access.prepare() }
-        guard access.isCurrent(lease) else { throw Failure.ownershipChanged }
+        guard access.isCurrent(acquiredLease) else { throw Failure.ownershipChanged }
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while true {
             try Task.checkCancellation()
-            guard access.isCurrent(lease) else { throw Failure.ownershipChanged }
+            guard access.isCurrent(acquiredLease) else { throw Failure.ownershipChanged }
             if access.isReady() { break }
             guard ContinuousClock.now < deadline else { throw Failure.connectionTimeout }
             try await access.pause()
@@ -107,6 +114,15 @@ final class StudioInspectorSession: ObservableObject {
         // after its fresh snapshot has been validated on the same connection.
         if hasEditingScope, rebindEditingDeviceAfterRead { editingDeviceID = context.deviceID }
         return result
+    }
+
+    func cancelCurrentOperation() {
+        let lease = activeLease, release = activeRelease
+        activeLease = nil
+        activeRelease = nil
+        activeOperationID = nil
+        isBusy = false
+        if let lease, access.isCurrent(lease) { release?(lease) }
     }
 
     /// Recheck after an awaited read and before starting the next device command.
