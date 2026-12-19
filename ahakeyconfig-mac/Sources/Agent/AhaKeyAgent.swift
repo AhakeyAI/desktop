@@ -1,6 +1,7 @@
 import AhaKeyConfigShared
 import CoreBluetooth
 import AppKit
+import Darwin
 import Foundation
 import os.log
 
@@ -31,6 +32,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     private var lastUUID: UUID?
     private var timedOutKnownUUID: UUID?
     private var connectionAttempt = BLEConnectionAttemptGuard()
+    private let pairingDirectory = MacPairingDirectory()
     private var connectionDeadline: DispatchWorkItem?
     private let serviceUUID = CBUUID(string: "7340")
     private let deviceInfoServiceUUID = CBUUID(string: "180A")
@@ -820,7 +822,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
                 out.append(0x0A) // \n 作为消息边界
                 _ = out.withUnsafeBytes { ptr -> Int in
                     guard let base = ptr.baseAddress else { return -1 }
-                    return write(fd, base, ptr.count)
+                    return Darwin.write(fd, base, ptr.count)
                 }
             }
             close(fd)
@@ -990,11 +992,14 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
                 self.stopConnectedPeripheralPolling()
                 return
             }
-            guard let p = self.systemConnectedAhaKeyPeripheral() else { return }
+            guard let p = self.systemConnectedAhaKeyPeripheral() else {
+                self.pairingDirectory.observeConnectedDevices()
+                return
+            }
             self.central.stopScan()
             self.stopConnectedPeripheralPolling()
             self.emit("系统已连接: \(p.name ?? "?")")
-            self.beginPeripheralConnection(p)
+            self.beginPeripheralConnection(p, systemConnected: true)
         }
         connectedPeripheralPollTimer = timer
         timer.resume()
@@ -1006,16 +1011,37 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     private func connectAutomatically() {
+        if connectionAttempt.requiresManualRetry, let lastUUID,
+           pairingDirectory.status(for: lastUUID) == .paired {
+            connectionAttempt.resumeAfterVerifiedConnection()
+        }
         guard central.state == .poweredOn, connectionAttempt.mayBegin else { return }
+        if let lastUUID {
+            switch pairingDirectory.status(for: lastUUID) {
+            case .forgotten:
+                pairingDirectory.pause(lastUUID)
+                connectionAttempt.pauseForPairing()
+            case .manualRequired:
+                connectionAttempt.pauseForPairing()
+            case .paired, .unknown:
+                break
+            }
+            guard connectionAttempt.mayBegin else {
+                central.stopScan()
+                stopConnectedPeripheralPolling()
+                return
+            }
+        }
         guard acquireConnectionLock() else { return }
         // Prefer the only live HID/config device to a cached, disconnected UUID.
         if let p = systemConnectedAhaKeyPeripheral() {
             stopConnectedPeripheralPolling()
             emit("系统已连接: \(p.name ?? "?")")
-            beginPeripheralConnection(p)
+            beginPeripheralConnection(p, systemConnected: true)
             return
         }
 
+        pairingDirectory.observeConnectedDevices()
         if let uuid = lastUUID, uuid != timedOutKnownUUID,
            let p = central.retrievePeripherals(withIdentifiers: [uuid]).first {
             stopConnectedPeripheralPolling()
@@ -1032,11 +1058,21 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         startConnectedPeripheralPolling()
     }
 
-    private func beginPeripheralConnection(_ target: CBPeripheral) {
+    private func beginPeripheralConnection(_ target: CBPeripheral, systemConnected: Bool = false) {
+        guard connectionLock.holdsLock else { return }
+        guard pairingDirectory.allowsAutomaticConnection(to: target.identifier, systemConnected: systemConnected) else {
+            if pairingDirectory.status(for: target.identifier) == .manualRequired {
+                connectionAttempt.pauseForPairing()
+                central.stopScan()
+                stopConnectedPeripheralPolling()
+            } else {
+                startConnectedPeripheralPolling()
+            }
+            return
+        }
         stopConnectedPeripheralPolling()
-        guard connectionLock.holdsLock,
-              let ticket = connectionAttempt.begin(target: target.identifier,
-                  retryAutomatically: lastUUID == target.identifier) else { return }
+        guard let ticket = connectionAttempt.begin(target: target.identifier,
+                  retryAutomatically: true) else { return }
         peripheral = target
         target.delegate = self
         central.connect(target, options: nil)
@@ -1123,6 +1159,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
             central.cancelPeripheralConnection(peripheral)
             return
         }
+        pairingDirectory.observeConnectedTarget(peripheral.identifier)
         connectionDeadline?.cancel()
         connectionDeadline = nil
         connectionGeneration &+= 1
@@ -1141,10 +1178,29 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         peripheral.discoverServices([serviceUUID])
     }
 
+    @discardableResult
+    private func pauseForPairingFailure(_ target: CBPeripheral, error: Error?) -> Bool {
+        guard BLEPairingFailure.isPairingLoss(error) else { return false }
+        pairingDirectory.pause(target.identifier)
+        connectionAttempt.pauseForPairing()
+        connectionDeadline?.cancel()
+        connectionDeadline = nil
+        lockRetryItem?.cancel()
+        lockRetryItem = nil
+        pendingStateReset?.cancel()
+        pendingStateReset = nil
+        central.stopScan()
+        stopConnectedPeripheralPolling()
+        central.cancelPeripheralConnection(target)
+        emit(NSLocalizedString("配对信息已失效，已取消连接并暂停自动重试；请手动重新配对。", comment: ""))
+        return true
+    }
+
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         guard self.peripheral === peripheral else { return }
         connectionDeadline?.cancel()
         connectionDeadline = nil
+        pauseForPairingFailure(peripheral, error: error)
         connectionAttempt.ended(target: peripheral.identifier)
         invalidateBLEConnection()
         guard !connectionAttempt.requiresManualRetry else {
@@ -1161,6 +1217,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
         guard self.peripheral === peripheral else { return }
         connectionDeadline?.cancel()
         connectionDeadline = nil
+        pauseForPairingFailure(peripheral, error: error)
         connectionAttempt.ended(target: peripheral.identifier)
         invalidateBLEConnection()
         emit("连接失败: \(error?.localizedDescription ?? "未知")")
@@ -1247,6 +1304,7 @@ final class AhaKeyAgent: NSObject, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     private func handleDeviceStatus(_ status: AgentDeviceStatus) {
+        if let peripheral { pairingDirectory.markVerified(peripheral.identifier) }
         if let connectionSessionID, let peripheral {
             _ = LastConfirmedDeviceStore.record(ConfirmedDeviceSnapshot(
                 sessionID: connectionSessionID, deviceUUID: peripheral.identifier, deviceName: peripheral.name,

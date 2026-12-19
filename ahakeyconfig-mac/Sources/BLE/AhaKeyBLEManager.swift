@@ -391,6 +391,8 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     private var readinessDeadlineTask: Task<Void, Never>?
     private var automaticConnectionYieldUntil: TimeInterval?
     private var connectionAttempt = BLEConnectionAttemptGuard()
+    private let pairingDirectory = MacPairingDirectory()
+    private var manualConnectPending = false
     private var connectionDeadlineTask: Task<Void, Never>?
     /// 为 true 时，本 App 不扫描、不连接、不响应掉线/轮询重连（物理键盘由 `ahakeyconfig-agent` 占用时由 AgentManager 置位）
     private var suppressAutomaticConnection = false
@@ -567,6 +569,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     func userInitiatedConnect() {
         automaticConnectionYieldUntil = nil
         guard !awaitingPeripheralDisconnect, connectionAttempt.resumeByUser() else { return }
+        manualConnectPending = true
         ensureCentralManager()
         setSuppressedForAgentOwningKeyboard(false)
         connectAutomatically()
@@ -667,17 +670,19 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
                 appendLog(String(format: NSLocalizedString("设备已被系统/语音链路连接但未广播配置服务，主动接管 0x7340: %@", comment: ""), existing.name ?? "?"))
                 linkDiagnostic = .systemConnectedNoConfigLink
             }
-            beginPeripheralConnection(existing)
+            guard beginPeripheralConnection(existing, systemConnected: true) else { return }
             bleConnectionStatus = NSLocalizedString("连接中…", comment: "")
             return
         }
+
+        pairingDirectory.observeConnectedDevices()
 
         // 2. 无明确的活动设备时，用上次连接的 UUID 直连。
         if let uuid = lastPeripheralUUID, uuid != timedOutKnownPeripheralUUID {
             let known = central?.retrievePeripherals(withIdentifiers: [uuid]) ?? []
             if let p = known.first {
                 appendLog(String(format: NSLocalizedString("用已知 UUID 直连: %@", comment: ""), p.name ?? uuid.uuidString))
-                beginPeripheralConnection(p)
+                guard beginPeripheralConnection(p) else { return }
                 bleConnectionStatus = NSLocalizedString("连接中…", comment: "")
                 linkDiagnostic = .connecting
                 return
@@ -704,12 +709,26 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         if suppressAutomaticConnection { connectionLock.release() }
     }
 
-    private func beginPeripheralConnection(_ target: CBPeripheral) {
+    @discardableResult
+    private func beginPeripheralConnection(_ target: CBPeripheral, systemConnected: Bool = false) -> Bool {
         guard ConnectionYieldPolicy.shouldAttempt(now: Date().timeIntervalSince1970,
-            yieldUntil: automaticConnectionYieldUntil) else { return }
+            yieldUntil: automaticConnectionYieldUntil) else { return false }
+        let userAuthorized = manualConnectPending
+        if !userAuthorized, !pairingDirectory.allowsAutomaticConnection(to: target.identifier, systemConnected: systemConnected) {
+            linkDiagnostic = .pairingRequired
+            if pairingDirectory.status(for: target.identifier) == .manualRequired {
+                connectionAttempt.pauseForPairing()
+                central?.stopScan()
+                isScanning = false
+                autoReconnectTimer?.invalidate()
+                autoReconnectTimer = nil
+            }
+            return false
+        }
         guard acceptsConnectionCallbacks, !awaitingPeripheralDisconnect,
               let ticket = connectionAttempt.begin(target: target.identifier,
-                  retryAutomatically: lastPeripheralUUID == target.identifier) else { return }
+                  retryAutomatically: !userAuthorized) else { return false }
+        manualConnectPending = false
         peripheral = target
         selectFirmwarePreparationDevice(target.identifier)
         target.delegate = self
@@ -732,6 +751,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             }
             self.central?.cancelPeripheralConnection(target)
         }
+        return true
     }
 
     /// 用更宽的标准 service 集合在「系统已连接」外设里查找 AhaKey 设备——即使它已停止广播 0x7340。
@@ -2752,6 +2772,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
 
     private func markCoreStatusFresh() {
+        if let peripheral { pairingDirectory.markVerified(peripheral.identifier) }
         hasFreshCoreStatus = true
         coreFreshnessExpiryTask?.cancel()
         let sessionID = coreSessionID
@@ -3546,7 +3567,7 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
             self.reconnectBackoff.reset()
             self.central?.stopScan()
             self.isScanning = false
-            self.beginPeripheralConnection(peripheral)
+            guard self.beginPeripheralConnection(peripheral) else { return }
             self.bleConnectionStatus = NSLocalizedString("连接中…", comment: "")
         }
     }
@@ -3559,6 +3580,7 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
                 central.cancelPeripheralConnection(peripheral)
                 return
             }
+            self.pairingDirectory.observeConnectedTarget(peripheral.identifier)
             self.connectionDeadlineTask?.cancel()
             self.connectionDeadlineTask = nil
             self.resetCommandSession()
@@ -3588,15 +3610,37 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
         }
     }
 
+    @discardableResult
+    private func pauseForPairingFailure(_ target: CBPeripheral, error: Error?) -> Bool {
+        guard BLEPairingFailure.isPairingLoss(error) else { return false }
+        pairingDirectory.pause(target.identifier)
+        manualConnectPending = false
+        connectionAttempt.pauseForPairing()
+        connectionDeadlineTask?.cancel()
+        connectionDeadlineTask = nil
+        autoReconnectTimer?.invalidate()
+        autoReconnectTimer = nil
+        central?.stopScan()
+        central?.cancelPeripheralConnection(target)
+        linkDiagnostic = .pairingRequired
+        appendLog(NSLocalizedString("配对信息已失效，已取消连接并暂停自动重试；请手动重新配对。", comment: ""), isError: true)
+        return true
+    }
+
     nonisolated func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         Task { @MainActor in
             guard self.peripheral === peripheral else { return }
             self.connectionDeadlineTask?.cancel()
             self.connectionDeadlineTask = nil
+            let pairingLoss = self.pauseForPairingFailure(peripheral, error: error)
             self.connectionAttempt.ended(target: peripheral.identifier)
             self.invalidateConnectionState()
             self.awaitingPeripheralDisconnect = false
             if self.peripheral === peripheral { self.peripheral = nil }
+            if pairingLoss {
+                if self.suppressAutomaticConnection { self.connectionLock.release() }
+                return
+            }
             if self.suppressAutomaticConnection {
                 self.peripheral = nil
                 self.connectionLock.release()
@@ -3618,6 +3662,7 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
             guard self.peripheral === peripheral else { return }
             self.connectionDeadlineTask?.cancel()
             self.connectionDeadlineTask = nil
+            let pairingLoss = self.pauseForPairingFailure(peripheral, error: error)
             self.connectionAttempt.ended(target: peripheral.identifier)
             self.awaitingPeripheralDisconnect = false
             let dropped = self.writeQueue.count
@@ -3635,6 +3680,10 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
             self.peripheral = nil
             self.stopRSSIPolling()
             self.stopStatusPolling()
+            if pairingLoss {
+                if self.suppressAutomaticConnection { self.connectionLock.release() }
+                return
+            }
             if self.suppressAutomaticConnection { self.connectionLock.release() }
             else { self.startAutoReconnectPolling() }
             self.appendLog(String(format: NSLocalizedString("已断开: %@", comment: ""), error?.localizedDescription ?? NSLocalizedString("正常", comment: "")), category: .lifecycle)

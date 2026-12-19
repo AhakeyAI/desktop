@@ -338,6 +338,7 @@ struct AhaKeyStudioView: View {
             if !editing {
                 legacyComponentEditing = false; legacyWritePlan = nil
                 inspectorSession.endEditing()
+                finishEditingConfigurationIfNeeded()
                 refreshReconnectedKeys()
             }
         }
@@ -360,6 +361,7 @@ struct AhaKeyStudioView: View {
             reconnectKeyTask?.cancel()
             inlineKeyTask?.cancel()
             legacyComponentTask?.cancel()
+            finishEditingConfigurationIfNeeded()
         }
         .onChange(of: studioDraft) { newValue in
             AhaKeyStudioStore.save(newValue, scope: scope)
@@ -2845,6 +2847,11 @@ struct AhaKeyStudioView: View {
         withAnimation(.easeInOut(duration: 0.18)) {
             isEditingInspector = false
         }
+        returnToKeyboardControl()
+    }
+
+    private func finishEditingConfigurationIfNeeded() {
+        guard bleManager.isStudioEditingVisitActive else { return }
         returnToKeyboardControl()
     }
 
