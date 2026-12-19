@@ -3,17 +3,35 @@ import ApplicationServices
 import SwiftUI
 
 enum GuidedSystemPermission: String, CaseIterable, Identifiable {
-    case accessibility, inputMonitoring
+    case bluetooth, accessibility, inputMonitoring, dictation
     var id: String { rawValue }
     var title: String {
-        NSLocalizedString(self == .accessibility ? "辅助功能" : "输入监控", comment: "")
+        switch self {
+        case .bluetooth: return NSLocalizedString("蓝牙", comment: "")
+        case .accessibility: return NSLocalizedString("辅助功能", comment: "")
+        case .inputMonitoring: return NSLocalizedString("输入监控", comment: "")
+        case .dictation: return NSLocalizedString("听写", comment: "")
+        }
     }
     var settingsURL: URL {
-        URL(string: "x-apple.systempreferences:com.apple.preference.security?" +
-            (self == .accessibility ? "Privacy_Accessibility" : "Privacy_ListenEvent"))!
+        switch self {
+        case .bluetooth:
+            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")!
+        case .accessibility:
+            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+        case .inputMonitoring:
+            return URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
+        case .dictation:
+            return URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!
+        }
     }
     func granted(in snapshot: SystemPermissionSnapshot?) -> Bool {
-        self == .accessibility ? snapshot?.accessibility == true : snapshot?.inputMonitoring == true
+        switch self {
+        case .bluetooth: return snapshot?.bluetooth == .authorized
+        case .accessibility: return snapshot?.accessibility == true
+        case .inputMonitoring: return snapshot?.inputMonitoring == true
+        case .dictation: return false
+        }
     }
 }
 
@@ -43,6 +61,7 @@ private final class PermissionGuideVisibility: ObservableObject {
 final class PermissionSetupGuideController {
     static let shared = PermissionSetupGuideController()
     private var panel: NSPanel?
+    private var activeKind: GuidedSystemPermission?
     private var positionTimer: Timer?
     private var openedAt = Date.distantPast
     private var settingsWasVisible = false
@@ -50,6 +69,7 @@ final class PermissionSetupGuideController {
 
     func open(_ kind: GuidedSystemPermission) {
         close()
+        activeKind = kind
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 320, height: 82),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .floating
@@ -67,6 +87,8 @@ final class PermissionSetupGuideController {
         if !NSWorkspace.shared.open(kind.settingsURL) {
             NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/System Settings.app"))
         }
+        activateSystemSettings()
+        if kind == .dictation { scrollSettingsToDictation() }
         // Wait for the actual Settings window instead of placing over our app.
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updatePlacement() }
@@ -76,14 +98,65 @@ final class PermissionSetupGuideController {
         updatePlacement()
     }
 
+    func activateSystemSettings() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            let settings = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences").first
+            settings?.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        }
+    }
+
+    private func scrollSettingsToDictation() {
+        for delay in [0.6, 1.2, 1.8] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, activeKind == .dictation, AXIsProcessTrusted(),
+                      let settings = NSRunningApplication.runningApplications(
+                          withBundleIdentifier: "com.apple.systempreferences").first else { return }
+                let application = AXUIElementCreateApplication(settings.processIdentifier)
+                var rawWindows: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(application, kAXWindowsAttribute as CFString, &rawWindows) == .success,
+                      let windows = rawWindows as? [AXUIElement] else { return }
+                var scrollBars: [(AXUIElement, CGFloat)] = []
+                func walk(_ element: AXUIElement) {
+                    var role: CFTypeRef?
+                    AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+                    if (role as? String) == "AXScrollBar" {
+                        var position: CFTypeRef?
+                        if AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
+                           let position {
+                            var point = CGPoint.zero
+                            if AXValueGetValue(position as! AXValue, .cgPoint, &point) {
+                                scrollBars.append((element, point.x))
+                            }
+                        }
+                    }
+                    var children: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &children) == .success,
+                       let children = children as? [AXUIElement] {
+                        children.forEach(walk)
+                    }
+                }
+                windows.forEach(walk)
+                if let contentScrollBar = scrollBars.max(by: { $0.1 < $1.1 })?.0 {
+                    AXUIElementSetAttributeValue(contentScrollBar, kAXValueAttribute as CFString, 1.0 as CFNumber)
+                }
+            }
+        }
+    }
+
     private func updatePlacement() {
         guard let panel else { return }
+        if PermissionFlowCoordinator.shared.isRequestInFlight { return }
         let settingsApps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.systempreferences")
         guard let settings = settingsApps.first(where: { $0.isActive }) ?? settingsApps.first else {
             if visibility.active { visibility.active = false }
             if panel.isVisible { panel.orderOut(nil) }
             if settingsWasVisible || Date().timeIntervalSince(openedAt) > 5 { close() }
             return
+        }
+        if activeKind == .inputMonitoring,
+           let enabled = SystemSettingsInputMonitoringReader.readCurrentApplicationState(
+               appName: CurrentPermissionApplication.name) {
+            VoiceRelayService.shared.setInputMonitoringConfirmed(enabled)
         }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == settings.processIdentifier,
               !settings.isHidden else {
@@ -161,6 +234,7 @@ final class PermissionSetupGuideController {
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel = nil
+        activeKind = nil
     }
 }
 
@@ -169,18 +243,39 @@ private struct FloatingPermissionSetupGuide: View {
     @ObservedObject var visibility: PermissionGuideVisibility
     let close: () -> Void
     @ObservedObject private var probe = SystemPermissionProbe.shared
+    @ObservedObject private var voiceRelay = VoiceRelayService.shared
+    @ObservedObject private var nativeSpeech = NativeSpeechTranscriptionService.shared
+
+    private var isGranted: Bool {
+        if kind == .dictation { return nativeSpeech.dictationEnabled }
+        return kind == .inputMonitoring ? voiceRelay.inputMonitoringGranted : kind.granted(in: probe.latest)
+    }
+    private var needsConfirmation: Bool {
+        kind == .inputMonitoring && voiceRelay.inputMonitoringNeedsConfirmation
+    }
+    private var statusText: String {
+        if needsConfirmation { return NSLocalizedString("等待自动检测", comment: "") }
+        if kind == .bluetooth && isGranted { return NSLocalizedString("系统已开启，重启后生效", comment: "") }
+        return NSLocalizedString(isGranted ? "已开启" : "开启对应开关", comment: "")
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(nsImage: CurrentPermissionApplication.icon).resizable().frame(width: 38, height: 38)
-                .padding(5)
-                .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor,
-                    style: StrokeStyle(lineWidth: 1.5, dash: [4])))
-                .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
-                .accessibilityLabel(Text(NSLocalizedString("拖动当前应用图标添加权限", comment: "")))
+            if kind == .dictation {
+                Image(systemName: "mic").font(.system(size: 28, weight: .medium)).foregroundStyle(.blue)
+                    .frame(width: 48, height: 48)
+            } else {
+                Image(nsImage: CurrentPermissionApplication.icon).resizable().frame(width: 38, height: 38)
+                    .padding(5)
+                    .background(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor,
+                        style: StrokeStyle(lineWidth: 1.5, dash: [4])))
+                    .onDrag { NSItemProvider(object: Bundle.main.bundleURL as NSURL) }
+                    .accessibilityLabel(Text(NSLocalizedString("拖动当前应用图标添加权限", comment: "")))
+            }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(String(format: NSLocalizedString("拖入“%@”应用列表", comment: ""), kind.title))
+                    Text(kind == .dictation ? NSLocalizedString("在“听写”中开启开关", comment: "") :
+                        String(format: NSLocalizedString("拖入“%@”应用列表", comment: ""), kind.title))
                         .font(.caption.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 4)
                     Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
@@ -190,9 +285,8 @@ private struct FloatingPermissionSetupGuide: View {
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     .help(Bundle.main.bundlePath)
                 HStack(spacing: 10) {
-                    Label(NSLocalizedString(kind.granted(in: probe.latest) ? "已开启" : "开启对应开关", comment: ""),
-                        systemImage: kind.granted(in: probe.latest) ? "checkmark.circle.fill" : "arrow.up")
-                        .foregroundStyle(kind.granted(in: probe.latest) ? Color.green : Color.secondary)
+                    Label(statusText, systemImage: isGranted ? "checkmark.circle.fill" : "arrow.up")
+                        .foregroundStyle(isGranted ? Color.green : Color.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     Button {
@@ -200,10 +294,12 @@ private struct FloatingPermissionSetupGuide: View {
                     } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderedProminent).controlSize(.mini).disabled(probe.isChecking)
                         .help(NSLocalizedString("重新检查", comment: ""))
-                    Button {
-                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
-                    } label: { Image(systemName: "folder") }
-                        .buttonStyle(.plain).help(NSLocalizedString("在 Finder 中显示", comment: ""))
+                    if kind != .dictation {
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                        } label: { Image(systemName: "folder") }
+                            .buttonStyle(.plain).help(NSLocalizedString("在 Finder 中显示", comment: ""))
+                    }
                 }.font(.caption2)
             }
         }

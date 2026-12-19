@@ -1,13 +1,9 @@
-Status hook icons
-
-Claude, Codex, Copilot, OpenCode and Pi glyphs, and Cursor, Kimi, Antigravity,
-Cline and OpenClaw favicons, match Orca's AgentIcon catalog at revision
-75ea5027 of https://github.com/stablyai/orca. See Orca-LICENSE.txt.
-The icons identify the respective third-party products.
-
-Orca has no WorkBuddy entry. The WorkBuddy icon comes from the official
-macOS WorkBuddy application bundle.
-
-QwenWork and Doubao Work use the favicons from their product pages:
-https://qwenwork.cn/
-https://www.doubao.com/work
+Status Hook Icons Sources (All Color Variants)
+- claude, codex, copilot, workBuddy, antigravity, openClaw, deepSeekHarness, lobeHub:
+  @lobehub/icons-static-png (MIT) color PNGs (https://lobehub.com/icons)
+- kimi, cline, openCode, pi:
+  @lobehub/icons-static-svg (MIT) geometry with official brand color styling
+- cursor: official Cursor / Grok Build app icon
+- orca: official Orca app icon (see Orca-LICENSE.txt)
+- t3Code: official T3 Code brand mark
+- qwenWork, doubaoWork: official brand icons

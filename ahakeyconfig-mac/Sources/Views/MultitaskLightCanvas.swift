@@ -17,7 +17,7 @@ struct MultitaskLightCanvas: NSViewRepresentable {
             return value.snapshot.slots.enumerated().flatMap { slot, task -> [CGColor] in
                 let color: NSColor
                 switch task?.state {
-                case .running: color = .systemGreen
+                case .running: color = .systemBlue
                 case .waiting: color = .systemYellow
                 case .done: color = .systemRed
                 case nil: color = .black

@@ -107,7 +107,10 @@ struct StudioLightInspectorView: View {
             selectPreviewState(value)
             resetSelectionFeedback()
         }
-        .onDisappear { model.cancel(); presentation.cancelRead(); presentation.cancelWrite() }
+        .onDisappear {
+            if model.isReading || presentation.isReading { session.cancelCurrentOperation() }
+            model.cancel(); presentation.cancelRead(); presentation.cancelWrite()
+        }
     }
 
     private func readPresentation() {
@@ -183,7 +186,10 @@ struct StudioLightInspectorActions: View {
     var body: some View {
         Group {
             if busy {
-                Button("取消") { model.cancel(); presentation.cancelRead(); presentation.cancelWrite() }
+                Button("取消") {
+                    if model.isReading || presentation.isReading { session.cancelCurrentOperation() }
+                    model.cancel(); presentation.cancelRead(); presentation.cancelWrite()
+                }
             } else {
                 Button("停止") { model.run(target: target, ble: bleManager, session: session, preview: .stop) }
                     .help(NSLocalizedString("停止灯效预览", comment: ""))

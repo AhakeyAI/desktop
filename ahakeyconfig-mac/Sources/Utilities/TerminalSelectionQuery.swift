@@ -11,7 +11,7 @@ enum TerminalSelectionQuery {
         case iTerm = "com.googlecode.iterm2"
     }
     enum Failure: Error, Equatable { case invalidTarget, invalidDescriptor, authorizationRequired, noTTY, staleTarget }
-    private static let queue = DispatchQueue(label: "lab.jawa.ahakeyconfig.terminal-selection", qos: .utility)
+    private static let queue = DispatchQueue(label: "labs.aha.ahakeyconfig.terminal-selection", qos: .utility)
 
     static func readTTY(processID: Int32, provider: Provider) async throws -> String {
         try Task.checkCancellation()

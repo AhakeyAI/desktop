@@ -91,7 +91,7 @@ public struct WS3ForegroundUpdate: Equatable, Sendable {
 /// Main-queue owner shared by App and Agent. Native validation and process exit
 /// notifications revoke priority without modifying task timestamps or approvals.
 public final class WS3ForegroundReceiver {
-    public static let refreshNotification = Notification.Name("lab.jawa.ahakeyconfig.presentation-foreground-refresh")
+    public static let refreshNotification = Notification.Name("labs.aha.ahakeyconfig.presentation-foreground-refresh")
     private let context: () -> WS3ForegroundContext?
     private let apply: (WS3TerminalTaskIdentity?) -> Void
     private let originIsValid: (WS3ProcessInstance) -> Bool
@@ -105,7 +105,7 @@ public final class WS3ForegroundReceiver {
 
     public init(context: @escaping () -> WS3ForegroundContext?, apply: @escaping (WS3TerminalTaskIdentity?) -> Void,
         observeSystem: Bool = true,
-        originIsValid: @escaping (WS3ProcessInstance) -> Bool = { $0.isAlive && NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier == "lab.jawa.ahakeyconfig" },
+        originIsValid: @escaping (WS3ProcessInstance) -> Bool = { $0.isAlive && NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier == "labs.aha.ahakeyconfig" },
         focusIsValid: @escaping (WS3ForegroundUpdate.Focus) -> Bool = { focus in
             guard focus.application.isAlive, focus.terminal.isAlive(),
                   let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier == focus.application.pid else { return false }

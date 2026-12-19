@@ -28,7 +28,7 @@ extension StudioInspectorSession {
         }, deviceID: {
             bleManager.bleDeviceUUID
         }, release: { _ in
-            agentManager.setBluetoothConnectionOwner(.agentDaemon, bleManager: bleManager)
+            agentManager.setBluetoothConnectionOwner(originalOwner, bleManager: bleManager)
         }, pause: {
             // Bounded readiness observation only; no RPC, file scan or refresh.
             try await Task.sleep(for: .milliseconds(100))

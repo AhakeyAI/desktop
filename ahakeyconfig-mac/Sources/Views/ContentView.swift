@@ -1,9 +1,13 @@
 import AppKit
+import AVFoundation
+import Speech
 import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var bleManager: AhaKeyBLEManager
     @State private var lastIdentifiedDevice: String?
+    @State private var showsDiagnostics = false
+    @State private var diagnosticsWorkspaceIdentity = "unidentified"
     @StateObject private var voiceRelay = VoiceRelayService.shared
     @StateObject private var nativeSpeech = NativeSpeechTranscriptionService.shared
     @AppStorage(UnifiedOnboardingStorage.completedKey) private var unifiedOnboardingCompleted = false
@@ -41,26 +45,34 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
         }
-        .onChange(of: onboardingPermissionState.allPermissionsGranted) { allGranted in
-            if allGranted {
-                unifiedOnboardingCompleted = true
-                voiceRelay.showsPermissionOnboarding = false
-            } else if shouldShowUnifiedOnboarding {
-                voiceRelay.suppressPermissionOnboarding(for: 60)
-            }
-        }
     }
 
     @ViewBuilder
     private var mainWorkspace: some View {
         let scope = StudioDeviceScope(bleManager.deviceUUIDForDisplay ?? lastIdentifiedDevice)
+        let currentIdentity = scope.deviceID ?? "unidentified"
+        let presentedIdentity = showsDiagnostics ? diagnosticsWorkspaceIdentity : currentIdentity
         if #available(macOS 14.0, *) {
-            AhaKeyStudioView(bleManager: bleManager, scope: scope)
-                .id(scope.deviceID)
+            AhaKeyStudioView(bleManager: bleManager, scope: scope, showsDiagnostics: $showsDiagnostics)
+                .id(presentedIdentity)
                 .focusEffectDisabled()
+                .onAppear { diagnosticsWorkspaceIdentity = currentIdentity }
+                .onChange(of: currentIdentity) { identity in
+                    if !showsDiagnostics { diagnosticsWorkspaceIdentity = identity }
+                }
+                .onChange(of: showsDiagnostics) { presented in
+                    if presented { diagnosticsWorkspaceIdentity = currentIdentity }
+                }
         } else {
-            AhaKeyStudioView(bleManager: bleManager, scope: scope)
-                .id(scope.deviceID)
+            AhaKeyStudioView(bleManager: bleManager, scope: scope, showsDiagnostics: $showsDiagnostics)
+                .id(presentedIdentity)
+                .onAppear { diagnosticsWorkspaceIdentity = currentIdentity }
+                .onChange(of: currentIdentity) { identity in
+                    if !showsDiagnostics { diagnosticsWorkspaceIdentity = identity }
+                }
+                .onChange(of: showsDiagnostics) { presented in
+                    if presented { diagnosticsWorkspaceIdentity = currentIdentity }
+                }
         }
     }
 
@@ -68,10 +80,14 @@ struct ContentView: View {
         AhaKeyOnboardingPermissionState(
             bluetoothPermissionGranted: bleManager.bluetoothPermissionGranted,
             bluetoothPoweredOn: bleManager.bluetoothPoweredOn,
+            bluetoothSetupState: bleManager.bluetoothSetupState,
             inputMonitoringGranted: voiceRelay.inputMonitoringGranted,
+            inputMonitoringNeedsConfirmation: voiceRelay.inputMonitoringNeedsConfirmation,
             accessibilityGranted: voiceRelay.accessibilityGranted,
             microphoneGranted: nativeSpeech.microphoneGranted,
             speechRecognitionGranted: nativeSpeech.speechRecognitionGranted,
+            microphoneAuthorizationNeedsRestart: nativeSpeech.microphoneAuthorizationNeedsRestart,
+            speechAuthorizationNeedsRestart: nativeSpeech.speechAuthorizationNeedsRestart,
             siriEnabled: nativeSpeech.siriEnabled,
             dictationEnabled: nativeSpeech.dictationEnabled,
             voiceSummary: voiceRelay.statusMessage,
@@ -100,12 +116,14 @@ struct ContentView: View {
             },
             requestPermission: { kind in
                 voiceRelay.suppressPermissionOnboarding()
-                requestSingleSystemPermission(
-                    kind,
-                    bleManager: bleManager,
-                    voiceRelay: voiceRelay,
-                    nativeSpeech: nativeSpeech
-                )
+                Task { @MainActor in
+                    await requestSingleSystemPermission(
+                        kind,
+                        bleManager: bleManager,
+                        voiceRelay: voiceRelay,
+                        nativeSpeech: nativeSpeech
+                    )
+                }
             },
             recheckPermissions: {
                 voiceRelay.suppressPermissionOnboarding()
@@ -133,47 +151,57 @@ func requestSingleSystemPermission(
     bleManager: AhaKeyBLEManager,
     voiceRelay: VoiceRelayService,
     nativeSpeech: NativeSpeechTranscriptionService
-) {
+) async {
     voiceRelay.suppressPermissionOnboarding(for: 60)
+    let request = PermissionFlowCoordinator.shared.begin(kind)
+    defer { PermissionFlowCoordinator.shared.end(request) }
 
     switch kind {
     case .bluetooth:
         if bleManager.bluetoothAuthorizationDeniedOrRestricted {
             openOnboardingPermissionSettings(.bluetooth)
         } else {
-            bleManager.userInitiatedConnect()
+            await bleManager.requestBluetoothAuthorization()
+            if bleManager.bluetoothPermissionGranted {
+                openOnboardingPermissionSettings(.bluetooth, bluetoothState: .ready)
+            } else if bleManager.bluetoothAuthorizationDeniedOrRestricted {
+                openOnboardingPermissionSettings(.bluetooth)
+            }
         }
     case .inputMonitoring:
+        voiceRelay.requestInputMonitoringPermission()
         PermissionSetupGuideController.shared.open(.inputMonitoring)
     case .accessibility:
+        voiceRelay.requestAccessibilityPermission()
         PermissionSetupGuideController.shared.open(.accessibility)
     case .microphone:
-        nativeSpeech.requestMicrophonePermission()
+        await nativeSpeech.requestMicrophonePermission()
+        if nativeSpeech.microphoneGranted {
+            openOnboardingPermissionSettings(.microphone)
+        }
     case .speechRecognition:
-        nativeSpeech.requestSpeechRecognitionPermission()
-    case .siri, .dictation:
+        await nativeSpeech.requestSpeechRecognitionPermission()
+        if nativeSpeech.speechRecognitionGranted {
+            openOnboardingPermissionSettings(.speechRecognition)
+        }
+    case .siri:
         openOnboardingPermissionSettings(kind)
+    case .dictation:
+        voiceRelay.requestDictationPermission()
     }
-    // The shared monitor continues checking while Settings or a system prompt
-    // owns focus. Both panels use exactly the same post-request refresh path.
     PermissionPanelRefresh.refresh(ble: bleManager, voice: voiceRelay, speech: nativeSpeech)
-
 }
 
 @MainActor
 private func requestOnboardingPermissionsThenOpenPrivacySettingsIfNeeded(
     bleManager: AhaKeyBLEManager,
     voiceRelay: VoiceRelayService,
-    nativeSpeech: NativeSpeechTranscriptionService,
-    delay: TimeInterval = 0.45
+    nativeSpeech: NativeSpeechTranscriptionService
 ) {
-    bleManager.refreshBluetoothAuthorization()
-    voiceRelay.suppressPermissionOnboarding()
-    voiceRelay.refreshPermissions(requestIfNeeded: true)
-    nativeSpeech.refreshPermissions(requestIfNeeded: true)
-    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-        voiceRelay.suppressPermissionOnboarding()
-        bleManager.refreshBluetoothAuthorization()
+    Task { @MainActor in
+        await requestSingleSystemPermission(.bluetooth, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
+        await requestSingleSystemPermission(.microphone, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
+        await requestSingleSystemPermission(.speechRecognition, bleManager: bleManager, voiceRelay: voiceRelay, nativeSpeech: nativeSpeech)
         openFirstMissingOnboardingPermissionSettings(
             bleManager: bleManager,
             voiceRelay: voiceRelay,
@@ -188,34 +216,54 @@ private func openFirstMissingOnboardingPermissionSettings(
     voiceRelay: VoiceRelayService,
     nativeSpeech: NativeSpeechTranscriptionService
 ) {
-    if !bleManager.bluetoothPermissionGranted || !bleManager.bluetoothPoweredOn {
-        if openFirstAvailableOnboardingSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth"]) { return }
+    let bluetoothState = bleManager.bluetoothSetupState
+    if bluetoothState == .permissionNeeded || bluetoothState == .powerOff {
+        openOnboardingPermissionSettings(.bluetooth, bluetoothState: bluetoothState)
+        return
     }
     if !voiceRelay.inputMonitoringGranted {
-        if openFirstAvailableOnboardingSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"]) { return }
+        openOnboardingPermissionSettings(.inputMonitoring)
+        return
     }
     if !voiceRelay.accessibilityGranted {
-        if openFirstAvailableOnboardingSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]) { return }
+        openOnboardingPermissionSettings(.accessibility)
+        return
     }
-    if !nativeSpeech.microphoneGranted {
-        if openFirstAvailableOnboardingSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"]) { return }
+    if !nativeSpeech.microphoneGranted && MicrophonePermissionPolicy.currentStatus() != .notDetermined {
+        openOnboardingPermissionSettings(.microphone)
+        return
     }
-    if !nativeSpeech.speechRecognitionGranted {
-        if openFirstAvailableOnboardingSystemSettingsURL(["x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition"]) { return }
-    }
-    if !nativeSpeech.siriEnabled {
-        if openFirstAvailableOnboardingSystemSettingsURL(["x-apple.systempreferences:com.apple.Siri-Settings.extension"]) { return }
+    if !nativeSpeech.speechRecognitionGranted && SFSpeechRecognizer.authorizationStatus() != .notDetermined {
+        openOnboardingPermissionSettings(.speechRecognition)
+        return
     }
     if !nativeSpeech.dictationEnabled {
-        if openFirstAvailableOnboardingSystemSettingsURL(["x-apple.systempreferences:com.apple.Keyboard-Settings.extension"]) { return }
+        openOnboardingPermissionSettings(.dictation)
+        return
     }
     openCombinedOnboardingPrivacySettingsURL()
 }
 
 @MainActor
-private func openOnboardingPermissionSettings(_ kind: AhaKeyOnboardingPermissionKind) {
+func openOnboardingPermissionSettings(_ kind: AhaKeyOnboardingPermissionKind,
+                                      bluetoothState: BluetoothSetupState? = nil) {
+    if kind == .bluetooth {
+        if bluetoothState == .powerOff || bluetoothState == .ready {
+            PermissionSetupGuideController.shared.close()
+            let settings = bluetoothState == .powerOff
+                ? "x-apple.systempreferences:com.apple.BluetoothSettings"
+                : "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth"
+            if openFirstAvailableOnboardingSystemSettingsURL([settings]) {
+                PermissionSetupGuideController.shared.activateSystemSettings()
+            }
+        } else {
+            PermissionSetupGuideController.shared.open(.bluetooth)
+        }
+        return
+    }
     if kind == .accessibility { PermissionSetupGuideController.shared.open(.accessibility); return }
     if kind == .inputMonitoring { PermissionSetupGuideController.shared.open(.inputMonitoring); return }
+    if kind == .dictation { PermissionSetupGuideController.shared.open(.dictation); return }
     let candidates: [String]
     switch kind {
     case .bluetooth:
@@ -248,7 +296,6 @@ private func openCombinedOnboardingPrivacySettingsURL() {
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
         "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition",
-        "x-apple.systempreferences:com.apple.Siri-Settings.extension",
         "x-apple.systempreferences:com.apple.Keyboard-Settings.extension",
         "x-apple.systempreferences:com.apple.preference.security?Privacy",
     ]
@@ -278,6 +325,7 @@ private func openFirstAvailableOnboardingSystemSettingsURL(_ candidates: [String
     for candidate in candidates {
         guard let url = URL(string: candidate) else { continue }
         if NSWorkspace.shared.open(url) {
+            PermissionSetupGuideController.shared.activateSystemSettings()
             return true
         }
     }

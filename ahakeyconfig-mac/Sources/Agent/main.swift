@@ -1,4 +1,5 @@
 import AhaKeyConfigShared
+import CoreBluetooth
 import Foundation
 
 // ahakeyconfig-agent
@@ -11,6 +12,11 @@ import Foundation
 //      内部通过 Unix socket 联系常驻 daemon，并按需向 stdout 输出 Claude 决策 JSON。
 
 let args = CommandLine.arguments
+
+if args.dropFirst().elementsEqual(["--bluetooth-authorization"]) {
+    print(CBCentralManager.authorization.rawValue)
+    exit(EXIT_SUCCESS)
+}
 
 if args.dropFirst().elementsEqual(["hook", HookEntrySelfCheck.argument]) {
     let report = try JSONEncoder().encode(HookEntrySelfCheck.current)

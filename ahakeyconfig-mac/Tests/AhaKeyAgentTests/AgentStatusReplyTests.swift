@@ -78,11 +78,28 @@ final class AgentStatusReplyTests: XCTestCase {
         let custom = SideSwitchReadback(physicalState: 0, positions: [.init(bindType: 3, action: Data([0x73, 0x28])), .init(bindType: 1, action: Data())])
         let reply = AhaKeyAgent.approvalReply(physicalAuto, profile: profile, binding: custom, fresh: true)
         XCTAssertEqual(reply["physicalSwitchState"] as? Int, 0)
+        XCTAssertTrue(reply["switchState"] is NSNull)
+        XCTAssertEqual(reply["approvalAutoVerified"] as? Bool, false)
+        XCTAssertEqual(reply["approvalProofComplete"] as? Bool, true)
+        let unavailable = AhaKeyAgent.approvalReply(nil, profile: nil, binding: nil, fresh: false)
+        XCTAssertTrue(unavailable["switchState"] is NSNull)
+        XCTAssertTrue(unavailable["physicalSwitchState"] is NSNull)
+        XCTAssertEqual(unavailable["approvalAutoVerified"] as? Bool, false)
+        XCTAssertEqual(unavailable["approvalProofComplete"] as? Bool, false)
+    }
+
+    func testOnlyVerifiedManualBindingReportsManualSwitchState() {
+        let manual = AgentDeviceStatus(
+            battery: 62, signal: 0, firmwareMain: 1, firmwareSub: 0,
+            workMode: 0, lightMode: 16, switchState: 1
+        )
+        let reply = AhaKeyAgent.approvalReply(
+            manual, profile: .legacyAfterStatusReadback(), binding: nil, fresh: true
+        )
         XCTAssertEqual(reply["switchState"] as? Int, 1)
         XCTAssertEqual(reply["approvalAutoVerified"] as? Bool, false)
-        let unavailable = AhaKeyAgent.approvalReply(nil, profile: nil, binding: nil, fresh: false)
-        XCTAssertEqual(unavailable["switchState"] as? Int, 1)
-        XCTAssertTrue(unavailable["physicalSwitchState"] is NSNull)
+        XCTAssertEqual(reply["approvalProofComplete"] as? Bool, true)
+        XCTAssertNil(CursorHookHandler.standardOutput(for: reply["switchState"] as? Int))
     }
     private let physicalAuto = AgentDeviceStatus(
         battery: 62, signal: 0, firmwareMain: 1, firmwareSub: 0,

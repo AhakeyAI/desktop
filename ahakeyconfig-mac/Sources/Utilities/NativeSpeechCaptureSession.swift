@@ -1,4 +1,5 @@
 import AVFoundation
+import AhaKeyAudioTapGuard
 import Foundation
 import Speech
 
@@ -18,7 +19,7 @@ extension NativeSpeechCapturing {
 /// AVAudioEngine cold-start and teardown may block for Bluetooth microphones.
 /// All audio objects belong to this queue, never the UI/event-delivery thread.
 final class NativeSpeechCaptureSession: NativeSpeechCapturing, @unchecked Sendable {
-    private static let queue = DispatchQueue(label: "lab.jawa.ahakeyconfig.speech-audio", qos: .userInitiated)
+    private static let queue = DispatchQueue(label: "labs.aha.ahakeyconfig.speech-audio", qos: .userInitiated)
     private let cancellationLock = NSLock()
     private var cancelled = false
     private var engine: AVAudioEngine?
@@ -53,15 +54,22 @@ final class NativeSpeechCaptureSession: NativeSpeechCapturing, @unchecked Sendab
                     let format = input.outputFormat(forBus: 0)
                     guard format.sampleRate > 0, format.channelCount > 0 else { throw StartError.microphoneUnavailable }
                     try self.checkCancellation()
-                    input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }
+                    var tapError: NSError?
+                    guard AhaKeyInstallAudioTap(input, format, { buffer, _ in request.append(buffer) }, &tapError) else {
+                        throw tapError ?? StartError.microphoneUnavailable
+                    }
                     self.tapInstalled = true
                     engine.prepare()
-                    try self.checkCancellation()
-                    try engine.start()
                     try self.checkCancellation()
                     self.task = recognizer.recognitionTask(with: request) { result, error in
                         onRecognition(.capture(result, error: error))
                     }
+                    try self.checkCancellation()
+                    try engine.start()
+                    // Keep collecting while the recognizer warms up; the UI only
+                    // reports recording after this startup window has completed.
+                    Thread.sleep(forTimeInterval: 0.35)
+                    try self.checkCancellation()
                     continuation.resume(returning: recognizer.locale.identifier)
                 } catch {
                     self.cleanup()

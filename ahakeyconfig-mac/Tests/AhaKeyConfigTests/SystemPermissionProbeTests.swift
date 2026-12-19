@@ -95,6 +95,20 @@ final class SystemPermissionProbeTests: XCTestCase {
         XCTAssertEqual(publications, 1, "A real permission change is published once")
         withExtendedLifetime(subscription) {}
     }
+    func testSettingsToggleCanConfirmGrantWithoutAnAdditionalPermissionRequest() {
+        XCTAssertTrue(PermissionGrantEvidence.isGranted(system: false, settings: true))
+        XCTAssertTrue(PermissionGrantEvidence.isGranted(system: true, settings: nil))
+        XCTAssertFalse(PermissionGrantEvidence.isGranted(system: false, settings: false))
+        XCTAssertFalse(PermissionGrantEvidence.isGranted(system: false, settings: nil))
+    }
+
+    func testSettingsPanesDoNotShareTheirToggleEvidence() {
+        XCTAssertTrue(SystemSettingsPermissionKind.inputMonitoring.windowTitles.contains("输入监控"))
+        XCTAssertFalse(SystemSettingsPermissionKind.inputMonitoring.windowTitles.contains("辅助功能"))
+        XCTAssertTrue(SystemSettingsPermissionKind.accessibility.windowTitles.contains("辅助功能"))
+        XCTAssertFalse(SystemSettingsPermissionKind.accessibility.windowTitles.contains("输入监控"))
+    }
+
     private func snapshot() -> SystemPermissionSnapshot {
         .init(nonce: "request", executablePath: "/Applications/Current.app/Contents/MacOS/AhaKeyConfig",
               bundleIdentifier: "test.current", microphone: .authorized, bluetooth: .authorized,

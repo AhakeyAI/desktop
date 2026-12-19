@@ -4,12 +4,45 @@ import ApplicationServices
 import Foundation
 import Speech
 
+enum MicrophonePermissionAction {
+    case request, openSettings, refresh
+}
+
+struct MicrophonePermissionPolicy {
+    static func currentStatus() -> AVAuthorizationStatus {
+        if #available(macOS 14.0, *) {
+            switch AVAudioApplication.shared.recordPermission {
+            case .granted: return .authorized
+            case .denied: return .denied
+            case .undetermined: return .notDetermined
+            @unknown default: return .notDetermined
+            }
+        }
+        return AVCaptureDevice.authorizationStatus(for: .audio)
+    }
+
+    static func action(for status: AVAuthorizationStatus) -> MicrophonePermissionAction {
+        switch status {
+        case .notDetermined: return .request
+        case .denied, .restricted: return .openSettings
+        case .authorized: return .refresh
+        @unknown default: return .openSettings
+        }
+    }
+
+    static func shouldOpenSettingsAfterRequest(status: AVAuthorizationStatus) -> Bool {
+        action(for: status) == .openSettings
+    }
+}
+
 @MainActor
 final class NativeSpeechTranscriptionService: ObservableObject {
     static let shared = NativeSpeechTranscriptionService()
 
     @Published private(set) var microphoneGranted = false
     @Published private(set) var speechRecognitionGranted = false
+    @Published private(set) var microphoneAuthorizationNeedsRestart = false
+    @Published private(set) var speechAuthorizationNeedsRestart = false
     @Published private(set) var siriEnabled = false
     @Published private(set) var dictationEnabled = false
     @Published private(set) var isRecording = false
@@ -18,7 +51,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     @Published private(set) var transcriptPreview = ""
     @Published private(set) var lastCommittedText = ""
     @Published private(set) var deferredTranscripts: [DeferredVoiceTranscript] = []
-    @Published private(set) var lastPermissionCheckSummary = NSLocalizedString("尚未检查麦克风、语音转写与 Siri 权限。", comment: "")
+    @Published private(set) var lastPermissionCheckSummary = NSLocalizedString("尚未检查麦克风、语音转写与听写权限。", comment: "")
 
     // MARK: 录音触发方式配置
     /// 短按（切换式）：录音结束后是否调用 AhaType 整理
@@ -69,6 +102,9 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     }
     private var startupTask: Task<Void, Never>?
     private let permissionStatusRefresh: @MainActor () async -> Void
+    private let microphoneAuthorizationStatus: () -> AVAuthorizationStatus
+    private let speechAuthorizationStatus: () -> SFSpeechRecognizerAuthorizationStatus
+    private let microphoneAccessRequest: (@escaping () -> Void) -> Void
     private let captureFactory: () -> NativeSpeechCapturing
     private let authorizationCheck: (() -> Bool)?
     private let hudHandler: ((VoiceStatusHUDState, TimeInterval?) -> Void)?
@@ -86,8 +122,14 @@ final class NativeSpeechTranscriptionService: ObservableObject {
          textInjector: ((String) -> Bool)? = nil,
          permissionStatusRefresh: @escaping @MainActor () async -> Void = {
              _ = await SystemPermissionProbe.shared.refresh(force: true, afterPendingRead: true)
-         }) {
+         },
+         microphoneAuthorizationStatus: @escaping () -> AVAuthorizationStatus = { MicrophonePermissionPolicy.currentStatus() },
+         speechAuthorizationStatus: @escaping () -> SFSpeechRecognizerAuthorizationStatus = { SFSpeechRecognizer.authorizationStatus() },
+         microphoneAccessRequest: ((@escaping () -> Void) -> Void)? = nil) {
         self.permissionStatusRefresh = permissionStatusRefresh
+        self.microphoneAuthorizationStatus = microphoneAuthorizationStatus
+        self.speechAuthorizationStatus = speechAuthorizationStatus
+        self.microphoneAccessRequest = microphoneAccessRequest ?? Self.requestMicrophoneAccess
         self.captureFactory = captureFactory
         self.authorizationCheck = authorizationCheck
         self.hudHandler = hud
@@ -135,11 +177,13 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         // the preference cache before reading, including while the app is inactive.
         CFPreferencesAppSynchronize("com.apple.assistant.support" as CFString)
         CFPreferencesAppSynchronize("com.apple.HIToolbox" as CFString)
-        let currentMicGranted = Self.isMicrophoneGranted()
+        let currentMicGranted = microphoneAuthorizationStatus() == .authorized
 
-        let currentSpeechStatus = SFSpeechRecognizer.authorizationStatus()
-        let currentSpeechGranted = SystemPermissionStatusCache.latest.map { $0.speech == .authorized }
-            ?? (currentSpeechStatus == .authorized)
+        let currentSpeechStatus = speechAuthorizationStatus()
+        let currentSpeechGranted = currentSpeechStatus == .authorized
+        let snapshot = SystemPermissionStatusCache.latest
+        let microphoneNeedsRestart = snapshot.map { ($0.microphone == .authorized) != currentMicGranted } ?? false
+        let speechNeedsRestart = snapshot.map { ($0.speech == .authorized) != currentSpeechGranted } ?? false
         let currentSiriEnabled = Self.readBooleanPreference(
             domain: "com.apple.assistant.support",
             key: "Assistant Enabled"
@@ -154,10 +198,12 @@ final class NativeSpeechTranscriptionService: ObservableObject {
 
         if !requestIfNeeded, onlyIfChanged,
            microphoneGranted == currentMicGranted, speechRecognitionGranted == currentSpeechGranted,
+           microphoneAuthorizationNeedsRestart == microphoneNeedsRestart,
+           speechAuthorizationNeedsRestart == speechNeedsRestart,
            siriEnabled == currentSiriEnabled, dictationEnabled == currentDictationEnabled { return }
 
         if requestIfNeeded {
-            if Self.isMicrophoneUndetermined() {
+            if isMicrophoneUndetermined() {
                 // 先弹麦克风，用户响应后再检查语音识别，避免两个弹框同时排队、顺序混乱
                 Self.requestMicrophoneAccess {
                     Task { @MainActor in
@@ -184,18 +230,49 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
         microphoneGranted = currentMicGranted
         speechRecognitionGranted = currentSpeechGranted
+        microphoneAuthorizationNeedsRestart = microphoneNeedsRestart
+        speechAuthorizationNeedsRestart = speechNeedsRestart
         siriEnabled = currentSiriEnabled
         dictationEnabled = currentDictationEnabled
+        let microphoneStatus = microphoneNeedsRestart ? NSLocalizedString("待重启生效", comment: "") :
+            (currentMicGranted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""))
+        let speechStatus = speechNeedsRestart ? NSLocalizedString("待重启生效", comment: "") :
+            (currentSpeechGranted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""))
         lastPermissionCheckSummary =
-            String(format: NSLocalizedString("麦克风 %@ · 语音转写 %@ · Siri %@ · 听写 %@ · 检查于 %@", comment: ""), currentMicGranted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), currentSpeechGranted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), currentSiriEnabled ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), currentDictationEnabled ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
+            String(format: NSLocalizedString("麦克风 %@ · 语音转写 %@ · 听写 %@ · 检查于 %@", comment: ""), microphoneStatus, speechStatus, currentDictationEnabled ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
 
-        if !currentMicGranted || !currentSpeechGranted || !currentSiriEnabled || !currentDictationEnabled {
-            statusMessage = NSLocalizedString("还缺苹果原生语音权限，请先打开麦克风、语音转写、Siri 与听写。", comment: "")
-        } else if !hasActiveCapture {
-            statusMessage = NSLocalizedString("苹果原生转写已就绪，按一次语音键开始，再按一次结束。", comment: "")
+        if let message = Self.permissionStatusMessage(
+            microphoneGranted: currentMicGranted,
+            speechRecognitionGranted: currentSpeechGranted,
+            microphoneNeedsRestart: microphoneNeedsRestart,
+            speechNeedsRestart: speechNeedsRestart,
+            dictationEnabled: currentDictationEnabled,
+            hasActiveCapture: hasActiveCapture
+        ) {
+            statusMessage = message
         }
 
         appendDiagnostic("permissions mic=\(currentMicGranted) speech=\(currentSpeechGranted) siri=\(currentSiriEnabled) dictation=\(currentDictationEnabled)")
+    }
+
+    static func permissionStatusMessage(
+        microphoneGranted: Bool,
+        speechRecognitionGranted: Bool,
+        microphoneNeedsRestart: Bool,
+        speechNeedsRestart: Bool,
+        dictationEnabled: Bool,
+        hasActiveCapture: Bool
+    ) -> String? {
+        if microphoneNeedsRestart || speechNeedsRestart {
+            return NSLocalizedString("系统设置中的权限已更改，重启 AhaKey Studio 后生效。", comment: "")
+        }
+        if !microphoneGranted || !speechRecognitionGranted || !dictationEnabled {
+            return NSLocalizedString("还缺苹果原生语音权限，请先打开麦克风、语音转写与听写。", comment: "")
+        }
+        if !hasActiveCapture {
+            return NSLocalizedString("苹果原生转写已就绪，按一次语音键开始，再按一次结束。", comment: "")
+        }
+        return nil
     }
 
     // MARK: - 语音键事件入口（VoiceRelayService 调用）
@@ -294,22 +371,28 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         refreshPermissions(onlyIfChanged: true)
     }
 
-    func requestMicrophonePermission() {
-        if Self.isMicrophoneUndetermined() {
-            Self.requestMicrophoneAccess {
-                Task { @MainActor in
-                    await self.refreshAfterPermissionRequest()
-                    // macOS 26 上 requestRecordPermission 可能静默返回、不弹窗；
-                    // 若 completion 回来权限仍是 undetermined，说明系统没有显示弹框，
-                    // 直接引导用户去系统设置手动开启。
-                    if Self.isMicrophoneUndetermined() {
-                        self.openMicrophoneSystemSettings()
+    func requestMicrophonePermission() async {
+        switch MicrophonePermissionPolicy.action(for: microphoneAuthorizationStatus()) {
+        case .request:
+            NSApp?.activate(ignoringOtherApps: true)
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                self.microphoneAccessRequest {
+                    Task { @MainActor in
+                        await self.refreshAfterPermissionRequest()
+                        let status = self.microphoneAuthorizationStatus()
+                        self.appendDiagnostic("microphone authorization callback status=\(status.rawValue)")
+                        if MicrophonePermissionPolicy.shouldOpenSettingsAfterRequest(status: status) {
+                            self.openMicrophoneSystemSettings()
+                        } else if status == .notDetermined {
+                            self.statusMessage = NSLocalizedString("系统尚未完成麦克风授权。请再次点击“申请”，或前往系统设置开启麦克风。", comment: "")
+                        }
+                        continuation.resume()
                     }
                 }
             }
-        } else if Self.isMicrophoneDenied() {
+        case .openSettings:
             openMicrophoneSystemSettings()
-        } else {
+        case .refresh:
             refreshPermissions()
         }
     }
@@ -317,6 +400,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     private func openMicrophoneSystemSettings() {
         let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
         NSWorkspace.shared.open(url)
+        PermissionSetupGuideController.shared.activateSystemSettings()
     }
 
     private func attemptResetAndRequestMicrophonePermission() {
@@ -338,7 +422,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
                                 Task { @MainActor in
                                     await self.refreshAfterPermissionRequest()
                                     // 若弹框未出现（macOS 26 静默返回），直接打开系统设置
-                                    if !Self.isMicrophoneGranted() {
+                                    if !self.isMicrophoneGranted() {
                                         self.openMicrophoneSystemSettings()
                                     }
                                 }
@@ -356,25 +440,29 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         }
     }
 
-    func requestSpeechRecognitionPermission() {
+    func requestSpeechRecognitionPermission() async {
         let status = SFSpeechRecognizer.authorizationStatus()
         appendDiagnostic("requestSpeechRecognitionPermission status=\(status.rawValue)")
         switch status {
         case .notDetermined:
-            SFSpeechRecognizer.requestAuthorization { _ in
-                Task { @MainActor in
-                    await self.refreshAfterPermissionRequest()
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                SFSpeechRecognizer.requestAuthorization { _ in
+                    Task { @MainActor in
+                        await self.refreshAfterPermissionRequest()
+                        continuation.resume()
+                    }
                 }
             }
         case .denied, .restricted:
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_SpeechRecognition")!)
+            PermissionSetupGuideController.shared.activateSystemSettings()
         default:
             refreshPermissions()
         }
     }
 
     private func attemptResetAndRequestSpeechRecognitionPermission() {
-        let bundleId = Bundle.main.bundleIdentifier ?? "lab.jawa.ahakeyconfig"
+        let bundleId = Bundle.main.bundleIdentifier ?? "labs.aha.ahakeyconfig"
         appendDiagnostic("attemptResetAndRequestSpeechRecognition bundleId=\(bundleId)")
 
         let alert = NSAlert()
@@ -446,12 +534,13 @@ final class NativeSpeechTranscriptionService: ObservableObject {
 
     private func startRecording(policy: VoiceProcessingPolicy? = nil,
                                 gesture: VoiceRecordingPolicySnapshot.Gesture = .shortPress) {
-        guard authorizationCheck?() ?? (microphoneGranted && speechRecognitionGranted && siriEnabled && dictationEnabled) else {
-            let micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
+        guard authorizationCheck?() ?? (microphoneGranted && speechRecognitionGranted &&
+            !microphoneAuthorizationNeedsRestart && !speechAuthorizationNeedsRestart && dictationEnabled) else {
+            let micStatus = microphoneAuthorizationStatus()
             let speechStatus = SFSpeechRecognizer.authorizationStatus()
             refreshPermissions(requestIfNeeded: true)
             statusMessage = missingPermissionMessage(micStatus: micStatus, speechStatus: speechStatus,
-                siriEnabled: siriEnabled, dictationEnabled: dictationEnabled)
+                dictationEnabled: dictationEnabled)
             appendDiagnostic("blocked start recording micStatus=\(micStatus.rawValue) speechStatus=\(speechStatus.rawValue)")
             if !VoiceRelayService.shared.isPermissionOnboardingSuppressed { VoiceRelayService.shared.showsPermissionOnboarding = true }
             NSApp.activate(ignoringOtherApps: true)
@@ -687,7 +776,6 @@ final class NativeSpeechTranscriptionService: ObservableObject {
     private func missingPermissionMessage(
         micStatus: AVAuthorizationStatus,
         speechStatus: SFSpeechRecognizerAuthorizationStatus,
-        siriEnabled: Bool,
         dictationEnabled: Bool
     ) -> String {
         var missing: [String] = []
@@ -697,9 +785,6 @@ final class NativeSpeechTranscriptionService: ObservableObject {
         if speechStatus != .authorized {
             missing.append(NSLocalizedString("语音转写", comment: ""))
         }
-        if !siriEnabled {
-            missing.append("Siri")
-        }
         if !dictationEnabled {
             missing.append(NSLocalizedString("听写", comment: ""))
         }
@@ -708,21 +793,16 @@ final class NativeSpeechTranscriptionService: ObservableObject {
 
     // MARK: - Microphone authorization (query status instead of retaining an audio application snapshot)
 
-    private static func isMicrophoneGranted() -> Bool {
-        SystemPermissionStatusCache.latest.map { $0.microphone == .authorized }
-            ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+    private func isMicrophoneGranted() -> Bool {
+        microphoneAuthorizationStatus() == .authorized
     }
 
-    private static func isMicrophoneUndetermined() -> Bool {
-        SystemPermissionStatusCache.latest.map { $0.microphone == .notDetermined }
-            ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined)
+    private func isMicrophoneUndetermined() -> Bool {
+        microphoneAuthorizationStatus() == .notDetermined
     }
 
-    private static func isMicrophoneDenied() -> Bool {
-        if let snapshot = SystemPermissionStatusCache.latest {
-            return snapshot.microphone == .denied || snapshot.microphone == .restricted
-        }
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+    private func isMicrophoneDenied() -> Bool {
+        let status = microphoneAuthorizationStatus()
         return status == .denied || status == .restricted
     }
 

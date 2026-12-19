@@ -67,8 +67,15 @@ public struct BLEConnectionAttemptGuard {
         requiresManualRetry = false
         return true
     }
+    public mutating func pauseForPairing() {
+        requiresManualRetry = true
+        if let ticket = phase.ticket { phase = .cancelling(ticket) }
+    }
+    public mutating func resumeAfterVerifiedConnection() {
+        guard phase.ticket == nil else { return }
+        requiresManualRetry = false
+    }
     public mutating func reset() {
         phase = .idle
-        requiresManualRetry = false
     }
 }

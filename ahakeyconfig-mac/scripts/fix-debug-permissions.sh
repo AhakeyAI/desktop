@@ -22,7 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 APP_BUNDLE_NAME="${APP_BUNDLE_NAME:-AhaKey Studio}"
 APP_BUNDLE="$APP_ROOT/dist/$APP_BUNDLE_NAME.app"
-APP_IDENTIFIER="${APP_IDENTIFIER:-lab.jawa.ahakeyconfig}"
+APP_IDENTIFIER="${APP_IDENTIFIER:-labs.aha.ahakeyconfig}"
 ENTITLEMENTS="$APP_ROOT/.build/AhaKeyConfig.entitlements"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then

@@ -56,6 +56,16 @@
   - `AhaKeyKeyboardCanvasView` 等模拟键盘/建模 UI 位于 `ahakeyconfig-mac/Sources/Views/AhaKeyStudioView.swift`
   - 根目录 `Package.swift` 已指向同一套 macOS 源码，避免从仓库根目录构建时遗漏 Studio UI
 
+### macOS 新手引导权限顺序
+
+新手引导固定为 **辅助功能 → 输入监控 → 听写**：
+
+1. **辅助功能优先**：听写设置页的自动滚动定位依赖辅助功能。若先开输入监控、再开辅助功能，输入监控会重新变为“待检测”，导致用户重复确认，因此不能按该顺序引导。
+2. **输入监控其次**：在辅助功能已就绪后完成输入监控授权与状态确认，避免前一步造成的状态回退。
+3. **听写最后**：此时可以使用辅助功能自动滚动到系统设置的听写区域。用户提前点击听写时也只打开听写设置面板，不联动引导辅助功能。
+
+左右两侧权限列表及引导文案必须保持相同顺序。对应实现位于 `ahakeyconfig-mac/Sources/Views/UnifiedAhaKeyOnboardingView.swift` 与 `ahakeyconfig-mac/Sources/Views/PermissionSetupGuide.swift`。
+
 ## 当前未随仓库导入的内容
 
 - `Capswriter` 的预编译 DLL

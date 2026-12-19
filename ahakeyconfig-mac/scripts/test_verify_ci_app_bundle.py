@@ -18,7 +18,7 @@ class BundleCompositionTests(unittest.TestCase):
             executable.write_bytes(b"fixture executable")
             executable.chmod(0o755)
         self.metadata = {"AhaKeyGitCommit": "a" * 40, "CFBundleExecutable": "AhaKeyConfig",
-            "CFBundleIdentifier": "lab.jawa.ahakeyconfig", "CFBundleShortVersionString": "0.2.3", "CFBundleVersion": "42",
+            "CFBundleIdentifier": "labs.aha.ahakeyconfig", "CFBundleShortVersionString": "0.2.3", "CFBundleVersion": "42",
             "LSMinimumSystemVersion": "13.0", "CFBundleLocalizations": ["en", "zh-Hans"]}
         for key in ("NSBluetoothAlwaysUsageDescription", "NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSAppleEventsUsageDescription"):
             self.metadata[key] = "Fixture usage description"

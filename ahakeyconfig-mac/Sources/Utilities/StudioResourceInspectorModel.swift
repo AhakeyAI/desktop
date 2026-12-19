@@ -34,15 +34,15 @@ final class StudioResourceInspectorModel: ObservableObject {
         }
     }
     @Published var entry: UInt8 = 0
-    @Published private(set) var drafts: [UInt8: Draft] = [:] { didSet { persistDrafts() } }
+    @Published private(set) var drafts: [UInt8: Draft] = [:] { didSet { persistDrafts(); syncConfirmedArtworkStore() } }
     @Published private(set) var defaultDrafts: Set<UInt8> = [] { didSet { persistDrafts() } }
     @Published private(set) var completedFallbacks: Set<UInt8> = [] { didSet { persistDrafts() } }
-    @Published private(set) var display: WS3DisplaySnapshot?
-    @Published private(set) var deviceID: String?
+    @Published private(set) var display: WS3DisplaySnapshot? { didSet { syncConfirmedArtworkStore() } }
+    @Published private(set) var deviceID: String? { didSet { syncConfirmedArtworkStore() } }
     @Published private(set) var isBusy = false
     @Published private(set) var isReading = false
     @Published private(set) var isPreparing = false
-    @Published private var unconfirmedByDevice: [String: Set<UInt8>] = [:] { didSet { persistDrafts() } }
+    @Published private var unconfirmedByDevice: [String: Set<UInt8>] = [:] { didSet { persistDrafts(); syncConfirmedArtworkStore() } }
     var unconfirmed: Set<UInt8> { deviceID.flatMap { unconfirmedByDevice[$0] } ?? [] }
     var hasPendingOnOtherKeyboard: Bool {
         guard let deviceID else { return false }
@@ -54,6 +54,7 @@ final class StudioResourceInspectorModel: ObservableObject {
     @Published var conflict: Conflict?
     let writeCompleted = PassthroughSubject<KeyboardWriteOutcome, Never>()
     private var operation: Task<Void, Never>?
+    private var operationID: UUID?
     private var preparation: Task<Void, Never>?
     private let draftStore: StudioResourceDraftStore?
     private var isLoadingDrafts = false
@@ -110,6 +111,16 @@ final class StudioResourceInspectorModel: ObservableObject {
         return display?.resources.first { $0.id == entry }
     }
 
+    private func syncConfirmedArtworkStore() {
+        guard let deviceID, let display else { return }
+        StudioConfirmedLCDArtworkStore.shared.update(
+            deviceID: deviceID,
+            display: display,
+            drafts: drafts,
+            unconfirmed: unconfirmed
+        )
+    }
+
     var canWrite: Bool { !isBusy && !isPreparing && (draft != nil || defaultDrafts.contains(entry)) && selected != nil && selected?.writeState != .writing }
     var dirtyEntries: Set<UInt8> {
         Set(drafts.compactMap { id, draft in
@@ -157,7 +168,11 @@ final class StudioResourceInspectorModel: ObservableObject {
         message = nil; conflict = nil; confirmsUpload = false; confirmsRestore = false
     }
     func cancel(ble: AhaKeyBLEManager) {
+        let wasReading = isReading
         preparation?.cancel(); operation?.cancel()
+        if wasReading {
+            operationID = nil; operation = nil; isBusy = false; isReading = false
+        }
         if ble.isConfigurationOperationInProgress { ble.cancelConfigurationOperation() }
     }
     func discardSelection() {
@@ -305,12 +320,17 @@ final class StudioResourceInspectorModel: ObservableObject {
                          action: @escaping @MainActor () async throws -> Void) {
         guard !isBusy, !session.isBusy, !isPreparing else { completion?(false); return }
         isBusy = true; isReading = reading; message = nil
+        let id = UUID(); operationID = id
         operation = Task { @MainActor in
             var succeeded = false
-            defer { isReading = false; isBusy = false; operation = nil; completion?(succeeded) }
+            defer {
+                if operationID == id {
+                    isReading = false; isBusy = false; operation = nil; operationID = nil; completion?(succeeded)
+                }
+            }
             do { try await action(); succeeded = true }
             catch {
-                message = KeyboardSettingsFeedback.message(for: error)
+                if operationID == id { message = KeyboardSettingsFeedback.message(for: error) }
             }
         }
     }

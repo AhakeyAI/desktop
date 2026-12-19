@@ -5,33 +5,33 @@ final class LaunchAgentConfigurationTests: XCTestCase {
     func testCapturedSystemDisabledOverrideMatchesOnlyOurExactLabel() {
         let output = #"""
             disabled services = {
-                "lab.jawa.ahakeyconfig.agent.hil" => enabled
-                "lab.jawa.ahakeyconfig.agent" => disabled
+                "labs.aha.ahakeyconfig.agent.hil" => enabled
+                "labs.aha.ahakeyconfig.agent" => disabled
                 "other.background.service" => disabled
             }
             """#
         XCTAssertEqual(LaunchAgentConfiguration.systemDisabledOverride(in: output,
-            commandSucceeded: true, label: "lab.jawa.ahakeyconfig.agent"), true)
+            commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent"), true)
         XCTAssertEqual(LaunchAgentConfiguration.systemDisabledOverride(in: output,
-            commandSucceeded: true, label: "lab.jawa.ahakeyconfig.agent.hil"), false)
+            commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent.hil"), false)
         XCTAssertNil(LaunchAgentConfiguration.systemDisabledOverride(in: output,
-            commandSucceeded: true, label: "lab.jawa.ahakeyconfig"))
+            commandSucceeded: true, label: "labs.aha.ahakeyconfig"))
         XCTAssertNil(LaunchAgentConfiguration.systemDisabledOverride(in: output,
-            commandSucceeded: false, label: "lab.jawa.ahakeyconfig.agent"))
+            commandSucceeded: false, label: "labs.aha.ahakeyconfig.agent"))
     }
 
     func testMissingMalformedAndConflictingOverrideRowsAreUnknown() {
-        for output in ["", "not available", #""lab.jawa.ahakeyconfig.agent" => not-disabled"#,
-                       "\"lab.jawa.ahakeyconfig.agent\" => enabled\n\"lab.jawa.ahakeyconfig.agent\" => disabled"] {
+        for output in ["", "not available", #""labs.aha.ahakeyconfig.agent" => not-disabled"#,
+                       "\"labs.aha.ahakeyconfig.agent\" => enabled\n\"labs.aha.ahakeyconfig.agent\" => disabled"] {
             XCTAssertNil(LaunchAgentConfiguration.systemDisabledOverride(in: output,
-                commandSucceeded: true, label: "lab.jawa.ahakeyconfig.agent"))
+                commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent"))
         }
         XCTAssertEqual(LaunchAgentConfiguration.systemDisabledOverride(
-            in: #""lab.jawa.ahakeyconfig.agent" => true"#,
-            commandSucceeded: true, label: "lab.jawa.ahakeyconfig.agent"), true)
+            in: #""labs.aha.ahakeyconfig.agent" => true"#,
+            commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent"), true)
         XCTAssertEqual(LaunchAgentConfiguration.systemDisabledOverride(
-            in: #""lab.jawa.ahakeyconfig.agent" => false,"#,
-            commandSucceeded: true, label: "lab.jawa.ahakeyconfig.agent"), false)
+            in: #""labs.aha.ahakeyconfig.agent" => false,"#,
+            commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent"), false)
     }
 
     func testSameBinaryWithOldSocketMustBeMigratedBeforeStarting() throws {

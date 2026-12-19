@@ -59,6 +59,32 @@ final class BLEConnectionAttemptGuardTests: XCTestCase {
         XCTAssertFalse(guardState.ended(target: id))
         XCTAssertTrue(guardState.mayBegin)
     }
+    func testPairingPauseSurvivesTransportResetAndRejectsLateCallbacks() throws {
+        var guardState = BLEConnectionAttemptGuard()
+        let id = UUID()
+        _ = try XCTUnwrap(guardState.begin(target: id, retryAutomatically: true))
+        guardState.pauseForPairing()
+        guardState.reset()
+        XCTAssertTrue(guardState.requiresManualRetry)
+        XCTAssertFalse(guardState.mayBegin)
+        XCTAssertFalse(guardState.connected(target: id))
+        XCTAssertTrue(guardState.resumeByUser())
+        XCTAssertNotNil(guardState.begin(target: id, retryAutomatically: false))
+    }
+
+    func testVerifiedManualConnectionCanResumeAgentAfterTransportReset() throws {
+        var guardState = BLEConnectionAttemptGuard()
+        let id = UUID()
+        _ = try XCTUnwrap(guardState.begin(target: id, retryAutomatically: true))
+        guardState.pauseForPairing()
+        XCTAssertTrue(guardState.ended(target: id))
+        guardState.reset()
+        XCTAssertFalse(guardState.mayBegin)
+        guardState.resumeAfterVerifiedConnection()
+        XCTAssertTrue(guardState.mayBegin)
+        XCTAssertNotNil(guardState.begin(target: id, retryAutomatically: true))
+    }
+
     func testEarlyFailurePausesOnlyPreviouslyUnconnectedDevice() throws {
         for remembered in [false, true] {
             var guardState = BLEConnectionAttemptGuard()

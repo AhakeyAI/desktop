@@ -3,18 +3,18 @@ import CoreGraphics
 /// Geometry matches DynamicNotchKit 1.0.0's pinned NotchView/NotchShape layout.
 /// Reported content frames exclude its safe-area and shape padding, and window shadows.
 enum VibeBarHoverGeometry {
-    static func compactFrame(leading: CGRect?, trailing: CGRect?, screen: CGRect, height: CGFloat) -> CGRect? {
+    static func compactFrame(leading: CGRect?, trailing: CGRect?, screen: CGRect, height: CGFloat,
+                             horizontalInset: CGFloat = 0) -> CGRect? {
         guard let leading, let trailing, height > 0,
               leading.width > 0, trailing.width > 0,
               screen.contains(leading.center), screen.contains(trailing.center),
               leading.maxX <= trailing.minX else { return nil }
-        // Each side has 8pt safe-area padding + 6pt shape padding; mask inset is 0.5pt.
-        return CGRect(x: leading.minX - 13.5, y: screen.maxY - height,
-                      width: trailing.maxX - leading.minX + 27, height: height)
+        // The base outline adds 13.5pt per side; external displays add their content inset.
+        return CGRect(x: leading.minX - 13.5 - horizontalInset, y: screen.maxY - height,
+                      width: trailing.maxX - leading.minX + 27 + horizontalInset * 2, height: height)
     }
 
     static func expandedFrame(content: CGRect, screen: CGRect) -> CGRect {
-        // 15pt safe-area + 15pt shape padding horizontally, and 15pt bottom inset.
         CGRect(x: content.minX - 29.5, y: content.minY - 15,
                width: content.width + 59, height: screen.maxY - content.minY + 15)
     }
