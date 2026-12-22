@@ -5,8 +5,13 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+REQUESTED_RELEASE_DISTRIBUTION="${RELEASE_DISTRIBUTION:-0}"
 if [[ -f "$SCRIPT_DIR/build.local.env" ]]; then
   source "$SCRIPT_DIR/build.local.env"
+fi
+RELEASE_DISTRIBUTION="$REQUESTED_RELEASE_DISTRIBUTION"
+if [[ "$REQUESTED_RELEASE_DISTRIBUTION" == "1" ]]; then
+  REQUIRE_FIRMWARE_CATALOG=1
 fi
 
 APP_BUNDLE_NAME="${APP_BUNDLE_NAME:-AhaKey Studio}"
@@ -22,6 +27,9 @@ NOTARY_KEYCHAIN="${NOTARY_KEYCHAIN:-}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 SIGNING_IDENTITY_HINT="${SIGNING_IDENTITY_HINT:-}"
 RELEASE_DISTRIBUTION="${RELEASE_DISTRIBUTION:-0}"
+if [[ "$RELEASE_DISTRIBUTION" == "1" ]]; then
+  REQUIRE_FIRMWARE_CATALOG=1
+fi
 
 if [[ -z "$SIGNING_IDENTITY" ]]; then
   IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
@@ -60,6 +68,19 @@ fi
 if [[ ! -d "$APP_BUNDLE_PATH" ]]; then
   echo "App bundle not found at $APP_BUNDLE_PATH" >&2
   exit 1
+fi
+if [[ "$RELEASE_DISTRIBUTION" == "1" ]]; then
+  FLASHER_RESOURCES="$APP_BUNDLE_PATH/Contents/Resources/FirmwareFlasher"
+  if [[ ! -s "$FLASHER_RESOURCES/FirmwareCatalog.json" || ! -s "$FLASHER_RESOURCES/FirmwareCatalogTrust.json" ]]; then
+    echo "Formal firmware release requires packaged FirmwareCatalog.json and FirmwareCatalogTrust.json." >&2
+    exit 1
+  fi
+  ACTUAL_CATALOG_URL="$(/usr/libexec/PlistBuddy -c 'Print :AhaKeyFirmwareCatalogURL' "$APP_BUNDLE_PATH/Contents/Info.plist")"
+  EXPECTED_CATALOG_URL="https://github.com/AhakeyAI/desktop/releases/download/firmware-catalog/FirmwareCatalog.json"
+  if [[ "$ACTUAL_CATALOG_URL" != "$EXPECTED_CATALOG_URL" ]]; then
+    echo "Unexpected firmware catalog URL: $ACTUAL_CATALOG_URL" >&2
+    exit 1
+  fi
 fi
 if [[ -n "$SIGNING_IDENTITY" ]]; then
   codesign --verify --deep --strict "$APP_BUNDLE_PATH"
