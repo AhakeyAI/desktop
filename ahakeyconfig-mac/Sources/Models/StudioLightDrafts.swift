@@ -44,6 +44,17 @@ struct StudioLightDrafts: Codable {
         return fact
     }
 
+    /// One manual read should unblock a batch edited offline without scanning
+    /// untouched states or changing the baselines of previously read edits.
+    func missingPeerStates(for target: Target, deviceID: String) -> [UInt8] {
+        guard case .effect(let mode, _) = target else { return [] }
+        return dirtyTargets.compactMap { item -> UInt8? in
+            guard case .effect(let otherMode, let state) = item, mode == otherMode,
+                  item != target, fact(for: item, deviceID: deviceID) == nil else { return nil }
+            return state
+        }.sorted()
+    }
+
     func permitsReadback(deviceID: String) -> Bool {
         !deviceID.isEmpty && unconfirmed.allSatisfy { facts[$0]?.deviceID == deviceID }
     }

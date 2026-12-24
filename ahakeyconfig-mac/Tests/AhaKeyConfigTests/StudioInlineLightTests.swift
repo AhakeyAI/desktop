@@ -35,6 +35,19 @@ final class StudioInlineLightTests: XCTestCase {
         XCTAssertTrue(model.values.drafts.isEmpty)
     }
 
+    func testManualReadIncludesOnlyUnreadEditsInSelectedMode() {
+        var values = StudioLightDrafts()
+        let known = StudioLightDrafts.Target.effect(mode: 2, state: 1)
+        values.observe(known, fact: baseline)
+        values.edit(known, value: 2)
+        values.edit(target, value: 3)
+        values.edit(.effect(mode: 2, state: 4), value: 3)
+        values.edit(.effect(mode: 1, state: 5), value: 3)
+        values.edit(.brightness, value: 50)
+        XCTAssertEqual(values.missingPeerStates(for: target, deviceID: baseline.deviceID), [4])
+        XCTAssertTrue(values.missingPeerStates(for: .brightness, deviceID: baseline.deviceID).isEmpty)
+    }
+
     func testOfflineEditsSurviveFirstReadWithoutInventingWriteBaselines() throws {
         let suite = "StudioInlineLightTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
