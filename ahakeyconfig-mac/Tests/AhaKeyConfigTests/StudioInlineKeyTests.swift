@@ -14,9 +14,13 @@ final class StudioInlineKeyTests: XCTestCase {
         var draft = try XCTUnwrap(StudioKeyWriteProposal.draft(from: actual,
             preserving: AhaKeyModeDraft.default(for: .mode2).key(for: .approve)))
         XCTAssertNil(try fact.reviewBeforeFirstWrite(draft, target: target))
+        draft.shortcut = ShortcutBinding(keyCode: HIDUsage.backspace)
+        draft.description = "确认"
+        XCTAssertThrowsError(try fact.reviewBeforeFirstWrite(draft, target: target))
         draft.description = "Changed"
         let review = try XCTUnwrap(fact.reviewBeforeFirstWrite(draft, target: target))
         XCTAssertEqual(review.actual, actual)
+        XCTAssertEqual(review.desired.action, Data([HIDUsage.backspace]))
         XCTAssertEqual(review.desired.description, Data("Changed".utf8))
         XCTAssertEqual(review.deviceID, "A")
         XCTAssertThrowsError(try fact.reviewBeforeFirstWrite(draft, target: .init(mode: 1, index: 1)))

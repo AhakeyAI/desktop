@@ -5052,21 +5052,23 @@ private extension AhaKeyStudioView {
                     if forWrite { writeToKeyboard() }
                     return
                 }
-                inlineKeyFact = fact
-                inlineVoiceState = voiceState
                 inlineKeyTask = nil
+                let review: StudioInlineKeyConflict?
                 if forWrite {
-                    guard inlineKeyCanSave, currentSelectedKey == original else { return }
-                    guard let mode = AhaKeyModeSlot(rawValue: Int(target.mode)) else { return }
+                    guard currentSelectedKey == original, let mode = AhaKeyModeSlot(rawValue: Int(target.mode)) else { return }
                     let proposal = target.index == 0 ? try voiceConfiguration.preparing(original, mode: mode) : original
-                    if let review = try fact.reviewBeforeFirstWrite(proposal, target: target) {
-                        inlineKeyConflict = review
-                    } else {
-                        saveInlineKey()
-                    }
+                    review = try fact.reviewBeforeFirstWrite(proposal, target: target)
                 } else {
                     try adoptInlineReadback(fact, voiceState: voiceState, original: original, retainDraft: retainDraft)
+                    review = nil
                 }
+                // A cached fact skips first-write review on the next click. Publish
+                // it only after the draft and voice proposal have passed validation.
+                inlineKeyFact = fact
+                inlineVoiceState = voiceState
+                guard forWrite, inlineKeyCanSave else { return }
+                if let review { inlineKeyConflict = review }
+                else { saveInlineKey() }
             } catch {
                 guard inlineKeyOperationID == ticket, inlineKeyTarget == target else { return }
                 if target.index == 0, error as? K1OutputRouteTransaction.Failure == .rejected {

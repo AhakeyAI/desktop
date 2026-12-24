@@ -70,11 +70,18 @@ public struct SideSwitchBindingDraft: Codable {
     private var explicitlyEdited: Set<Int> = []
     public init(readback: SideSwitchReadback) { positions = readback.positions }
 
-    /// Replace placeholders from offline editing without treating them as choices.
-    public func applyingEdits(to readback: SideSwitchReadback) -> Self {
+    /// A write replaces both positions. Carry only pending edits across a fresh read.
+    public func applyingEdits(to readback: SideSwitchReadback, since baseline: [SideSwitchReadback.Position]? = nil) -> Self {
         var result = Self(readback: readback)
+        guard positions.count == 2, readback.positions.count == 2,
+              baseline == nil || baseline?.count == 2 else { return result }
+        // A confirmed peer choice still matters when set() applies a custom action.
         for index in positions.indices where explicitlyEdited.contains(index) {
-            result.set(positions[index], at: index)
+            if positions[index] == readback.positions[index] { result.explicitlyEdited.insert(index) }
+        }
+        for index in positions.indices {
+            let pending = baseline.map { $0[index] != positions[index] } ?? explicitlyEdited.contains(index)
+            if pending { result.set(positions[index], at: index) }
         }
         return result
     }

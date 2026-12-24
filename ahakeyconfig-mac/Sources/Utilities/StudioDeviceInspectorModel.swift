@@ -79,13 +79,9 @@ final class StudioDeviceInspectorModel: ObservableObject {
     func observeLever(_ fact: StudioConfirmedEdit.Fact<[SideSwitchReadback.Position]>) {
         activateDevice(fact.deviceID)
         let previous = history[fact.deviceID]?.leverBaseline
-        let clean = leverDraft == nil || (previous != nil && leverDraft?.positions == previous)
+        let readback = SideSwitchReadback(physicalState: 0, positions: fact.value)
         leverFact = fact
-        if previous == nil, let draft = leverDraft {
-            leverDraft = draft.applyingEdits(to: .init(physicalState: 0, positions: fact.value))
-        } else if clean && leverDraft?.positions != fact.value {
-            leverDraft = .init(readback: .init(physicalState: 0, positions: fact.value))
-        }
+        leverDraft = leverDraft?.applyingEdits(to: readback, since: previous) ?? .init(readback: readback)
         var record = history[fact.deviceID] ?? .init()
         record.leverBaseline = fact.value
         history.save(record, deviceID: fact.deviceID); persistDrafts()
