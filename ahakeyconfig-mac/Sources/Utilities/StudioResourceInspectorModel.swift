@@ -136,9 +136,6 @@ final class StudioResourceInspectorModel: ObservableObject {
         dirtyEntries.filter { $0 >= 16 || $0 % 4 != 0 || completedFallbacks.contains($0) }
     }
 
-    func select(mode: AhaKeyModeSlot) {
-        selectEntry(UInt8(mode.rawValue * 4 + 1))
-    }
     func selectPresentation(_ presentation: WS3PresentationMode, mode: AhaKeyModeSlot) {
         if StudioScreenArtworkPlan.entries(mode: mode.rawValue, presentation: presentation).contains(entry) { return }
         selectEntry(presentation == .multi ? 16 : UInt8(mode.rawValue * 4 + 1))

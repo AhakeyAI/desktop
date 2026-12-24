@@ -1593,7 +1593,7 @@ struct AhaKeyStudioView: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                    if inlineKeyTarget == nil, !usesLegacyEditor {
+                    if inlineKeyFact == nil, !usesLegacyEditor {
                         Text("保存前会重新读取并核对，只修改当前选中的按键。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -2265,7 +2265,7 @@ struct AhaKeyStudioView: View {
                 .font(.callout)
             Divider()
                 .frame(height: 14)
-            Text(usesInlineLightEditor ? (lightInspectorModel.message ?? syncStatusMessage) : syncStatusMessage)
+            Text(inspectorStatusMessage)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -2715,6 +2715,13 @@ struct AhaKeyStudioView: View {
         }
     }
 
+    private var inspectorStatusMessage: String {
+        if isEditingInspector, !usesLegacyEditor, agentManager.bluetoothConnectionOwner == .agentDaemon, !componentBusy {
+            return NSLocalizedString("正在编辑本地草稿，点击「读取当前设置」可核对键盘上的配置。", comment: "")
+        }
+        return usesInlineLightEditor ? (lightInspectorModel.message ?? syncStatusMessage) : syncStatusMessage
+    }
+
     private func enterEditingConfiguration() {
         guard !componentBusy, let deviceID = scope.deviceID,
               inspectorSession.beginEditing(deviceID: deviceID, isConnected: true, acquireOnFirstIO: { [agentManager, bleManager] in
@@ -2729,10 +2736,9 @@ struct AhaKeyStudioView: View {
         if let role = selectedPart.keyRole, !usesLegacyEditor {
             inlineKeyTarget = .init(mode: UInt8(selectedMode.rawValue), index: UInt8(role.rawValue))
         } else if selectedPart == .oledDisplay, !usesLegacyEditor {
-            resourceInspectorModel.select(mode: selectedMode)
+            resourceInspectorModel.selectPresentation(lcdInspectorModel.selectedMode ?? .single, mode: selectedMode)
         }
         isEditingInspector = true
-        syncStatusMessage = NSLocalizedString("正在编辑本地草稿，点击「读取当前设置」可核对键盘上的配置。", comment: "")
     }
 
     private var isReadingSettings: Bool {
