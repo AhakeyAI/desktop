@@ -405,7 +405,7 @@ struct DeviceInfoView: View {
     private func hookClientRow(_ client: StudioHookClient) -> some View {
         let configured = agentManager.hasHookConfiguration(client)
         let detected = detectedHarnesses.contains(client.name)
-        let operationPending = agentManager.isAgentOperationInProgress
+        let operationPending = agentManager.isAgentOperationInProgress || agentManager.preparingHooks
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
                 StudioStatusHookIcon(assetName: client.rawValue)

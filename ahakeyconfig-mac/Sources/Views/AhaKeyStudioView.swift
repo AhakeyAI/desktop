@@ -513,7 +513,7 @@ struct AhaKeyStudioView: View {
 
             configurationModeControl
 
-            if shouldShowTopBarInstallStartButton {
+            if shouldShowTopBarInstallStartButton && !agentManager.preparingHooks {
                 Button(NSLocalizedString("安装启动", comment: "")) {
                     installStartAgentFromTopBar()
                 }

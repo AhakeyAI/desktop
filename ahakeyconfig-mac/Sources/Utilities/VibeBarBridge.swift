@@ -119,7 +119,7 @@ final class VibeBarBridge {
         onOpenDestination: @escaping (StudioDestination) -> Void
     ) {
         cancellables.removeAll()
-        _ = try? AgentManager.shared.prepareHookEntry()
+        AgentManager.shared.prepareHooksAtLaunch()
         state.onOpenMainWindow = onOpenMainWindow
         state.onOpenDevice = { onOpenDestination(.device) }
         state.onOpenLever = { onOpenDestination(.lever) }

@@ -77,6 +77,8 @@ final class AgentManager: ObservableObject {
     @Published private var manualOperationInProgress = false
     @Published private var activeHandoff: UInt64?
     var isAgentOperationInProgress: Bool { manualOperationInProgress || activeHandoff != nil }
+    @Published private(set) var preparingHooks = false
+    private var didPrepareHooks = false
     private let handoffQueue = AgentHandoffQueue()
     private(set) var studioHandoffPending = false
     private var inspectorConnectRequested = false
@@ -227,7 +229,7 @@ final class AgentManager: ObservableObject {
             UserDefaults.standard.set(BluetoothConnectionOwner.agentDaemon.rawValue, forKey: Self.bluetoothOwnerKey)
         }
         startConnectionHeartbeat()
-        refresh()
+        refreshServiceStatus()
     }
 
     // MARK: - 状态刷新
@@ -811,13 +813,36 @@ final class AgentManager: ObservableObject {
         return hookInstallation.status(configuration: fingerprint)
     }
 
-    func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
+    /// Run the executable comparison and bounded child-process self-check once
+    /// at launch. Opening another window must not block the first frame on it.
+    func prepareHooksAtLaunch() {
+        guard !didPrepareHooks else { return }
+        didPrepareHooks = true
+        preparingHooks = true
+        let source = URL(fileURLWithPath: agentBinaryPath)
+        Task { @MainActor in
+            defer { self.preparingHooks = false }
+            let result = await Task.detached(priority: .utility) { [self] in
+                let outcome = Result { try self.installCheckedEntry(source: source) }
+                return (outcome, self.discoverHooks())
+            }.value
+            if case .failure(let error) = result.0 {
+                self.agentUserAlert = String(format: NSLocalizedString("Hook 安装未继续。%@", comment: ""), error.localizedDescription)
+            }
+            self.applyHookDiscovery(result.1)
+        }
+    }
+
+    nonisolated private func installCheckedEntry(source: URL) throws -> CodexHookInstallation.EntryIdentity {
+        let entry = try StudioHookEntryInstaller.prepare(source: source, destination: hookInstallation.entryURL)
+        try hookInstallation.confirmEntryUpgrade(entry)
+        try StatusHookReceipts().confirmEntryUpgrade(entry)
+        return entry
+    }
+
+    private func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
         do {
-            let entry = try StudioHookEntryInstaller.prepare(source: URL(fileURLWithPath: agentBinaryPath),
-                                                              destination: hookInstallation.entryURL)
-            try hookInstallation.confirmEntryUpgrade(entry)
-            try StatusHookReceipts().confirmEntryUpgrade(entry)
-            return entry
+            return try installCheckedEntry(source: URL(fileURLWithPath: agentBinaryPath))
         } catch {
             agentUserAlert = String(format: NSLocalizedString("Hook 安装未继续。%@", comment: ""), error.localizedDescription)
             return nil
@@ -933,7 +958,7 @@ final class AgentManager: ObservableObject {
     }
 
     func install() {
-        guard !isAgentOperationInProgress else { return }
+        guard !isAgentOperationInProgress, !preparingHooks else { return }
         agentUserAlert = nil
         manualOperationInProgress = true
         defer { manualOperationInProgress = false }
@@ -1442,7 +1467,7 @@ final class AgentManager: ObservableObject {
     func installHook(_ client: StudioHookClient) { installHooks([client]) }
 
     private func installHooks(_ clients: [StudioHookClient]) {
-        guard !isAgentOperationInProgress else { return }
+        guard !isAgentOperationInProgress, !preparingHooks else { return }
         guard isAgentBinaryPresentInBundle else {
             agentUserAlert = NSLocalizedString("应用包缺少 Agent，请重新安装完整的 AhaKey Studio。", comment: "")
             recordHookOperation("安装", clients: clients, completed: false)
@@ -1476,7 +1501,7 @@ final class AgentManager: ObservableObject {
     }
 
     private func removeHooks(_ clients: [StudioHookClient]) {
-        guard !isAgentOperationInProgress else { return }
+        guard !isAgentOperationInProgress, !preparingHooks else { return }
         manualOperationInProgress = true
         defer { manualOperationInProgress = false }
         var messages: [String] = []
