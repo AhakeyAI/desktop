@@ -9,21 +9,22 @@ struct StudioLightInspectorView: View {
     let mode: AhaKeyModeSlot
     let selectPreviewState: (UInt8) -> Void
 
-    private var target: StudioLightDrafts.Target { model.showsMultitask ? .brightness : model.target(for: mode) }
+    private var target: StudioLightDrafts.Target { model.target(for: mode) }
     private var busy: Bool { model.isBusy || session.isBusy || presentation.isReading || presentation.isWriting }
     private var deviceID: String? { session.editingDeviceID ?? bleManager.deviceUUIDForDisplay }
-    private var editable: Bool { fact(for: target).map { target.accepts($0.value) } ?? false }
 
     private func fact(for item: StudioLightDrafts.Target) -> StudioLightDrafts.Fact? {
         model.values.fact(for: item, deviceID: deviceID)
     }
 
-    @State private var initializedPresentation = false
+    private func canEdit(_ item: StudioLightDrafts.Target) -> Bool {
+        guard let known = model.values.facts[item] else { return true }
+        return (deviceID == nil || deviceID == known.deviceID) && item.accepts(known.value)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Picker(NSLocalizedString("灯效范围", comment: ""), selection: Binding(get: { model.showsMultitask }, set: { value in
-                initializedPresentation = true
                 model.showsMultitask = value
                 presentation.chooseMode(value ? .multi : .single)
             })) {
@@ -48,11 +49,7 @@ struct StudioLightInspectorView: View {
                         return model.values.dirtyTargets.contains(key) || model.values.unconfirmed.contains(key) ? item.rawValue : nil
                     }), enabled: !busy, select: { model.selectedState = $0 })
 
-                HStack(spacing: 8) {
-                    Text(readbackTitle).font(.caption).foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
-                    refreshButton(for: target)
-                }
+                Text(readbackTitle).font(.caption).foregroundStyle(.secondary)
                 if model.values.unconfirmed.contains(target) {
                     Label("保存结果待确认，请重新读取后保存。", systemImage: "exclamationmark.circle")
                         .font(.caption).foregroundStyle(.orange)
@@ -60,8 +57,9 @@ struct StudioLightInspectorView: View {
 
                 Text("选择灯效").font(.subheadline.weight(.semibold))
                 StudioLightEffectPicker(selection: model.values.drafts[target].flatMap(LightEffectStyle.init(firmwareIndex:)),
-                    enabled: !busy && editable,
-                    previewEnabled: !busy && editable && fact(for: .brightness) != nil && model.values.drafts[.brightness] != nil,
+                    enabled: !busy && canEdit(target),
+                    previewEnabled: !busy && canEdit(target) && fact(for: target) != nil &&
+                        fact(for: .brightness) != nil && model.values.drafts[.brightness] != nil,
                     select: { model.values.edit(target, value: $0.firmwareIndex) },
                     preview: { model.previewEffect($0, mode: mode, ble: bleManager, session: session) })
             }
@@ -88,24 +86,19 @@ struct StudioLightInspectorView: View {
         }
         .onAppear {
             selectPreviewState(model.selectedState)
-            if let chosen = presentation.modeDraft {
+            if let chosen = presentation.selectedMode {
                 model.showsMultitask = chosen == .multi
-                initializedPresentation = true
             }
-            if fact(for: target) == nil || fact(for: .brightness) == nil { readSelectedState() }
-            else { readPresentation() }
         }
-        .onReceive(model.readCompleted) { if !presentation.isWriting { readPresentation() } }
         .onChange(of: presentation.overview) { overview in
-            guard !initializedPresentation, presentation.modeDraft == nil, let overview else { return }
+            guard presentation.modeDraft == nil, let overview else { return }
             model.showsMultitask = overview.requestedMode == .multi
-            initializedPresentation = true
         }
-        .onChange(of: model.showsMultitask) { _ in resetSelectionFeedback() }
-        .onChange(of: mode) { _ in resetSelectionFeedback() }
+        .onChange(of: model.showsMultitask) { _ in model.clearFeedback() }
+        .onChange(of: mode) { _ in model.clearFeedback() }
         .onChange(of: model.selectedState) { value in
             selectPreviewState(value)
-            resetSelectionFeedback()
+            model.clearFeedback()
         }
         .onDisappear {
             if model.isReading || presentation.isReading { session.cancelCurrentOperation() }
@@ -113,21 +106,15 @@ struct StudioLightInspectorView: View {
         }
     }
 
-    private func readPresentation() {
-        presentation.read(using: .production(ble: bleManager))
-    }
-
     private var readbackTitle: String {
-        if model.isBusy && fact(for: target) == nil { return NSLocalizedString("正在读取…", comment: "") }
+        if model.isReading && fact(for: target) == nil { return NSLocalizedString("正在读取…", comment: "") }
         guard let fact = fact(for: target) else { return NSLocalizedString("尚未读取", comment: "") }
         return String(format: NSLocalizedString("已读取当前设置：%@", comment: ""), label(fact.value, target: target))
     }
 
     private var brightnessControls: some View {
         let item = StudioLightDrafts.Target.brightness
-        let current = fact(for: item)
-        let value = current.flatMap { _ in model.values.drafts[item] }
-        let canEdit = current.map { item.accepts($0.value) } ?? false
+        let value = model.values.drafts[item]
         return VStack(alignment: .leading, spacing: 8) {
             Divider().padding(.top, 2)
             HStack(spacing: 8) {
@@ -135,35 +122,13 @@ struct StudioLightInspectorView: View {
                 if model.values.dirtyTargets.contains(item) { Circle().fill(Color.orange).frame(width: 5, height: 5).accessibilityLabel("未保存") }
                 Spacer()
                 Text(value.map { "\($0)%" } ?? "—").font(.caption.monospacedDigit())
-                refreshButton(for: item)
             }
             Slider(value: Binding(get: { Double(value ?? 35) }, set: { model.values.edit(item, value: UInt8($0.rounded())) }), in: 1...100, step: 1)
-                .disabled(busy || !canEdit).accessibilityLabel(NSLocalizedString("灯光亮度", comment: ""))
+                .disabled(busy || !canEdit(item)).accessibilityLabel(NSLocalizedString("灯光亮度", comment: ""))
             if model.values.unconfirmed.contains(item) {
                 Text("亮度保存结果待确认，请重新读取后保存。").font(.caption).foregroundStyle(.orange)
             }
         }
-    }
-
-    private func refreshButton(for item: StudioLightDrafts.Target) -> some View {
-        Button {
-            model.run(target: item, ble: bleManager, session: session)
-        } label: {
-            Image(systemName: "arrow.clockwise")
-        }
-        .buttonStyle(.borderless)
-        .disabled(busy)
-        .help(Text("重新读取"))
-        .accessibilityLabel(Text("重新读取"))
-    }
-
-    private func readSelectedState() {
-        model.run(target: target, ble: bleManager, session: session)
-    }
-
-    private func resetSelectionFeedback() {
-        model.clearFeedback()
-        if fact(for: target) == nil { readSelectedState() }
     }
 
     private func label(_ value: UInt8, target: StudioLightDrafts.Target) -> String {
@@ -178,9 +143,10 @@ struct StudioLightInspectorActions: View {
     @ObservedObject var presentation: StudioLCDInspectorModel
     let bleManager: AhaKeyBLEManager
     let mode: AhaKeyModeSlot
+    let read: () -> Void
     let write: () -> Void
 
-    private var target: StudioLightDrafts.Target { model.showsMultitask ? .brightness : model.target(for: mode) }
+    private var target: StudioLightDrafts.Target { model.target(for: mode) }
     private var busy: Bool { model.isBusy || session.isBusy || presentation.isReading || presentation.isWriting }
 
     var body: some View {
@@ -194,8 +160,10 @@ struct StudioLightInspectorActions: View {
                 Button("停止") { model.run(target: target, ble: bleManager, session: session, preview: .stop) }
                     .help(NSLocalizedString("停止灯效预览", comment: ""))
             }
+            StudioReadSettingsButton(isReading: model.isReading || presentation.isReading, action: read)
+                .disabled(busy)
             Button(action: write) {
-                StudioKeyboardWriteLabel(isReading: model.isReading || presentation.isReading, isBusy: false)
+                StudioKeyboardWriteLabel()
             }
                 .buttonStyle(.borderedProminent)
                 .help(model.pendingSummary(for: mode) + (presentation.modeDraft == nil ? "" : "\n" + NSLocalizedString("同时更新灯条和 LCD 展示方式", comment: "")))

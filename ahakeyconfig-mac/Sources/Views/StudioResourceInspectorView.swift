@@ -14,6 +14,9 @@ struct StudioResourceInspectorView: View {
     @Environment(\.isEnabled) private var editorEnabled
 
     private var busy: Bool { model.isBusy || model.isPreparing || session.isBusy }
+    private var selectedReadback: WS3ResourceReadback? {
+        model.readback(for: model.entry, on: ble.deviceUUIDForDisplay)
+    }
     private var multitask: Bool { model.entry >= 16 }
     private var entries: [UInt8] {
         StudioScreenArtworkPlan.entries(mode: mode.rawValue, presentation: multitask ? .multi : .single)
@@ -49,14 +52,11 @@ struct StudioResourceInspectorView: View {
             HStack {
                 Text(currentStatus).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button { model.read(ble: ble, session: session) } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).help(NSLocalizedString("读取显示信息（只读）", comment: ""))
-                    .disabled(busy)
-                Button { model.chooseDefault() } label: { Image(systemName: "arrow.uturn.backward") }
+                Button { model.chooseDefault(on: ble.deviceUUIDForDisplay) } label: { Image(systemName: "arrow.uturn.backward") }
                     .buttonStyle(.borderless)
                     .accessibilityLabel(NSLocalizedString("使用默认素材", comment: ""))
                     .help(NSLocalizedString("选择默认素材，写入后生效。", comment: ""))
-                    .disabled(busy || model.selected.map { WS3ResourceRestoreCommand.reportsDefault($0) || $0.writeState == .writing } != false)
+                    .disabled(busy || !model.canChooseDefault(on: ble.deviceUUIDForDisplay))
             }
 
             artworkPicker
@@ -99,11 +99,6 @@ struct StudioResourceInspectorView: View {
             operationFeedback
 
 
-        }
-        .onChange(of: ble.deviceUUIDForDisplay) { deviceID in
-            guard let deviceID, let lastReadDeviceID = model.deviceID, deviceID != lastReadDeviceID,
-                  !busy, !presentation.isWriting, editorEnabled else { return }
-            model.read(ble: ble, session: session)
         }
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.gif, .png, .jpeg, .bmp, .tiff]) { result in
             switch result {
@@ -174,7 +169,7 @@ struct StudioResourceInspectorView: View {
                     VStack(spacing: 10) {
                         Image(systemName: "photo.badge.plus").font(.system(size: 25, weight: .light)).foregroundStyle(.secondary)
                         Text(NSLocalizedString("选择图片或 GIF…", comment: "")).font(.callout.weight(.medium))
-                        if model.selected?.reportsValidUserResource == true {
+                        if selectedReadback?.reportsValidUserResource == true {
                             Text(NSLocalizedString("键盘上的图片暂不支持回看", comment: "")).font(.caption2).foregroundStyle(.secondary)
                         }
                     }
@@ -183,7 +178,7 @@ struct StudioResourceInspectorView: View {
             .frame(height: 110).frame(maxWidth: .infinity)
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.18), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
         }
-        .buttonStyle(.plain).disabled(busy || model.selected == nil)
+        .buttonStyle(.plain).disabled(busy)
         .accessibilityLabel(NSLocalizedString("选择图片或 GIF…", comment: ""))
     }
 
@@ -247,7 +242,7 @@ struct StudioResourceInspectorView: View {
 
     private var currentStatus: String {
         if model.defaultDrafts.contains(model.entry) { return NSLocalizedString("已选择默认素材，写入后生效。", comment: "") }
-        guard let selected = model.selected else { return NSLocalizedString("未读取", comment: "") }
+        guard let selected = selectedReadback else { return NSLocalizedString("未读取", comment: "") }
         if model.unconfirmed.contains(model.entry) { return NSLocalizedString("待核对", comment: "") }
         if selected.reportsValidUserResource {
             return String(format: NSLocalizedString("键盘：自定义素材 · %d 帧", comment: ""), Int(selected.frames))
@@ -270,7 +265,7 @@ struct StudioResourceInspectorView: View {
         if model.defaultDrafts.contains(entry) { return NSLocalizedString("待恢复默认", comment: "") }
         if model.unconfirmed.contains(entry) { return NSLocalizedString("待核对", comment: "") }
         if model.dirtyEntries.contains(entry) { return NSLocalizedString("未写入", comment: "") }
-        if let actual = model.display?.resources.first(where: { $0.id == entry }) {
+        if let actual = model.readback(for: entry, on: ble.deviceUUIDForDisplay) {
             if actual.reportsValidUserResource { return String(format: NSLocalizedString("已设置 · %d 帧", comment: ""), Int(actual.frames)) }
             if WS3ResourceRestoreCommand.reportsDefault(actual) { return NSLocalizedString("默认显示", comment: "") }
             return NSLocalizedString("待核对", comment: "")

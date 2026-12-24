@@ -43,20 +43,4 @@ final class AgentHandoffQueueTests: XCTestCase {
         }
         XCTAssertNil(result)
     }
-
-    func testReturningFromEditingDoesNotImmediatelyRetakeBluetoothForAllKeys() {
-        var reads = StudioReconnectKeyRead()
-        XCTAssertTrue(reads.begin(deviceID: "A", canRead: true))
-        reads.finish(movedOwnership: false)
-        reads.expectHandoff()
-        reads.observeDisconnect(isHandingOff: false)
-        reads.observeConnection(deviceID: "A")
-        XCTAssertFalse(reads.begin(deviceID: "A", canRead: true))
-        reads.observeDisconnect(isHandingOff: false)
-        reads.observeConnection(deviceID: "A")
-        XCTAssertTrue(reads.begin(deviceID: "A", canRead: true))
-        reads.finish(movedOwnership: false)
-        reads.expectHandoff()
-        XCTAssertTrue(reads.begin(deviceID: "B", canRead: true))
-    }
 }

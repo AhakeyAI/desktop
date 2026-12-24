@@ -11,18 +11,12 @@ struct StudioDeviceInspectorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if lever {
-                HStack {
-                    Text(NSLocalizedString("拨动动作", comment: "")).font(.headline)
-                    Spacer()
-                    Button { model.read(lever: true, ble: ble, session: session) } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(NSLocalizedString("重新读取键盘绑定", comment: ""))
-                    .accessibilityLabel(NSLocalizedString("重新读取键盘绑定", comment: ""))
-                }
+                Text(NSLocalizedString("拨动动作", comment: "")).font(.headline)
                 Text(NSLocalizedString("两档独立设置，适用于所有模式。", comment: ""))
                     .font(.caption).foregroundStyle(.secondary)
+                if factPosition(0) == nil {
+                    Text(NSLocalizedString("尚未读取当前设置", comment: "")).font(.caption).foregroundStyle(.secondary)
+                }
                 ForEach(0..<2, id: \.self) { index in
                     if index > 0 { Divider().padding(.vertical, 8) }
                     VStack(alignment: .leading, spacing: 12) {
@@ -35,17 +29,16 @@ struct StudioDeviceInspectorView: View {
                                     .accessibilityLabel(NSLocalizedString("有未写入的改动", comment: ""))
                             }
                         }
-                        if let draft = model.leverDraft, draft.positions.count == 2 {
-                            StudioLeverPositionEditor(position: Binding(get: {
-                                model.leverDraft?.positions[index] ?? draft.positions[index]
-                            }, set: { model.leverDraft?.set($0, at: index) }),
-                            approvalContent: { kind in
-                                let ownsStatusUpdates = model.leverDraft?.positions.firstIndex {
-                                    $0.bindType == 0 || $0.bindType == 1
-                                } == index
-                                return leverApprovalContent?(kind, ownsStatusUpdates) ?? AnyView(EmptyView())
-                            })
-                        }
+                        StudioLeverPositionEditor(position: Binding(get: {
+                            // An unknown type leaves every option unselected; it is never stored.
+                            draftPosition(index) ?? .init(bindType: .max, action: Data())
+                        }, set: { model.setLeverPosition($0, at: index) }),
+                        approvalContent: { kind in
+                            let ownsStatusUpdates = model.leverDraft?.positions.firstIndex {
+                                $0.bindType == 0 || $0.bindType == 1
+                            } == index
+                            return leverApprovalContent?(kind, ownsStatusUpdates) ?? AnyView(EmptyView())
+                        })
                     }
                 }
                 if let positions = model.leverDraft?.positions, !positions.contains(where: { $0.bindType == 0 }) {
@@ -60,22 +53,15 @@ struct StudioDeviceInspectorView: View {
                     ForEach([UInt16(0), 30, 60, 120], id: \.self) { value in
                         Text(standbyTitle(value)).tag(Optional(value))
                     }
-                }.disabled(model.standbyFact == nil)
+                }
                 HStack(spacing: 8) {
-                    if let actual = model.standbyFact?.value {
-                        Text(NSLocalizedString("已读取当前设置：", comment: "") + standbyTitle(actual))
+                    if let fact = model.standbyFact, fact.deviceID == ble.deviceUUIDForDisplay {
+                        Text(NSLocalizedString("已读取当前设置：", comment: "") + standbyTitle(fact.value))
                     } else {
                         Text(NSLocalizedString("尚未读取当前设置", comment: ""))
                     }
                     if model.isBusy {
                         ProgressView().controlSize(.small)
-                    } else {
-                        Button { model.read(lever: false, ble: ble, session: session) } label: {
-                            Image(systemName: "arrow.clockwise")
-                        }
-                        .buttonStyle(.borderless)
-                        .help(NSLocalizedString("重新读取", comment: ""))
-                        .accessibilityLabel(NSLocalizedString("重新读取", comment: ""))
                     }
                 }
                 .font(.caption)
@@ -109,8 +95,9 @@ struct StudioDeviceInspectorView: View {
         return positions[index]
     }
     private func factPosition(_ index: Int) -> SideSwitchReadback.Position? {
-        guard let positions = model.leverFact?.value, positions.indices.contains(index) else { return nil }
-        return positions[index]
+        guard let fact = model.leverFact, fact.deviceID == ble.deviceUUIDForDisplay,
+              fact.value.indices.contains(index) else { return nil }
+        return fact.value[index]
     }
     private func standbyTitle(_ value: UInt16) -> String {
         value == 0 ? NSLocalizedString("不自动待机", comment: "") : String(format: NSLocalizedString("%d 分钟", comment: ""), Int(value))

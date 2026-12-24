@@ -14,7 +14,6 @@ final class StudioInspectorSession: ObservableObject {
         let release: (UInt64) -> Void
         let pause: () async throws -> Void
         var prepare: () async throws -> Void = {}
-        var releasePreservingOwner: ((UInt64) -> Void)? = nil
     }
 
     enum Failure: Error, LocalizedError, Equatable {
@@ -38,12 +37,13 @@ final class StudioInspectorSession: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var editingDeviceID: String?
     private var hasEditingScope = false
+    private var acquireEditingConnection: (() throws -> UInt64?)?
+    private var editingOwnershipRevision: UInt64?
     private let access: Access
     private let timeout: Duration
     private let workspaceDeviceID: String?
     private var activeLease: UInt64?
     private var activeOperationID: UUID?
-    private var activeRelease: ((UInt64) -> Void)?
 
     init(access: Access, timeout: Duration = .seconds(15), workspaceDeviceID: String? = nil) {
         self.access = access
@@ -54,23 +54,31 @@ final class StudioInspectorSession: ObservableObject {
     /// Fix the device for an editing visit without taking the BLE lease. When
     /// initially unknown, only this session's first connection may establish it.
     @discardableResult
-    func beginEditing(deviceID: String?, isConnected: Bool) -> Bool {
+    func beginEditing(deviceID: String?, isConnected: Bool,
+                      acquireOnFirstIO: (() throws -> UInt64?)? = nil) -> Bool {
         guard !isBusy, !hasEditingScope else { return false }
         hasEditingScope = true
         editingDeviceID = isConnected ? Self.normalizedDeviceID(deviceID) : nil
+        acquireEditingConnection = acquireOnFirstIO
         return true
     }
 
-    func endEditing() {
+    /// Return only a connection actually borrowed by this visit. A manual
+    /// ownership change while editing supersedes the visit's handoff.
+    @discardableResult
+    func endEditing() -> Bool {
+        let revision = editingOwnershipRevision
+        acquireEditingConnection = nil
+        editingOwnershipRevision = nil
         hasEditingScope = false
         editingDeviceID = nil
+        return revision.map(access.isCurrent) ?? false
     }
 
     /// The caller captures a component target before entering. `Context` is
     /// usable only inside the operation, never as authorization for a later save.
     func withConnection<Value>(expectedDeviceID: String? = nil,
                                rebindEditingDeviceAfterRead: Bool = false,
-                               backgroundRead: Bool = false,
                                operation: (Context) async throws -> Value) async throws -> Value {
         guard !isBusy else { throw Failure.busy }
         try Task.checkCancellation()
@@ -80,18 +88,22 @@ final class StudioInspectorSession: ObservableObject {
         var lease: UInt64?
         defer {
             if activeOperationID == operationID {
-                if let lease, access.isCurrent(lease) { activeRelease?(lease) }
+                if let lease, access.isCurrent(lease) { access.release(lease) }
                 activeLease = nil
-                activeRelease = nil
                 activeOperationID = nil
                 isBusy = false
             }
         }
+        // Keep a single owner across multi-step reads/writes, without touching
+        // Bluetooth on entry, draft changes or a visit with no device I/O.
+        if let acquire = acquireEditingConnection {
+            editingOwnershipRevision = try acquire()
+            acquireEditingConnection = nil
+        }
         let acquiredLease = try access.begin()
         lease = acquiredLease
         activeLease = acquiredLease
-        activeRelease = backgroundRead ? access.releasePreservingOwner ?? access.release : access.release
-        if !backgroundRead { try await access.prepare() }
+        try await access.prepare()
         guard access.isCurrent(acquiredLease) else { throw Failure.ownershipChanged }
         let deadline = ContinuousClock.now.advanced(by: timeout)
         while true {
@@ -117,12 +129,11 @@ final class StudioInspectorSession: ObservableObject {
     }
 
     func cancelCurrentOperation() {
-        let lease = activeLease, release = activeRelease
+        let lease = activeLease
         activeLease = nil
-        activeRelease = nil
         activeOperationID = nil
         isBusy = false
-        if let lease, access.isCurrent(lease) { release?(lease) }
+        if let lease, access.isCurrent(lease) { access.release(lease) }
     }
 
     /// Recheck after an awaited read and before starting the next device command.

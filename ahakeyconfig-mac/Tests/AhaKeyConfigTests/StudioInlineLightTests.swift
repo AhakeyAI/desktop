@@ -21,6 +21,44 @@ final class StudioInlineLightTests: XCTestCase {
         XCTAssertEqual(drafts.fact(for: .brightness, deviceID: "HW2")?.value, 45)
     }
 
+    func testSelectingLightScopeOnlyChangesTheNextReadTarget() {
+        let model = StudioLightInspectorModel(defaults: UserDefaults(suiteName: UUID().uuidString)!)
+        model.selectedState = 7
+        XCTAssertEqual(model.target(for: .mode2), target)
+        XCTAssertEqual(model.target(for: .mode3), .effect(mode: 3, state: 7))
+        model.showsMultitask = true
+        XCTAssertEqual(model.target(for: .mode2), .brightness)
+        model.showsMultitask = false
+        XCTAssertEqual(model.target(for: .mode2), target)
+        XCTAssertFalse(model.isBusy)
+        XCTAssertTrue(model.values.facts.isEmpty)
+        XCTAssertTrue(model.values.drafts.isEmpty)
+    }
+
+    func testOfflineEditsSurviveFirstReadWithoutInventingWriteBaselines() throws {
+        let suite = "StudioInlineLightTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let editor = StudioLightInspectorModel(defaults: defaults)
+        editor.values.edit(target, value: 3)
+        editor.values.edit(.brightness, value: 50)
+        let restored = StudioLightInspectorModel(defaults: defaults)
+        XCTAssertTrue(restored.values.facts.isEmpty)
+        XCTAssertEqual(restored.values.dirtyTargets, [target, .brightness])
+        XCTAssertNil(restored.writePlan(for: .mode2))
+        XCTAssertNil(StudioInlineLightOperation.saving(target: target, values: restored.values))
+
+        restored.values.observe(.brightness, fact: .init(deviceID: baseline.deviceID, value: 35))
+        XCTAssertNil(restored.writePlan(for: .mode2))
+        restored.showsMultitask = true
+        XCTAssertEqual(restored.writePlan(for: .mode2)?.items.map(\.desired), [50])
+        restored.showsMultitask = false
+        restored.values.observe(target, fact: baseline)
+        let plan = try XCTUnwrap(restored.writePlan(for: .mode2))
+        XCTAssertEqual(plan.items.map(\.desired), [3, 50])
+        XCTAssertEqual(plan.items.map(\.baseline.value), [10, 35])
+    }
+
     func testChoosingMultitaskEnablesWriteWithoutBrightnessChanges() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let model = StudioLightInspectorModel(defaults: defaults)

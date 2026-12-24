@@ -33,8 +33,6 @@ extension StudioInspectorSession {
             try await Task.sleep(for: .milliseconds(100))
         }, prepare: {
             await bleManager.studioPresentation.quiesce()
-        }, releasePreservingOwner: { _ in
-            agentManager.setBluetoothConnectionOwner(originalOwner, bleManager: bleManager)
         }), workspaceDeviceID: workspaceDeviceID)
     }
 }

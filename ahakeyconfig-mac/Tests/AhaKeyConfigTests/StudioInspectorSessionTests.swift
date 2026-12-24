@@ -24,6 +24,53 @@ final class StudioInspectorSessionTests: XCTestCase {
         }
     }
 
+    func testRepeatedLocalEditsDoNotBorrowBluetoothOrWaitForHandoff() {
+        let device = Device()
+        device.ready = false
+        let session = StudioInspectorSession(access: device.access())
+        for _ in 0..<100 {
+            XCTAssertTrue(session.beginEditing(deviceID: device.deviceID, isConnected: true, acquireOnFirstIO: {
+                XCTFail("Opening an editor must not touch the Bluetooth owner")
+                return nil
+            }))
+            XCTAssertFalse(session.isBusy)
+            XCTAssertFalse(session.endEditing())
+        }
+        XCTAssertEqual(device.begins, 0)
+        XCTAssertEqual(device.pauses, 0)
+        XCTAssertEqual(device.releases, 0)
+    }
+
+    func testManualReadAndSaveShareOneHandoffAndReturnOnce() async throws {
+        let device = Device()
+        let session = StudioInspectorSession(access: device.access())
+        var claims = 0
+        XCTAssertTrue(session.beginEditing(deviceID: device.deviceID, isConnected: true, acquireOnFirstIO: {
+            claims += 1
+            return device.revision
+        }))
+        XCTAssertEqual(claims, 0)
+        for _ in 0..<2 {
+            try await session.withConnection { _ in
+                XCTAssertEqual(claims, 1)
+                XCTAssertTrue(session.isBusy)
+            }
+            XCTAssertFalse(session.isBusy)
+        }
+        XCTAssertEqual(device.begins, 2)
+        XCTAssertTrue(session.endEditing())
+        XCTAssertFalse(session.endEditing())
+    }
+
+    func testReturningFromEditorDoesNotOverrideUserSelectedOwner() async throws {
+        let device = Device()
+        let session = StudioInspectorSession(access: device.access())
+        XCTAssertTrue(session.beginEditing(deviceID: device.deviceID, isConnected: true, acquireOnFirstIO: { device.revision }))
+        try await session.withConnection { _ in }
+        device.revision += 1
+        XCTAssertFalse(session.endEditing())
+    }
+
     func testPreparationFinishesBeforeIOAndCannotReleaseANewerOwner() async throws {
         let device = Device()
         var prepared = false
@@ -52,18 +99,6 @@ final class StudioInspectorSessionTests: XCTestCase {
         XCTAssertEqual(result, [3, 2])
         XCTAssertEqual(device.begins, 1); XCTAssertEqual(device.releases, 1)
         XCTAssertEqual(device.pauses, 0); XCTAssertFalse(session.isBusy)
-    }
-
-    func testBackgroundReadRestoresOriginalOwnerWithoutPreparingPresentation() async throws {
-        let device = Device()
-        var access = device.access()
-        access.prepare = { XCTFail("Background reads do not change presentation") }
-        var restored = 0
-        access.releasePreservingOwner = { _ in restored += 1 }
-        let session = StudioInspectorSession(access: access)
-        _ = try await session.withConnection(expectedDeviceID: device.deviceID, backgroundRead: true) { $0.deviceID }
-        XCTAssertEqual(restored, 1)
-        XCTAssertEqual(device.releases, 0)
     }
 
     func testDeviceScopedWorkspaceCannotRebindArtworkReadToAnotherKeyboard() async throws {

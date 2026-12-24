@@ -57,6 +57,34 @@ final class StudioResourceDraftStoreTests: XCTestCase {
         XCTAssertEqual(loaded.snapshot.items.first?.sourceFrameCount, 13)
     }
 
+    func testDefaultSelectionBeforeReadIsLocalAndSurvivesExplicitRead() async {
+        let model = StudioResourceInspectorModel()
+        model.selectPresentation(.multi, mode: .mode0)
+        model.chooseDefault(on: nil)
+        XCTAssertEqual(model.defaultDrafts, [16])
+        XCTAssertNil(model.deviceID)
+        XCTAssertNil(model.display)
+        XCTAssertFalse(model.canWrite)
+
+        let session = StudioInspectorSession(access: .init(begin: { 1 }, isCurrent: { $0 == 1 },
+            isReady: { true }, generation: { 7 }, deviceID: { "A" }, release: { _ in }, pause: {}))
+        let resources = (UInt8(0)..<19).compactMap {
+            WS3ResourceReadback(id: $0, basic: .resourceBasic(userValid: false, writeState: .empty),
+                integrity: .resourceIntegrity(frames: 0, bytes: 0, crc32: 0))
+        }
+        let loaded = await withCheckedContinuation { continuation in
+            model.read(session: session, completion: { continuation.resume(returning: $0) }) {
+                WS3DisplaySnapshot(generation: 7, brightness: 35, resources: resources)
+            }
+        }
+        XCTAssertTrue(loaded)
+        XCTAssertEqual(model.defaultDrafts, [16])
+        XCTAssertEqual(model.deviceID, "A")
+        model.selectEntry(17)
+        XCTAssertFalse(model.canChooseDefault(on: "A"))
+        XCTAssertTrue(model.canChooseDefault(on: "B"))
+    }
+
     func testLegacyScreenReadReturnsTheLeaseAndBindsTheEditorWithoutResourceReadback() async {
         let model = StudioResourceInspectorModel()
         var acquired = 0, released = 0, legacy = false

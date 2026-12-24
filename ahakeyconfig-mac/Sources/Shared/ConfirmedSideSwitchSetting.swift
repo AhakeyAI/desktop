@@ -70,6 +70,15 @@ public struct SideSwitchBindingDraft: Codable {
     private var explicitlyEdited: Set<Int> = []
     public init(readback: SideSwitchReadback) { positions = readback.positions }
 
+    /// Replace placeholders from offline editing without treating them as choices.
+    public func applyingEdits(to readback: SideSwitchReadback) -> Self {
+        var result = Self(readback: readback)
+        for index in positions.indices where explicitlyEdited.contains(index) {
+            result.set(positions[index], at: index)
+        }
+        return result
+    }
+
     /// A single-side customization defaults the untouched peer to Disabled.
     /// An explicit choice on the peer is preserved, including a factory choice.
     public mutating func set(_ position: SideSwitchReadback.Position, at index: Int) {

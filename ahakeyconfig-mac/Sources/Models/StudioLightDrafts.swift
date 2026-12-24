@@ -66,7 +66,8 @@ struct StudioLightDrafts: Codable {
     }
 
     mutating func edit(_ target: Target, value: UInt8) {
-        guard target.accepts(value), let fact = facts[target], target.accepts(fact.value) else { return }
+        guard target.accepts(value) else { return }
+        if let fact = facts[target], !target.accepts(fact.value) { return }
         drafts[target] = value
     }
 
