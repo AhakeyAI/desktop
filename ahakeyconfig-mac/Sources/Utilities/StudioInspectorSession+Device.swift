@@ -14,15 +14,14 @@ extension StudioInspectorSession {
             originalOwner = agentManager.bluetoothConnectionOwner
             agentManager.setBluetoothConnectionOwner(.ahaKeyStudio, bleManager: bleManager)
             let revision = agentManager.bluetoothOwnershipRevision
-            if !bleManager.isConnected && !bleManager.isScanning {
-                bleManager.userInitiatedConnect()
-            }
+            agentManager.connectForInspector(bleManager)
             return revision
         }, isCurrent: { revision in
             agentManager.bluetoothConnectionOwner == .ahaKeyStudio &&
                 agentManager.bluetoothOwnershipRevision == revision
         }, isReady: {
-            bleManager.isConnected && bleManager.commandCharReady && bleManager.notifyCharReady
+            !agentManager.studioHandoffPending && bleManager.isConnected &&
+                bleManager.commandCharReady && bleManager.notifyCharReady
         }, generation: {
             bleManager.configurationSnapshot.generation
         }, deviceID: {

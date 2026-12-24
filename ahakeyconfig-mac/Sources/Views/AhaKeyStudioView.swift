@@ -2719,6 +2719,8 @@ struct AhaKeyStudioView: View {
     private func enterEditingConfiguration() -> Bool {
         guard !reconnectKeyRead.isReading, let deviceID = scope.deviceID,
               inspectorSession.beginEditing(deviceID: deviceID, isConnected: true) else { return false }
+        agentReconnectMonitorID = nil
+        isTransitioningToKeyboardControl = false
         bleManager.isStudioEditingVisitActive = true
         agentManager.setBluetoothConnectionOwner(.ahaKeyStudio, bleManager: bleManager)
         if usesLegacyEditor {
@@ -2760,7 +2762,6 @@ struct AhaKeyStudioView: View {
             return true
         }
         clearInlineKeyEditing()
-        isTransitioningToKeyboardControl = false
         syncStatusMessage = NSLocalizedString("草稿保存在本地，写入时临时连接键盘。", comment: "")
         return true
     }
@@ -2862,6 +2863,9 @@ struct AhaKeyStudioView: View {
     private func returnToKeyboardControl() {
         bleManager.isStudioEditingVisitActive = false
         isTransitioningToKeyboardControl = true
+        if agentManager.bluetoothConnectionOwner == .ahaKeyStudio {
+            reconnectKeyRead.expectHandoff()
+        }
         agentManager.setBluetoothConnectionOwner(.agentDaemon, bleManager: bleManager)
         syncStatusMessage = NSLocalizedString("正在恢复键盘控制，Agent 正在连接键盘…", comment: "")
         monitorAgentReconnect()
@@ -2869,28 +2873,34 @@ struct AhaKeyStudioView: View {
 
     private func monitorAgentReconnect() {
         let id = UUID()
+        let revision = agentManager.bluetoothOwnershipRevision
         agentReconnectMonitorID = id
         Task { @MainActor in
-            for i in 0..<40 {
-                guard agentReconnectMonitorID == id else { return }
-                try? await Task.sleep(nanoseconds: UInt64(i == 0 ? 200 : 500) * 1_000_000)
-                agentManager.refreshBLEConnectionStatus(shouldQuery: true)
-                try? await Task.sleep(nanoseconds: 100_000_000)
-                guard agentReconnectMonitorID == id else { return }
-                if agentManager.isAgentBLEConnected {
-                    syncStatusMessage = NSLocalizedString("已返回键盘控制，Agent 将接管蓝牙。", comment: "")
+            defer {
+                if agentReconnectMonitorID == id {
                     isTransitioningToKeyboardControl = false
                     agentReconnectMonitorID = nil
+                }
+            }
+            let current = {
+                agentReconnectMonitorID == id && agentManager.bluetoothConnectionOwner == .agentDaemon &&
+                    agentManager.bluetoothOwnershipRevision == revision
+            }
+            for i in 0..<40 {
+                try? await Task.sleep(nanoseconds: UInt64(i == 0 ? 200 : 500) * 1_000_000)
+                guard current() else { return }
+                agentManager.refreshBLEConnectionStatus(shouldQuery: true)
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                guard current() else { return }
+                if agentManager.isAgentBLEConnected {
+                    syncStatusMessage = NSLocalizedString("已返回键盘控制，Agent 将接管蓝牙。", comment: "")
                     return
                 }
                 if i == 16 {
                     agentManager.start()
                 }
             }
-            guard agentReconnectMonitorID == id else { return }
             syncStatusMessage = NSLocalizedString("Agent 尚未连接键盘，请检查后台状态。", comment: "")
-            isTransitioningToKeyboardControl = false
-            agentReconnectMonitorID = nil
         }
     }
 
