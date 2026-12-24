@@ -20,7 +20,6 @@ final class StudioLightInspectorModel: ObservableObject {
         }
     }
     let writeCompleted = PassthroughSubject<(message: String, wrote: Bool), Never>()
-    let readCompleted = PassthroughSubject<Void, Never>()
     @Published var batchConflict: StudioInlineLightBatch.Conflict?
     @Published var showsMultitask = false {
         didSet { if showsMultitask { multitaskDemoStartedAt = Date().timeIntervalSince1970 } }
@@ -43,13 +42,20 @@ final class StudioLightInspectorModel: ObservableObject {
     }
 
     func target(for mode: AhaKeyModeSlot) -> StudioLightDrafts.Target {
-        .effect(mode: UInt8(mode.rawValue), state: selectedState)
+        showsMultitask ? .brightness : .effect(mode: UInt8(mode.rawValue), state: selectedState)
+    }
+
+    func readCurrentSettings(mode: AhaKeyModeSlot, ble: AhaKeyBLEManager,
+                             session: StudioInspectorSession, presentation: StudioLCDInspectorModel) {
+        guard !isBusy, !session.isBusy, !presentation.isReading, !presentation.isWriting else { return }
+        presentation.invalidateFacts()
+        run(target: target(for: mode), ble: ble, session: session, presentation: presentation)
     }
 
     func previewEffect(_ effect: LightEffectStyle, mode: AhaKeyModeSlot,
                        ble: AhaKeyBLEManager, session: StudioInspectorSession) {
         let selected = target(for: mode)
-        guard !isBusy, !session.isBusy, effect != .off, let brightness = values.drafts[.brightness],
+        guard !showsMultitask, !isBusy, !session.isBusy, effect != .off, let brightness = values.drafts[.brightness],
               let fact = values.facts[selected], selected.accepts(fact.value) else { return }
         values.edit(selected, value: effect.firmwareIndex)
         run(target: selected, ble: ble, session: session, preview: .light(effect: effect.firmwareIndex, brightness: brightness))
@@ -120,7 +126,8 @@ final class StudioLightInspectorModel: ObservableObject {
     }
 
     func run(target: StudioLightDrafts.Target, ble: AhaKeyBLEManager, session: StudioInspectorSession,
-             save: Bool = false, overwrite: Conflict? = nil, preview: WS3DisplayPreview? = nil) {
+             save: Bool = false, overwrite: Conflict? = nil, preview: WS3DisplayPreview? = nil,
+             presentation: StudioLCDInspectorModel? = nil) {
         guard !isBusy, !session.isBusy else { return }
         let baseline = values.facts[target]
         let action: StudioInlineLightOperation.Action
@@ -134,6 +141,7 @@ final class StudioLightInspectorModel: ObservableObject {
             cached: baseline?.deviceID ?? values.facts[.brightness]?.deviceID)
         let scope = preview == .stop ? NSLocalizedString("临时预览", comment: "") : Self.scopeTitle(target)
         perform(scope: scope, session: session, reading: !save && preview == nil) { [self] in
+            var peerFacts: [StudioLightDrafts.Target: StudioLightDrafts.Fact] = [:]
             let result = try await StudioInlineLightOperation.run(target: target, action: action,
                 session: session, expectedDeviceID: deviceID, read: { selected, context in
                     guard values.permitsReadback(deviceID: context.deviceID) else {
@@ -145,10 +153,14 @@ final class StudioLightInspectorModel: ObservableObject {
                     switch selected {
                     case .brightness: actual = brightness
                     case .effect(let mode, let state):
-                        if case .read = action {
-                            values.observe(.brightness, fact: .init(deviceID: context.deviceID, value: brightness))
-                        }
                         actual = try await ble.readWS3SingleLightForEditing(mode: mode, state: state).effect
+                        if case .read = action {
+                            for peer in values.missingPeerStates(for: selected, deviceID: context.deviceID) {
+                                try session.validate(context)
+                                let effect = try await ble.readWS3SingleLightForEditing(mode: mode, state: peer).effect
+                                peerFacts[.effect(mode: mode, state: peer)] = .init(deviceID: context.deviceID, value: effect)
+                            }
+                        }
                     }
                     return .init(selected: .init(deviceID: context.deviceID, value: actual), brightness: brightness)
                 }, save: { setting, actual, generation in
@@ -159,8 +171,16 @@ final class StudioLightInspectorModel: ObservableObject {
             // Publish only after the lease's final device/generation check.
             switch result {
             case .read(let reading):
-                observe(reading, target: target)
+                try Task.checkCancellation()
+                var updated = values
+                updated.observe(.brightness, fact: .init(deviceID: reading.selected.deviceID, value: reading.brightness))
+                updated.observe(target, fact: reading.selected)
+                for (peer, fact) in peerFacts { updated.observe(peer, fact: fact) }
+                values = updated
                 message = NSLocalizedString("已读取当前设置。", comment: "")
+                // The explicit read has returned the BLE lease. Only now can the
+                // presentation owner report the current single/multitask mode.
+                presentation?.read(using: .production(ble: ble))
             case .readOnly(let reading):
                 showsError = true
                 if let preview {
@@ -275,7 +295,6 @@ final class StudioLightInspectorModel: ObservableObject {
             defer {
                 if operationID == id {
                     isReading = false; isBusy = false; operation = nil; operationID = nil
-                    if reading { readCompleted.send() }
                 }
             }
             do {

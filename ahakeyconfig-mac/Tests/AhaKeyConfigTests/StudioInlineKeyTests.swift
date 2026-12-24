@@ -7,6 +7,40 @@ final class StudioInlineKeyTests: XCTestCase {
         .init(mode: 2, keyIndex: index, actionType: type, action: Data(action), description: Data("Accept".utf8))
     }
 
+    func testWriteWithoutManualReadReviewsDeviceDifferencesBeforeAnyWrite() throws {
+        let actual = key([HIDUsage.enter])
+        let fact = StudioInlineKeyFact(deviceID: "A", value: actual)
+        let target = StudioInlineKeyTarget(mode: 2, index: 1)
+        var draft = try XCTUnwrap(StudioKeyWriteProposal.draft(from: actual,
+            preserving: AhaKeyModeDraft.default(for: .mode2).key(for: .approve)))
+        XCTAssertNil(try fact.reviewBeforeFirstWrite(draft, target: target))
+        draft.shortcut = ShortcutBinding(keyCode: HIDUsage.backspace)
+        draft.description = "确认"
+        XCTAssertThrowsError(try fact.reviewBeforeFirstWrite(draft, target: target))
+        draft.description = "Changed"
+        let review = try XCTUnwrap(fact.reviewBeforeFirstWrite(draft, target: target))
+        XCTAssertEqual(review.actual, actual)
+        XCTAssertEqual(review.desired.action, Data([HIDUsage.backspace]))
+        XCTAssertEqual(review.desired.description, Data("Changed".utf8))
+        XCTAssertEqual(review.deviceID, "A")
+        XCTAssertThrowsError(try fact.reviewBeforeFirstWrite(draft, target: .init(mode: 1, index: 1)))
+        XCTAssertThrowsError(try fact.reviewBeforeFirstWrite(draft, target: .init(mode: 2, index: 3)))
+    }
+
+    func testFirstVoiceWriteReviewsRouteEvenWhenOrdinaryProjectionIsUnchanged() throws {
+        var draft = AhaKeyModeDraft.default(for: .mode2).key(for: .voice)
+        draft.voicePreset = .systemDictation
+        let route = try XCTUnwrap(K1OutputRoute(kind: .ordinary, action: Data()))
+        let actual = StudioK1VoiceProposal.projection(route, mode: 2,
+            description: try StudioK1VoiceProposal.description(for: draft))
+        let fact = StudioInlineKeyFact(deviceID: "A", value: actual, k1Route: route)
+        let review = try XCTUnwrap(fact.reviewBeforeFirstWrite(draft, target: .init(mode: 2, index: 0)))
+        XCTAssertEqual(review.actual, review.desired)
+        XCTAssertEqual(review.k1Route, route)
+        XCTAssertEqual(review.desiredK1Route?.kind, .consumer)
+        XCTAssertEqual(review.voiceDraft, draft)
+    }
+
     func testImportsOnlyLosslesslyRepresentableShortcuts() throws {
         let original = AhaKeyModeDraft.default(for: .mode2).key(for: .approve)
         let actual = key([HIDUsage.leftControl, HIDUsage.leftGUI, HIDUsage.enter])

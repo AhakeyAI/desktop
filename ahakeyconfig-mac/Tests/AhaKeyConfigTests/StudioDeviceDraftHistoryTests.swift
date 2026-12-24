@@ -13,6 +13,47 @@ final class StudioDeviceDraftHistoryTests: XCTestCase {
     private var factory: [SideSwitchReadback.Position] {
         [.init(bindType: 0, action: Data()), .init(bindType: 1, action: Data())]
     }
+    func testEditingBeforeFirstReadCreatesOnlyDeviceScopedDrafts() {
+        let store = defaults(), id = UUID().uuidString
+        let model = StudioDeviceInspectorModel(defaults: store, scope: StudioDeviceScope(id))
+        XCTAssertNil(model.leverDraft)
+        XCTAssertFalse(model.leverDirty)
+        model.setLeverPosition(.init(bindType: 2, action: Data()), at: 1)
+        model.standbyDraft = 30
+        XCTAssertEqual(model.leverDraft?.positions.map(\.bindType), [2, 2])
+        XCTAssertNil(model.leverFact)
+        XCTAssertNil(model.standbyFact)
+        XCTAssertFalse(model.canWriteLever)
+
+        let other = StudioDeviceInspectorModel(defaults: store, scope: StudioDeviceScope(UUID().uuidString))
+        XCTAssertNil(other.leverDraft)
+        XCTAssertNil(other.standbyDraft)
+        let reopened = StudioDeviceInspectorModel(defaults: store, scope: StudioDeviceScope(id))
+        reopened.observeLever(.init(deviceID: id, value: factory))
+        reopened.observeStandby(.init(deviceID: id, value: 60))
+        XCTAssertEqual(reopened.leverDraft?.positions.map(\.bindType), [0, 2])
+        XCTAssertEqual(reopened.standbyDraft, 30)
+        XCTAssertTrue(reopened.canWriteLever)
+        XCTAssertTrue(reopened.standbyDirty)
+    }
+
+    func testReadAfterOfflineEditKeepsUntouchedLeverPositionDisabled() {
+        let store = defaults(), id = UUID().uuidString
+        let disabled = SideSwitchReadback.Position(bindType: 2, action: Data())
+        let first = StudioDeviceInspectorModel(defaults: store, scope: StudioDeviceScope(id))
+        first.observeLever(.init(deviceID: id, value: factory))
+        let reopened = StudioDeviceInspectorModel(defaults: store, scope: StudioDeviceScope(id))
+        reopened.setLeverPosition(disabled, at: 1)
+        XCTAssertFalse(reopened.canWriteLever)
+
+        // The upper position was disabled on another computer after our last read.
+        let actual = [disabled, factory[1]]
+        reopened.observeLever(.init(deviceID: id, value: actual))
+        XCTAssertEqual(reopened.leverFact?.value, actual)
+        XCTAssertEqual(reopened.leverDraft?.positions, [disabled, disabled])
+        XCTAssertTrue(reopened.canWriteLever)
+    }
+
     func testRelaunchPreservesDirtyDraftButCannotWriteFromHistoricalFact() {
         let defaults = defaults(), first = StudioDeviceInspectorModel(defaults: defaults)
         first.observeStandby(.init(deviceID: "A", value: 60))

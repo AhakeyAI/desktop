@@ -59,7 +59,7 @@ final class StudioDeviceThemeModel: ObservableObject {
     /// Choosing a tab only stages a local draft. Device I/O is reserved for
     /// the screen editor's explicit Write to Keyboard submission.
     func choose(_ theme: AhaKeyDeviceTheme) {
-        guard !isBusy, confirmed != nil, deviceID != nil else { return }
+        guard !isBusy, deviceID != nil else { return }
         draft = theme == confirmed ? nil : theme
         showsError = false
     }

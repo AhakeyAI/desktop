@@ -154,7 +154,6 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     @Published private(set) var isEditingOrdinaryKey = false
     @Published private(set) var isManagingVoiceHandoff = false
     @Published private(set) var isManagingK1Route = false
-    private var reconnectKeyReadOperation: UUID?
     private var isInitializingK1Routes = false
     private var k1RouteOperationID: UUID?
     private var k1UnavailableProofGeneration: UInt64?
@@ -867,7 +866,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         if isManagingK1Route {
             let b = [UInt8](data)
             let baseQuery = b.count >= 5 && [UInt8(0x00), 0x9F, 0x9E].contains(b[2])
-            let initializationQuery = (isInitializingK1Routes || reconnectKeyReadOperation == k1RouteOperationID) && b.count >= 5 &&
+            let initializationQuery = isInitializingK1Routes && b.count >= 5 &&
                 ((b[2] == 0x87 && b.count == 7) || (b[2] == 0x96 && b.count == 5))
             guard baseQuery || initializationQuery else { return }
         }
@@ -1877,42 +1876,6 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         guard profile.mayQueryOrdinaryKeys else { throw OLEDUploadError.unsupportedReadOnlyProfile }
         try ensureConfigurationReadSession(generation)
         return try await requireOrdinaryKey(mode: mode, index: index)
-    }
-
-    /// Rebuild the keyboard display and host voice routes in a single read-only
-    /// configuration visit, with only one capability read.
-    func readKeysAfterReconnect(deviceID: String) async throws -> [(StudioInlineKeyFact, UInt8?)] {
-        let operation = try await beginK1RouteOperation()
-        let generation = commandSessionGeneration
-        reconnectKeyReadOperation = operation
-        defer {
-            if reconnectKeyReadOperation == operation { reconnectKeyReadOperation = nil }
-            endK1RouteOperation(operation)
-        }
-        let profile = try await readFirmwareCapabilityProfile()
-        guard profile.mayQueryOrdinaryKeys else { throw OLEDUploadError.unsupportedReadOnlyProfile }
-        let routes: K1OutputRouteTransaction.Snapshot?
-        do {
-            routes = try await K1OutputRouteTransaction.read(checkSession: {
-                try self.ensureK1RouteOperation(operation, generation: generation)
-            }, exchange: { try await self.exchangeK1Route($0, generation: generation) })
-        } catch K1OutputRouteTransaction.Failure.unsupported { routes = nil }
-        let legacyVoice = routes == nil && profile.mayQueryVoiceOnboarding ? try await readVoiceOnboardingState() : nil
-        var results: [(StudioInlineKeyFact, UInt8?)] = []
-        for index: UInt8 in 0..<4 {
-            for mode: UInt8 in 0..<4 {
-                try Task.checkCancellation()
-                try ensureK1RouteOperation(operation, generation: generation)
-                guard case .value(let actual) = try await readOrdinaryKey(mode: mode, keyIndex: index) else { continue }
-                let route = index == 0 ? routes?.routes[Int(mode)] : nil
-                if let route, StudioK1VoiceProposal.projection(route, mode: mode, description: actual.description) != actual {
-                    continue
-                }
-                if index == 0, route == nil, legacyVoice == nil { continue }
-                results.append((.init(deviceID: deviceID, value: actual, k1Route: route), index == 0 ? legacyVoice : nil))
-            }
-        }
-        return results
     }
 
     /// New routing is proved on every acquired connection, never inferred from

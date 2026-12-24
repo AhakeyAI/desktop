@@ -5,13 +5,13 @@ struct StudioScreenSummaryView: View {
     @ObservedObject var model: StudioResourceInspectorModel
     @ObservedObject var presentation: StudioLCDInspectorModel
     @ObservedObject var ble: AhaKeyBLEManager
-    @ObservedObject var session: StudioInspectorSession
     let mode: AhaKeyModeSlot
     private var actualMode: WS3PresentationMode? {
-        guard presentation.overview?.connected == true else { return nil }
+        guard let deviceID = ble.deviceUUIDForDisplay, deviceID == model.deviceID,
+              presentation.overview?.connected == true else { return nil }
         return presentation.overview?.requestedMode ?? .single
     }
-    private var shownMode: WS3PresentationMode { actualMode ?? presentation.selectedMode ?? .single }
+    private var shownMode: WS3PresentationMode { actualMode ?? presentation.modeDraft ?? .single }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -38,16 +38,6 @@ struct StudioScreenSummaryView: View {
                 }
             }
         }.padding(.vertical, 10)
-        .task {
-            guard let deviceID = ble.deviceUUIDForDisplay,
-                  model.readback(for: UInt8(mode.rawValue * 4), on: deviceID) == nil else {
-                presentation.read(using: .production(ble: ble))
-                return
-            }
-            model.read(ble: ble, session: session) { _ in
-                presentation.read(using: .production(ble: ble))
-            }
-        }
     }
     private func status(_ entry: UInt8) -> String {
         if entry < 16, entry % 4 == 3, model.completedFallbacks.contains(entry - 3), model.screenDirtyEntries.contains(entry - 3) {

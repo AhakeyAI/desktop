@@ -136,9 +136,6 @@ final class StudioResourceInspectorModel: ObservableObject {
         dirtyEntries.filter { $0 >= 16 || $0 % 4 != 0 || completedFallbacks.contains($0) }
     }
 
-    func select(mode: AhaKeyModeSlot) {
-        selectEntry(UInt8(mode.rawValue * 4 + 1))
-    }
     func selectPresentation(_ presentation: WS3PresentationMode, mode: AhaKeyModeSlot) {
         if StudioScreenArtworkPlan.entries(mode: mode.rawValue, presentation: presentation).contains(entry) { return }
         selectEntry(presentation == .multi ? 16 : UInt8(mode.rawValue * 4 + 1))
@@ -190,8 +187,14 @@ final class StudioResourceInspectorModel: ObservableObject {
         drafts[idle] = nil; defaultDrafts.remove(idle); completedFallbacks.remove(idle)
     }
 
-    func chooseDefault() {
-        guard !isBusy, !isPreparing, let selected, !WS3ResourceRestoreCommand.reportsDefault(selected) else { return }
+    func canChooseDefault(on connectedDeviceID: String?) -> Bool {
+        guard !isBusy, !isPreparing, !defaultDrafts.contains(entry) else { return false }
+        guard let actual = readback(for: entry, on: connectedDeviceID) else { return true }
+        return actual.writeState != .writing && !WS3ResourceRestoreCommand.reportsDefault(actual)
+    }
+
+    func chooseDefault(on connectedDeviceID: String?) {
+        guard canChooseDefault(on: connectedDeviceID) else { return }
         drafts[entry] = nil; defaultDrafts.insert(entry); message = nil
     }
 

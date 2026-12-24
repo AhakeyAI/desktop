@@ -11,8 +11,8 @@ import UniformTypeIdentifiers
 import VibeBar
 
 enum StudioConfigurationModePresentation {
-    static func isEditing(owner: BluetoothConnectionOwner) -> Bool {
-        owner == .ahaKeyStudio
+    static func isEditing(owner: BluetoothConnectionOwner, editingDraft: Bool = false) -> Bool {
+        editingDraft || owner == .ahaKeyStudio
     }
 }
 
@@ -41,6 +41,7 @@ struct AhaKeyStudioView: View {
     private var baselineDeviceID: String? { scope.deviceID }
     @State private var selectedMode: AhaKeyModeSlot
     @State private var selectedPart: AhaKeyStudioPart
+    @State private var pendingInspectorPart: AhaKeyStudioPart?
     @State private var lightBarPreview: IDEState
     @State private var modeCustomNames: [Int: String] = [:]
     @State private var lastSyncDate: Date?
@@ -91,8 +92,6 @@ struct AhaKeyStudioView: View {
     @State private var inlineKeyTask: Task<Void, Never>?
     @State private var inlineKeyOperationID = UUID()
     @State private var inlineKeyReadID: UUID?
-    @State private var reconnectKeyRead = StudioReconnectKeyRead()
-    @State private var reconnectKeyTask: Task<Void, Never>?
     @AppStorage private var inlineKeyUnconfirmedData: Data
     private var inlineKeyUnconfirmed: Set<String> {
         get { StudioWriteReceipts.decode(inlineKeyUnconfirmedData) }
@@ -111,7 +110,6 @@ struct AhaKeyStudioView: View {
     @State private var legacyComponentEditing = false
     @State private var legacyWritePlan: StudioLegacyComponentPlan?
     @State private var legacyComponentTask: Task<Void, Never>?
-    @State private var isReadingLegacyEditor = false
     @State private var agentReconnectMonitorID: UUID?
 
     init(bleManager: AhaKeyBLEManager, seed: StudioWorkspaceSeed, showsDiagnostics: Binding<Bool>) {
@@ -230,7 +228,6 @@ struct AhaKeyStudioView: View {
             SwitchStateNotifier.shared.bind(to: bleManager)
             scheduleStartupPermissionOnboarding()
             ahaType.refreshFromDisk()
-            refreshReconnectedKeys()
             if ahaType.isEnabled {
                 if !cloudAccount.isLoggedIn || ahaType.requiresLogin {
                     cloudAccount.requireLogin(); showsCloudAccount = true
@@ -299,10 +296,9 @@ struct AhaKeyStudioView: View {
         .onChange(of: agentManager.bluetoothOwnershipRevision) { revision in lcdInspectorModel.invalidateFacts(ownershipRevision: revision); lightPresentationModel.invalidateFacts(ownershipRevision: revision) }
         .onChange(of: agentManager.isAgentBLEConnected) { connected in
             if !connected, agentManager.bluetoothConnectionOwner == .agentDaemon { lcdInspectorModel.invalidateConnectionFacts(); lightPresentationModel.invalidateConnectionFacts() }
-            refreshReconnectedKeys()
         }
         .onChange(of: bleManager.firmwareCapabilityProfile?.identity) { identity in
-            if isEditingInspector, identity == .legacy {
+            if isEditingInspector, identity == .legacy, inlineKeyTask == nil {
                 guard inspectorSession.editingDeviceID == bleManager.bleDeviceUUID else { return }
                 legacyComponentEditing = true
                 clearInlineKeyEditing()
@@ -322,9 +318,7 @@ struct AhaKeyStudioView: View {
         .onChange(of: isEditingInspector) { editing in
             if !editing {
                 legacyComponentEditing = false; legacyWritePlan = nil
-                inspectorSession.endEditing()
                 finishEditingConfigurationIfNeeded()
-                refreshReconnectedKeys()
             }
         }
         .confirmationDialog(NSLocalizedString("初始化四模式语音设置？", comment: ""),
@@ -343,7 +337,6 @@ struct AhaKeyStudioView: View {
     private var studioDraftEvents: some View {
         studioConnectionEvents
         .onDisappear {
-            reconnectKeyTask?.cancel()
             inlineKeyTask?.cancel()
             legacyComponentTask?.cancel()
             finishEditingConfigurationIfNeeded()
@@ -358,17 +351,10 @@ struct AhaKeyStudioView: View {
         // replace the user's component editing context after a BLE handoff.
         .onChange(of: bleManager.workModeForDisplay) { newValue in
             voiceRelay.updateHardwareMode(newValue, deviceID: bleManager.deviceUUIDForDisplay)
-            refreshReconnectedKeys()
-            guard let newValue, let slot = AhaKeyModeSlot(rawValue: newValue) else { return }
+            guard !isTransitioningToKeyboardControl, let newValue, let slot = AhaKeyModeSlot(rawValue: newValue) else { return }
             selectedMode = StudioModeSelection.followingDevice(current: selectedMode, reportedMode: slot.rawValue,
                 isEditing: isEditingInspector, hasFixedKeyTarget: inlineKeyTarget != nil)
         }
-        .onChange(of: bleManager.deviceUUIDForDisplay) { _ in refreshReconnectedKeys() }
-        .onChange(of: bleManager.notifyCharReady) { _ in refreshReconnectedKeys() }
-        .onChange(of: nativeSpeech.isRecording) { recording in if !recording { refreshReconnectedKeys() } }
-        .onChange(of: nativeSpeech.isStartingRecording) { starting in if !starting { refreshReconnectedKeys() } }
-        .onChange(of: componentBusy) { busy in if !busy { refreshReconnectedKeys() } }
-        .onChange(of: bleManager.isConfigurationOperationInProgress) { busy in if !busy { refreshReconnectedKeys() } }
     }
 
     private var studioPermissionEvents: some View {
@@ -457,12 +443,15 @@ struct AhaKeyStudioView: View {
             switch destination {
             case .device:
                 showsDeviceInfo = true
-            case .voice:
-                isEditingInspector = true
-                selectedPart = .key1
-            case .lever:
-                isEditingInspector = true
-                selectedPart = .toggleSwitch
+            case .voice, .lever:
+                guard !componentBusy else { return }
+                let part: AhaKeyStudioPart = destination == .voice ? .key1 : .toggleSwitch
+                if selectedPart == part {
+                    if !isEditingInspector { enterEditingConfiguration() }
+                } else {
+                    pendingInspectorPart = part
+                    selectedPart = part
+                }
             }
         }
     }
@@ -503,7 +492,7 @@ struct AhaKeyStudioView: View {
 
             if !bleManager.isConnected, agentManager.bluetoothConnectionOwner == .ahaKeyStudio {
                 Button(bleManager.isScanning ? "扫描中…" : "连接设备") {
-                    bleManager.userInitiatedConnect()
+                    agentManager.connectForInspector(bleManager)
                 }
                 .buttonStyle(.bordered)
                 .disabled(bleManager.isScanning)
@@ -529,6 +518,10 @@ struct AhaKeyStudioView: View {
                     NSPasteboard.general.clearContents()
                 }
                 Button("重新连接设备") {
+                    if agentManager.studioHandoffPending {
+                        agentManager.connectForInspector(bleManager)
+                        return
+                    }
                     bleManager.disconnect()
                     bleManager.userInitiatedConnect()
                 }
@@ -982,14 +975,6 @@ struct AhaKeyStudioView: View {
                             Label(selectedPart.title, systemImage: selectedPart.systemImage)
                                 .font(.system(size: 18, weight: .semibold))
                             Spacer()
-                            if usesInlineLightEditor {
-                                Button {
-                                    lightPresentationModel.invalidateFacts()
-                                    lightInspectorModel.run(target: lightInspectorModel.target(for: selectedMode), ble: bleManager, session: inspectorSession)
-                                } label: { Image(systemName: "arrow.clockwise") }
-                                .buttonStyle(.borderless).disabled(lightInspectorModel.isBusy || inspectorSession.isBusy || lightPresentationModel.isReading || lightPresentationModel.isWriting)
-                                .help(NSLocalizedString("读取键盘设置", comment: ""))
-                            }
                         }
 
                         Group {
@@ -1024,15 +1009,14 @@ struct AhaKeyStudioView: View {
                         HStack {
                             Spacer()
                             Button {
-                                guard enterEditingConfiguration() else { return }
-                                withAnimation(.easeInOut(duration: 0.2)) { isEditingInspector = true }
+                                enterEditingConfiguration()
                             } label: {
                                 Label(NSLocalizedString("修改", comment: ""), systemImage: "pencil")
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.regular)
                             .keyboardShortcut("e", modifiers: .command)
-                            .disabled(inspectorSession.isBusy || reconnectKeyRead.isReading || scope.deviceID == nil)
+                            .disabled(componentBusy || scope.deviceID == nil)
                         }
                         .padding(.top, 6)
                     }
@@ -1047,32 +1031,32 @@ struct AhaKeyStudioView: View {
                         .padding(.bottom, 8)
                 }
                 Divider()
-                HStack(spacing: 12) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
+                HStack(spacing: 8) {
+                    if !componentBusy || usesInlineLightEditor {
+                        Button {
                             clearInlineKeyEditing()
                             lcdInspectorModel.cancelRead()
                             lightPresentationModel.cancelRead()
                             voiceCloudSetupNotice = nil
                             isEditingInspector = false
-                            returnToKeyboardControl()
+                            finishEditingConfigurationIfNeeded()
+                        } label: {
+                            Label(NSLocalizedString("返回", comment: ""), systemImage: "chevron.left")
+                                .font(.callout.weight(.medium))
                         }
-                    } label: {
-                        Label(NSLocalizedString("返回", comment: ""), systemImage: "chevron.left")
-                            .font(.callout.weight(.medium))
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .disabled(componentBusy)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-                    .disabled(componentBusy)
 
-                    Spacer()
+                    Spacer(minLength: 0)
                     if legacyComponentTask != nil {
                         Button(NSLocalizedString("取消当前操作", comment: "")) {
                             legacyComponentTask?.cancel()
                             if bleManager.isConfigurationOperationInProgress { bleManager.cancelConfigurationOperation() }
                         }
                     }
-                    if inlineKeyTarget != nil && inspectorSession.isBusy {
+                    if inlineKeyTask != nil {
                         Button(NSLocalizedString("取消当前操作", comment: "")) {
                             let wasReading = inlineKeyReadID != nil
                             inlineKeyTask?.cancel()
@@ -1105,57 +1089,68 @@ struct AhaKeyStudioView: View {
                             if deviceInspectorModel.isReading { inspectorSession.cancelCurrentOperation() }
                             deviceInspectorModel.cancel(ble: bleManager)
                         }
+                    } else if deviceThemeModel.isBusy {
+                        Button(NSLocalizedString("取消当前操作", comment: "")) {
+                            deviceThemeModel.cancel()
+                            inspectorSession.cancelCurrentOperation()
+                        }
                     }
 
+                    if !usesInlineLightEditor && (!usesLegacyEditor || selectedPart == .oledDisplay) {
+                        StudioReadSettingsButton(isReading: isReadingSettings, action: readCurrentSettings)
+                            .disabled(componentBusy)
+                    }
                     if usesInlineLightEditor {
                         StudioLightInspectorActions(model: lightInspectorModel, session: inspectorSession,
                                                     presentation: lightPresentationModel,
-                                                    bleManager: bleManager, mode: selectedMode, write: requestLightWrite)
+                                                    bleManager: bleManager, mode: selectedMode,
+                                                    read: readCurrentSettings, write: requestLightWrite)
                     } else if usesInlineHardwareEditor || (selectedPart == .oledDisplay && deviceThemeModel.hasDraft) {
                         Button {
                             if selectedPart == .oledDisplay { requestLCDWrite() }
                             else { deviceInspectorModel.write(lever: selectedPart == .toggleSwitch, ble: bleManager, session: inspectorSession) }
                         } label: {
                             StudioKeyboardWriteLabel(
-                                isReading: selectedPart == .oledDisplay
-                                    ? resourceInspectorModel.isReading || lcdInspectorModel.isReading
-                                    : deviceInspectorModel.isReading,
-                                isBusy: componentBusy,
+                                isBusy: componentBusy && !isReadingSettings,
                                 writeTitle: selectedPart == .oledDisplay ? lcdWriteTitle : NSLocalizedString("写入键盘", comment: ""))
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(componentBusy || (selectedPart == .oledDisplay ? !canWriteLCD :
                             (selectedPart == .toggleSwitch ? !deviceInspectorModel.canWriteLever :
-                                deviceInspectorModel.standbyDraft == nil)))
+                                deviceInspectorModel.standbyDraft == nil || deviceInspectorModel.standbyFact == nil)))
                     } else {
                         Button {
                             writeToKeyboard()
                         } label: {
                             StudioKeyboardWriteLabel(
-                                isReading: isReadingLegacyEditor || (inlineKeyTask != nil && inlineKeyReadID == inlineKeyOperationID),
-                                isBusy: isSyncing || inspectorSession.isBusy,
+                                isBusy: isSyncing || (inspectorSession.isBusy && !isReadingSettings),
                                 systemImage: isSyncing ? "arrow.trianglehead.2.clockwise" : "square.and.arrow.down")
                                 .font(.callout.weight(.semibold))
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.regular)
                         .disabled(componentBusy || (selectedVoiceCloudSetup == nil &&
-                            (inlineKeyTarget != nil ? !(inlineKeyCanSave || canInitializeInlineK1) :
-                                (!usesLegacyEditor && !bleManager.isConnected))))
+                            (inlineKeyTarget != nil ? !(inlineKeyCanSave || canInitializeInlineK1) : !usesLegacyEditor)))
                     }
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 14)
                 .padding(.vertical, 12)
             }
         }
         .frame(width: 390)
         .frame(maxHeight: .infinity)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
-        .onChange(of: selectedPart) { _ in
+        .onChange(of: selectedPart) { part in
             voiceCloudSetupNotice = nil
             clearInlineKeyEditing()
             commitModeNameEdit()
-            withAnimation(.easeInOut(duration: 0.18)) { isEditingInspector = false }
+            isEditingInspector = false
+            if pendingInspectorPart == part {
+                finishEditingConfigurationIfNeeded()
+                legacyComponentEditing = false
+                enterEditingConfiguration()
+            }
+            pendingInspectorPart = nil
         }
         .onChange(of: selectedMode) { mode in
             voiceCloudSetupNotice = nil
@@ -1175,7 +1170,12 @@ struct AhaKeyStudioView: View {
                 Button(NSLocalizedString("确认修改", comment: "")) { inlineKeyConflict = nil; saveInlineKey(overwrite: conflict) }
                 Button(NSLocalizedString("采用这次读回值", comment: "")) { adoptInlineKeyConflict(conflict); inlineKeyConflict = nil }
             }
-            Button(NSLocalizedString("取消", comment: ""), role: .cancel) { inlineKeyConflict = nil }
+            Button(NSLocalizedString("取消", comment: ""), role: .cancel) {
+                // Dismissing the comparison is not approval to use its new baseline.
+                inlineKeyConflict = nil
+                inlineKeyFact = nil
+                inlineVoiceState = nil
+            }
         } message: {
             if let conflict = inlineKeyConflict {
                 Text(NSLocalizedString("键盘当前：", comment: "") + inlineConflictSummary(conflict, desired: false) + "\n" + NSLocalizedString("准备修改为：", comment: "") + inlineConflictSummary(conflict, desired: true))
@@ -1468,7 +1468,7 @@ struct AhaKeyStudioView: View {
             if usesLegacyEditor { oledSummary }
             else {
                 StudioScreenSummaryView(model: resourceInspectorModel, presentation: lcdInspectorModel,
-                                        ble: bleManager, session: inspectorSession, mode: selectedMode)
+                                        ble: bleManager, mode: selectedMode)
             }
         case .lightBar:      lightBarSummary
         case .toggleSwitch:  switchSummary
@@ -1597,7 +1597,7 @@ struct AhaKeyStudioView: View {
                             .font(.caption)
                             .foregroundStyle(.orange)
                     }
-                    if inlineKeyTarget == nil, !usesLegacyEditor {
+                    if inlineKeyFact == nil, !usesLegacyEditor {
                         Text("保存前会重新读取并核对，只修改当前选中的按键。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -1931,7 +1931,7 @@ struct AhaKeyStudioView: View {
     }
     private var canWriteLCD: Bool {
         guard lcdHasDisplayChanges || deviceThemeModel.hasDraft, let target = lcdWriteDeviceID else { return false }
-        return !deviceThemeModel.hasDraft || deviceThemeModel.deviceID == target
+        return !deviceThemeModel.hasDraft || (deviceThemeModel.deviceID == target && deviceThemeModel.confirmed != nil)
     }
     private var lcdNeedsOverwrite: Bool { lcdHasDisplayChanges && resourceInspectorModel.hasPendingOnOtherKeyboard && !lcdArtworkEntries.isEmpty }
     private var lcdWriteTitle: String {
@@ -2269,7 +2269,7 @@ struct AhaKeyStudioView: View {
                 .font(.callout)
             Divider()
                 .frame(height: 14)
-            Text(usesInlineLightEditor ? (lightInspectorModel.message ?? syncStatusMessage) : syncStatusMessage)
+            Text(inspectorStatusMessage)
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -2370,7 +2370,7 @@ struct AhaKeyStudioView: View {
     }
 
     private var isEditingConfiguration: Bool {
-        StudioConfigurationModePresentation.isEditing(owner: agentManager.bluetoothConnectionOwner)
+        StudioConfigurationModePresentation.isEditing(owner: agentManager.bluetoothConnectionOwner, editingDraft: isEditingInspector)
     }
 
     // AhaKeyStudio 直连、Agent 已连上键盘、或正在交还蓝牙的过渡期，任一满足即视为设备已连接。
@@ -2383,6 +2383,9 @@ struct AhaKeyStudioView: View {
     }
 
     private var configurationModeDetail: String {
+        if isEditingInspector && agentManager.bluetoothConnectionOwner == .agentDaemon {
+            return "正在编辑本地草稿"
+        }
         if isEditingConfiguration {
             if bleManager.isConnected {
                 return "AhaKey Studio 正在配置键盘"
@@ -2716,67 +2719,63 @@ struct AhaKeyStudioView: View {
         }
     }
 
-    private func enterEditingConfiguration() -> Bool {
-        guard !reconnectKeyRead.isReading, let deviceID = scope.deviceID,
-              inspectorSession.beginEditing(deviceID: deviceID, isConnected: true) else { return false }
-        agentReconnectMonitorID = nil
-        isTransitioningToKeyboardControl = false
-        bleManager.isStudioEditingVisitActive = true
-        agentManager.setBluetoothConnectionOwner(.ahaKeyStudio, bleManager: bleManager)
-        if usesLegacyEditor {
-            legacyComponentEditing = true
-            if inspectorSession.editingDeviceID == nil { readLegacyEditorIdentity() }
+    private var inspectorStatusMessage: String {
+        if isEditingInspector, !usesLegacyEditor, agentManager.bluetoothConnectionOwner == .agentDaemon, !componentBusy {
+            return NSLocalizedString("正在编辑本地草稿，点击「读取当前设置」可核对键盘上的配置。", comment: "")
         }
-        if usesInlineHardwareEditor {
-            clearInlineKeyEditing()
-            switch selectedPart {
-            case .oledDisplay:
-                resourceInspectorModel.select(mode: selectedMode)
-                resourceInspectorModel.read(ble: bleManager, session: inspectorSession, onLegacy: {
-                    guard isEditingInspector, selectedPart == .oledDisplay else { return }
-                    legacyComponentEditing = true
-                }) { succeeded in
-                    guard succeeded, isEditingInspector, selectedPart == .oledDisplay, !usesLegacyEditor else { return }
-                    deviceThemeModel.read(deviceID: resourceInspectorModel.deviceID,
-                        using: .production(ble: bleManager, session: inspectorSession)) {
-                        if isEditingInspector, selectedPart == .oledDisplay {
-                            lcdInspectorModel.read(using: .production(ble: bleManager))
-                        }
-                    }
-                }
-            case .toggleSwitch, .modeButton:
-                deviceInspectorModel.read(lever: selectedPart == .toggleSwitch, ble: bleManager, session: inspectorSession)
-            default: break
-            }
-            return true
-        }
-        if usesInlineLightEditor {
-            clearInlineKeyEditing()
-            return true
-        }
-        if let role = selectedPart.keyRole,
-           !usesLegacyEditor {
-            let target = StudioInlineKeyTarget(mode: UInt8(selectedMode.rawValue), index: UInt8(role.rawValue))
-            inlineKeyTarget = target
-            readInlineKey(target)
-            return true
-        }
-        clearInlineKeyEditing()
-        syncStatusMessage = NSLocalizedString("草稿保存在本地，写入时临时连接键盘。", comment: "")
-        return true
+        return usesInlineLightEditor ? (lightInspectorModel.message ?? syncStatusMessage) : syncStatusMessage
     }
 
-    private func readLegacyEditorIdentity() {
-        isReadingLegacyEditor = true
-        isSyncing = true
-        legacyComponentTask = Task { @MainActor in
-            defer { isReadingLegacyEditor = false; isSyncing = false; legacyComponentTask = nil }
-            do {
-                try await inspectorSession.withConnection { _ in
-                    let profile = try await bleManager.readFirmwareCapabilityProfile(forceStatusReadback: true)
-                    guard profile.identity == .legacy else { throw StudioLegacyComponentPlan.Failure.unsupported }
+    private func enterEditingConfiguration() {
+        guard !componentBusy, let deviceID = scope.deviceID,
+              inspectorSession.beginEditing(deviceID: deviceID, isConnected: true, acquireOnFirstIO: { [agentManager, bleManager] in
+                  guard !bleManager.isConfigurationOperationInProgress else { throw StudioInspectorSession.Failure.busy }
+                  bleManager.isStudioEditingVisitActive = true
+                  guard agentManager.bluetoothConnectionOwner == .agentDaemon else { return nil }
+                  agentManager.setBluetoothConnectionOwner(.ahaKeyStudio, bleManager: bleManager)
+                  return agentManager.bluetoothOwnershipRevision
+              }) else { return }
+        clearInlineKeyEditing()
+        legacyComponentEditing = usesLegacyEditor
+        if let role = selectedPart.keyRole, !usesLegacyEditor {
+            inlineKeyTarget = .init(mode: UInt8(selectedMode.rawValue), index: UInt8(role.rawValue))
+        } else if selectedPart == .oledDisplay, !usesLegacyEditor {
+            resourceInspectorModel.selectPresentation(lcdInspectorModel.selectedMode ?? .single, mode: selectedMode)
+        }
+        isEditingInspector = true
+    }
+
+    private var isReadingSettings: Bool {
+        inlineKeyReadID != nil || resourceInspectorModel.isReading || lcdInspectorModel.isReading ||
+            deviceInspectorModel.isReading || (deviceThemeModel.isBusy && !lcdInspectorModel.isWriting)
+    }
+
+    private func readCurrentSettings() {
+        guard isEditingInspector, !componentBusy else { return }
+        if let target = inlineKeyTarget {
+            fetchInlineKey(target, forWrite: false)
+        } else if usesInlineLightEditor {
+            lightInspectorModel.readCurrentSettings(mode: selectedMode, ble: bleManager,
+                session: inspectorSession, presentation: lightPresentationModel)
+        } else if selectedPart == .oledDisplay {
+            if usesLegacyEditor {
+                deviceThemeModel.read(deviceID: scope.deviceID, using: .production(ble: bleManager, session: inspectorSession))
+                return
+            }
+            resourceInspectorModel.read(ble: bleManager, session: inspectorSession, onLegacy: {
+                guard isEditingInspector, selectedPart == .oledDisplay else { return }
+                legacyComponentEditing = true
+            }) { succeeded in
+                guard succeeded, isEditingInspector, selectedPart == .oledDisplay, !usesLegacyEditor else { return }
+                deviceThemeModel.read(deviceID: resourceInspectorModel.deviceID,
+                    using: .production(ble: bleManager, session: inspectorSession)) {
+                    if isEditingInspector, selectedPart == .oledDisplay {
+                        lcdInspectorModel.read(using: .production(ble: bleManager))
+                    }
                 }
-            } catch { syncStatusMessage = error.localizedDescription }
+            }
+        } else if usesInlineHardwareEditor {
+            deviceInspectorModel.read(lever: selectedPart == .toggleSwitch, ble: bleManager, session: inspectorSession)
         }
     }
 
@@ -2787,7 +2786,11 @@ struct AhaKeyStudioView: View {
         }
         voiceCloudSetupNotice = nil
         if canInitializeInlineK1 { confirmsK1Initialization = true; return }
-        if inlineKeyTarget != nil { saveInlineKey(); return }
+        if let target = inlineKeyTarget {
+            if inlineKeyFact == nil { fetchInlineKey(target, forWrite: true) }
+            else { saveInlineKey() }
+            return
+        }
         do {
             guard let deviceID = inspectorSession.editingDeviceID else {
                 throw StudioLegacyComponentPlan.Failure.unsupported
@@ -2849,23 +2852,15 @@ struct AhaKeyStudioView: View {
         clearInlineKeyEditing()
         legacyComponentEditing = false
         commitModeNameEdit()
-        withAnimation(.easeInOut(duration: 0.18)) {
-            isEditingInspector = false
-        }
-        returnToKeyboardControl()
+        isEditingInspector = false
+        finishEditingConfigurationIfNeeded()
     }
 
     private func finishEditingConfigurationIfNeeded() {
-        guard bleManager.isStudioEditingVisitActive else { return }
-        returnToKeyboardControl()
-    }
-
-    private func returnToKeyboardControl() {
+        guard inspectorSession.editingDeviceID != nil else { return }
         bleManager.isStudioEditingVisitActive = false
+        guard inspectorSession.endEditing() else { return }
         isTransitioningToKeyboardControl = true
-        if agentManager.bluetoothConnectionOwner == .ahaKeyStudio {
-            reconnectKeyRead.expectHandoff()
-        }
         agentManager.setBluetoothConnectionOwner(.agentDaemon, bleManager: bleManager)
         syncStatusMessage = NSLocalizedString("正在恢复键盘控制，Agent 正在连接键盘…", comment: "")
         monitorAgentReconnect()
@@ -4932,49 +4927,6 @@ private struct DraggableAnimatedGIFPreview: View {
 
 // MARK: - Current-component ordinary-key transactions
 private extension AhaKeyStudioView {
-    func refreshReconnectedKeys() {
-        guard let deviceID = scope.deviceID else { return }
-        let movedOwnership = agentManager.bluetoothConnectionOwner == .agentDaemon
-        guard let connected = bleManager.deviceUUIDForDisplay else {
-            reconnectKeyRead.observeDisconnect(isHandingOff: inspectorSession.isBusy || isEditingInspector)
-            return
-        }
-        guard deviceID == connected else { return }
-        let ready = movedOwnership ? agentManager.isAgentBLEConnected
-            : (bleManager.isConnected && bleManager.commandCharReady && bleManager.notifyCharReady)
-        if ready { reconnectKeyRead.observeConnection(deviceID: connected) }
-        guard bleManager.workModeForDisplay != nil else { return }
-        let canRead = ready && !isEditingInspector && !componentBusy && !bleManager.isConfigurationOperationInProgress &&
-            !nativeSpeech.isRecording && !nativeSpeech.isStartingRecording
-        guard reconnectKeyRead.begin(deviceID: deviceID, canRead: canRead) else { return }
-        reconnectKeyTask = Task { @MainActor in
-            defer {
-                reconnectKeyRead.finish(movedOwnership: movedOwnership)
-                reconnectKeyTask = nil
-            }
-            do {
-                let values = try await inspectorSession.withConnection(expectedDeviceID: deviceID, backgroundRead: true) { context in
-                    try await bleManager.readKeysAfterReconnect(deviceID: context.deviceID)
-                }
-                try Task.checkCancellation()
-                guard bleManager.deviceUUIDForDisplay.map({ $0 == deviceID }) ?? true else { return }
-                for (fact, voiceState) in values {
-                    guard let mode = AhaKeyModeSlot(rawValue: Int(fact.value.mode)),
-                          let role = AhaKeyKeyRole(rawValue: Int(fact.value.keyIndex)) else { continue }
-                    let current = studioDraft.draft(for: mode).key(for: role)
-                    let baseline = lastSyncedDraft.draft(for: mode).key(for: role)
-                    try adoptInlineReadback(fact, voiceState: voiceState, original: current, retainDraft: current != baseline)
-                }
-            } catch is CancellationError {
-                return
-            } catch OLEDUploadError.unsupportedReadOnlyProfile {
-                return
-            } catch {
-                syncStatusMessage = KeyboardSettingsFeedback.message(for: error)
-            }
-        }
-    }
-
     var inlineCurrentK1Route: K1OutputRoute? { inlineKeyTarget?.index == 0 ? inlineKeyFact?.k1Route : nil }
 
     var inlineKeyIsEditable: Bool {
@@ -4989,7 +4941,7 @@ private extension AhaKeyStudioView {
     }
 
     var inlineKeyControlsDisabled: Bool {
-        inlineKeyTarget != nil && (componentBusy || !inlineKeyIsEditable)
+        inlineKeyTarget != nil && (componentBusy || (inlineKeyFact != nil && !inlineKeyIsEditable))
     }
 
     @ViewBuilder
@@ -5011,14 +4963,6 @@ private extension AhaKeyStudioView {
                     } else {
                         Text(NSLocalizedString("尚未读取", comment: ""))
                     }
-                    Spacer(minLength: 0)
-                    Button { readInlineKey(target) } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(NSLocalizedString("重新读取此键", comment: ""))
-                    .accessibilityLabel(NSLocalizedString("重新读取此键", comment: ""))
-                    .disabled(inspectorSession.isBusy)
                 }
                 .font(.caption).foregroundStyle(.secondary)
                 if let fact = inlineKeyFact {
@@ -5069,8 +5013,8 @@ private extension AhaKeyStudioView {
         studioDraft = next
     }
 
-    func readInlineKey(_ target: StudioInlineKeyTarget) {
-        guard !inspectorSession.isBusy else { return }
+    func fetchInlineKey(_ target: StudioInlineKeyTarget, forWrite: Bool) {
+        guard !componentBusy, target == inlineKeyTarget else { return }
         inlineKeyTask?.cancel()
         clearInlineK1Initialization()
         let ticket = UUID()
@@ -5080,7 +5024,8 @@ private extension AhaKeyStudioView {
         let original = currentSelectedKey
         let expectedDevice = inlineKeyFact?.deviceID
         let wasLegacy = bleManager.firmwareCapabilityProfile?.identity == .legacy
-        if target.index == 0 { inlineVoiceState = nil; inlineKeyFact = nil }
+        inlineVoiceState = nil
+        inlineKeyFact = nil
         inlineKeyReadID = ticket
         inlineKeyTask = Task { @MainActor in
             defer { if inlineKeyReadID == ticket { inlineKeyReadID = nil } }
@@ -5104,12 +5049,26 @@ private extension AhaKeyStudioView {
                 guard let (fact, voiceState) = readback else {
                     legacyComponentEditing = true
                     clearInlineKeyEditing()
+                    if forWrite { writeToKeyboard() }
                     return
                 }
+                inlineKeyTask = nil
+                let review: StudioInlineKeyConflict?
+                if forWrite {
+                    guard currentSelectedKey == original, let mode = AhaKeyModeSlot(rawValue: Int(target.mode)) else { return }
+                    let proposal = target.index == 0 ? try voiceConfiguration.preparing(original, mode: mode) : original
+                    review = try fact.reviewBeforeFirstWrite(proposal, target: target)
+                } else {
+                    try adoptInlineReadback(fact, voiceState: voiceState, original: original, retainDraft: retainDraft)
+                    review = nil
+                }
+                // A cached fact skips first-write review on the next click. Publish
+                // it only after the draft and voice proposal have passed validation.
                 inlineKeyFact = fact
                 inlineVoiceState = voiceState
-                try adoptInlineReadback(fact, voiceState: voiceState, original: original, retainDraft: retainDraft)
-                inlineKeyTask = nil
+                guard forWrite, inlineKeyCanSave else { return }
+                if let review { inlineKeyConflict = review }
+                else { saveInlineKey() }
             } catch {
                 guard inlineKeyOperationID == ticket, inlineKeyTarget == target else { return }
                 if target.index == 0, error as? K1OutputRouteTransaction.Failure == .rejected {
@@ -5434,7 +5393,8 @@ private extension AhaKeyStudioView {
 // MARK: - Legacy global Consumer exit, selected-mode binding only
 private extension AhaKeyStudioView {
     var inlineKeyCanSave: Bool {
-        inlineKeyIsEditable && !(inlineCurrentK1Route == nil && inlineKeyTarget?.index == 0 && currentSelectedKey.voicePreset == .systemDictation && inlineVoiceState != 2)
+        if inlineKeyFact == nil { return inlineKeyTarget != nil && !inlineK1InitializationNeeded }
+        return inlineKeyIsEditable && !(inlineCurrentK1Route == nil && inlineKeyTarget?.index == 0 && currentSelectedKey.voicePreset == .systemDictation && inlineVoiceState != 2)
     }
 
     var customVoiceTriggerBinding: Binding<Bool> {

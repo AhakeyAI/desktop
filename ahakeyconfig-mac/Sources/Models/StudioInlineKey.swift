@@ -11,6 +11,32 @@ struct StudioInlineKeyFact {
     let deviceID: String
     let value: OrdinaryKeyReadback
     var k1Route: K1OutputRoute? = nil
+
+    /// A draft opened without a manual read is not proof of what's on the
+    /// keyboard. Show differences before allowing the normal confirmed write.
+    func reviewBeforeFirstWrite(_ draft: AhaKeyKeyDraft, target: StudioInlineKeyTarget) throws -> StudioInlineKeyConflict? {
+        guard value.mode == target.mode, value.keyIndex == target.index,
+              draft.role.rawValue == Int(target.index),
+              let mode = AhaKeyModeSlot(rawValue: Int(target.mode)) else {
+            throw ConfirmedOrdinaryKeySetting.Failure.mismatch
+        }
+        let desired: OrdinaryKeyReadback
+        var route: K1OutputRoute?
+        if k1Route != nil {
+            let proposed = try StudioK1VoiceProposal.route(for: draft)
+            route = proposed
+            desired = StudioK1VoiceProposal.projection(proposed, mode: target.mode,
+                description: try StudioK1VoiceProposal.description(for: draft))
+        } else {
+            // Confirming an existing global Consumer preset never writes a key.
+            if draft.role == .voice && draft.voicePreset == .systemDictation { return nil }
+            desired = try StudioKeyWriteProposal.make(key: draft, mode: mode)
+        }
+        guard desired != value || route != k1Route else { return nil }
+        return .init(deviceID: deviceID, actual: value, desired: desired,
+                     voiceDraft: draft.role == .voice ? draft : nil,
+                     k1Route: k1Route, desiredK1Route: route)
+    }
 }
 
 struct StudioInlineKeyConflict: Identifiable {

@@ -34,6 +34,30 @@ final class StudioDeviceThemeModelTests: XCTestCase {
         try await waitFor { !model.isBusy }
     }
 
+    func testScopedThemeCanBeStagedBeforeReadButNotSubmittedWithoutConfirmation() async throws {
+        let id = UUID().uuidString
+        let defaults = UserDefaults(suiteName: id)!
+        defer { defaults.removePersistentDomain(forName: id) }
+        let model = StudioDeviceThemeModel(scope: StudioDeviceScope(id), defaults: defaults)
+        model.choose(.light)
+        XCTAssertEqual(model.selected, .light)
+        XCTAssertNil(model.confirmed)
+        do {
+            try await model.writeDraft(expectedDeviceID: id, using: .init { _, _ in
+                XCTFail("A draft without a readback cannot be written")
+                throw CancellationError()
+            })
+            XCTFail("Should require a confirmed theme")
+        } catch StudioInspectorSession.Failure.deviceChanged {}
+        let port = Port()
+        model.read(deviceID: id, using: port.access)
+        try await waitFor { port.continuation != nil }
+        port.reply(.dark, deviceID: id)
+        try await waitFor { !model.isBusy }
+        XCTAssertEqual(model.selected, .light)
+        XCTAssertEqual(model.confirmed, .dark)
+    }
+
     func testThemeChoiceMustNotReachDeviceBeforeWriteButton() async throws {
         let port = Port(), model = StudioDeviceThemeModel()
         try await readDark(model, port)

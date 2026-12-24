@@ -79,17 +79,26 @@ final class StudioDeviceInspectorModel: ObservableObject {
     func observeLever(_ fact: StudioConfirmedEdit.Fact<[SideSwitchReadback.Position]>) {
         activateDevice(fact.deviceID)
         let previous = history[fact.deviceID]?.leverBaseline
-        let clean = leverDraft == nil || (previous != nil && leverDraft?.positions == previous)
+        let readback = SideSwitchReadback(physicalState: 0, positions: fact.value)
         leverFact = fact
-        if clean && leverDraft?.positions != fact.value {
-            leverDraft = .init(readback: .init(physicalState: 0, positions: fact.value))
-        }
+        leverDraft = leverDraft?.applyingEdits(to: readback, since: previous) ?? .init(readback: readback)
         var record = history[fact.deviceID] ?? .init()
         record.leverBaseline = fact.value
         history.save(record, deviceID: fact.deviceID); persistDrafts()
     }
     var standbyDirty: Bool { standbyDraft != nil && standbyDraft != standbyFact?.value }
     var leverDirty: Bool { leverDraft != nil && leverDraft?.positions != leverFact?.value }
+
+    func setLeverPosition(_ position: SideSwitchReadback.Position, at index: Int) {
+        guard !isBusy, (0..<2).contains(index), position.bindType <= 3 else { return }
+        // The command replaces both positions. Never infer an automatic approval
+        // binding for the other position when editing without a readback.
+        var draft = leverDraft ?? SideSwitchBindingDraft(readback: .init(physicalState: 0,
+            positions: Array(repeating: .init(bindType: 2, action: Data()), count: 2)))
+        draft.set(position, at: index)
+        leverDraft = draft
+    }
+
     var canWriteLever: Bool {
         guard let draft = leverDraft, leverFact != nil else { return false }
         return SideSwitchBindingConfiguration.request(positions: draft.positions) != nil

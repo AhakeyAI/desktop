@@ -9,4 +9,9 @@ final class StudioConfigurationModePresentationTests: XCTestCase {
     func testAgentOwnershipShowsKeyboardControl() {
         XCTAssertFalse(StudioConfigurationModePresentation.isEditing(owner: .agentDaemon))
     }
+
+    func testLocalEditingStatusTracksModifyAndBackWithoutWaitingForBluetooth() {
+        XCTAssertTrue(StudioConfigurationModePresentation.isEditing(owner: .agentDaemon, editingDraft: true))
+        XCTAssertFalse(StudioConfigurationModePresentation.isEditing(owner: .agentDaemon, editingDraft: false))
+    }
 }
