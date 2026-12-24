@@ -51,17 +51,14 @@ final class AgentManager: ObservableObject {
     @Published private(set) var isInstalled = false
     @Published private(set) var isRunning = false
     @Published private(set) var isAgentBLEConnected = false   // agent 的 BLE 是否真正连上键盘
-    @Published private(set) var hooksInstalled = false        // Claude / Cursor / Codex / Kimi hooks 是否装了任何一个
-    @Published private(set) var claudeHooksInstalled = false
-    @Published private(set) var cursorHooksInstalled = false
-    @Published private(set) var codexHooksInstalled = false
+    @Published private var configuredHooks = Set<StudioHookClient>()
+    var hooksInstalled: Bool { !configuredHooks.isEmpty }
+    var claudeHooksInstalled: Bool { hasHookConfiguration(.claude) }
+    var cursorHooksInstalled: Bool { hasHookConfiguration(.cursor) }
+    var codexHooksInstalled: Bool { hasHookConfiguration(.codex) }
+    var kimiHooksInstalled: Bool { hasHookConfiguration(.kimi) }
     @Published private(set) var codexHookInstallationStatus: CodexHookInstallation.Status?
-    @Published private(set) var kimiHooksInstalled = false
-    @Published private(set) var workBuddyHooksInstalled = false
-    @Published private(set) var copilotHooksInstalled = false
-    @Published private(set) var antigravityHooksInstalled = false
-    @Published private(set) var openCodeHooksInstalled = false
-    @Published private(set) var additionalStatusHooksInstalled: Set<StudioHookClient> = []
+    private var hookRevision: UInt64 = 0
     @Published private(set) var hookOperationLog = ""
     struct HookVerification: Equatable {
         let configurationChecked: Bool
@@ -69,7 +66,6 @@ final class AgentManager: ObservableObject {
         let eventReceived: Bool
         let hosts: Set<HookExecutionHost>
     }
-    @Published private(set) var kimiUsesNativeCLI = false
 
     /// 用户选择的蓝牙占用方（存 UserDefaults，启动时应用一次）
     @Published var bluetoothConnectionOwner: BluetoothConnectionOwner = .agentDaemon
@@ -84,7 +80,7 @@ final class AgentManager: ObservableObject {
     private weak var agentFallbackBLEManager: AhaKeyBLEManager?
 
     private let label = "labs.aha.ahakeyconfig.agent"
-    private let hookInstallation = CodexHookInstallation()
+    nonisolated private var hookInstallation: CodexHookInstallation { CodexHookInstallation() }
     private let socketPath: String
     private var ownershipTransitionGeneration: UInt64 = 0
     var bluetoothOwnershipRevision: UInt64 { ownershipTransitionGeneration }
@@ -155,27 +151,27 @@ final class AgentManager: ObservableObject {
         return home.appendingPathComponent(".claude/hooks/ahakey-state.sh").path
     }
 
-    private var claudeSettingsPath: String {
+    nonisolated private var claudeSettingsPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return home.appendingPathComponent(".claude/settings.json").path
     }
 
-    private var cursorHooksPath: String {
+    nonisolated private var cursorHooksPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return home.appendingPathComponent(".cursor/hooks.json").path
     }
 
-    private var codexConfigPath: String {
+    nonisolated private var codexConfigPath: String {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/config.toml").path
     }
 
-    private var workBuddySettingsURL: URL {
+    nonisolated private var workBuddySettingsURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".workbuddy/settings.json")
     }
 
     /// Kimi Code CLI 2.x 读 `~/.kimi-code/config.toml`；仅纯旧版 kimi-cli 回落 `~/.kimi/config.toml`。
-    private var kimiConfigPath: String {
+    nonisolated private var kimiConfigPath: String {
         KimiConfigPolicySync.productionConfigURL.path
     }
     private var kimiConfigDisplayPath: String { (kimiConfigPath as NSString).abbreviatingWithTildeInPath }
@@ -232,23 +228,45 @@ final class AgentManager: ObservableObject {
     // MARK: - 状态刷新
 
     func refresh() {
-        kimiUsesNativeCLI = KimiConfigPolicySync.productionLocation.layout == .nativeV2
-        isInstalled = FileManager.default.fileExists(atPath: plistPath)
-        isRunning = checkRunning()
-        claudeHooksInstalled = detectClaudeHooksInstalled()
-        cursorHooksInstalled = detectCursorHooksInstalled()
-        codexHooksInstalled = detectCodexHooksInstalled()
-        refreshCodexHookInstallationStatus()
-        kimiHooksInstalled = detectKimiHooksInstalled()
-        workBuddyHooksInstalled = detectWorkBuddyHooksInstalled()
-        copilotHooksInstalled = (try? copilotHooks().status()) == .configured
-        antigravityHooksInstalled = (try? antigravityHooks().isConfigured()) == true
-        openCodeHooksInstalled = (try? openCodeHooks().isConfigured()) == true
-        additionalStatusHooksInstalled = Set([StudioHookClient.cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub].filter {
-            (try? additionalStatusHook($0).configuration.isConfigured()) == true
-        })
-        hooksInstalled = StudioHookClient.allCases.contains { hasHookConfiguration($0) }
-        refreshBLEConnectionStatus(shouldQuery: isRunning && bluetoothConnectionOwner == .agentDaemon)
+        refreshServiceStatus()
+        applyHookDiscovery(discoverHooks())
+    }
+
+    private func refreshServiceStatus() {
+        let installed = FileManager.default.fileExists(atPath: plistPath)
+        let running = checkRunning()
+        if isInstalled != installed { isInstalled = installed }
+        if isRunning != running { isRunning = running }
+        refreshBLEConnectionStatus(shouldQuery: running && bluetoothConnectionOwner == .agentDaemon)
+    }
+
+    private struct HookDiscovery {
+        let configured: Set<StudioHookClient>
+        let codex: CodexHookInstallation.Status?
+    }
+
+    nonisolated private func discoverHooks() -> HookDiscovery {
+        let clients = StudioHookClient.allCases.filter { client in
+            switch client {
+            case .claude: return detectClaudeHooksInstalled()
+            case .cursor: return detectCursorHooksInstalled()
+            case .codex: return detectCodexHooksInstalled()
+            case .kimi: return detectKimiHooksInstalled()
+            case .workBuddy: return detectWorkBuddyHooksInstalled()
+            case .copilot: return (try? copilotHooks().status()) == .configured
+            case .antigravity: return (try? antigravityHooks().isConfigured()) == true
+            case .openCode: return (try? openCodeHooks().isConfigured()) == true
+            case .cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub:
+                return (try? additionalStatusHook(client).configuration.isConfigured()) == true
+            }
+        }
+        return HookDiscovery(configured: Set(clients), codex: readCodexHookStatus())
+    }
+
+    private func applyHookDiscovery(_ snapshot: HookDiscovery) {
+        hookRevision &+= 1
+        if configuredHooks != snapshot.configured { configuredHooks = snapshot.configured }
+        if codexHookInstallationStatus != snapshot.codex { codexHookInstallationStatus = snapshot.codex }
     }
 
     /// Only the cheap socket heartbeat repeats, not hook/config/launchd discovery.
@@ -564,7 +582,7 @@ final class AgentManager: ObservableObject {
                 if self.checkAgentSystemDisabled() {
                     self.fallBackToAppForAgent(bleManager: bleManager,
                         alert: isLaunch ? nil : self.agentSystemDisabledMessage)
-                    self.refresh()
+                    self.refreshServiceStatus()
                     return
                 }
                 guard self.prepareLaunchAgentForStart() else {
@@ -573,7 +591,7 @@ final class AgentManager: ObservableObject {
                 }
                 _ = runLaunchctlQuiet(["load", plistPath])
                 _ = runLaunchctlQuiet(["start", label])
-                self.refresh()
+                self.refreshServiceStatus()
 
                 // plist 存在 ≠ agent 真能跑：路径失效 / 崩溃时 launchctl start 不会报错，但 socket
                 // 永远不出现，键盘会卡在「Agent 占用中」无人连接。等 socket 出现，超时仍无则回退
@@ -589,18 +607,20 @@ final class AgentManager: ObservableObject {
                 if !agentUp {
                     log.info("Agent 已安装但未能启动（socket 未出现），临时回退由 App 直连键盘")
                     self.fallBackToAppForAgent(bleManager: bleManager, alert: isLaunch ? nil : "Agent 已安装但未能启动，已临时由 App 直接连接键盘。请在「更多 → 设备信息 · Agent」里检查或重新安装 Agent。")
-                    self.refresh()
+                    self.refreshServiceStatus()
                 }
             }
         }
-        if !isLaunch {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
-                self?.refresh()
-            }
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                self?.refresh()
-            }
+        // A handoff may be superseded by another short lease. Discover external
+        // configuration once after it settles, never on the BLE critical path.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(isLaunch ? 1200 : 1100))
+            guard let self, self.ownershipTransitionGeneration == transition else { return }
+            self.refreshServiceStatus()
+            let revision = self.hookRevision
+            let snapshot = await Task.detached(priority: .utility) { self.discoverHooks() }.value
+            guard self.ownershipTransitionGeneration == transition, self.hookRevision == revision else { return }
+            self.applyHookDiscovery(snapshot)
         }
     }
 
@@ -651,7 +671,7 @@ final class AgentManager: ObservableObject {
         try? FileManager.default.removeItem(atPath: socketPath)
     }
 
-    private func detectClaudeHooksInstalled() -> Bool {
+    nonisolated private func detectClaudeHooksInstalled() -> Bool {
         guard let settings = loadClaudeSettings(),
               let hooks = settings["hooks"] as? [String: Any] else { return false }
         for (_, value) in hooks {
@@ -666,7 +686,7 @@ final class AgentManager: ObservableObject {
         return false
     }
 
-    private func detectCursorHooksInstalled() -> Bool {
+    nonisolated private func detectCursorHooksInstalled() -> Bool {
         guard let settings = loadCursorSettings(),
               let hooks = settings["hooks"] as? [String: Any] else { return false }
         for (_, value) in hooks {
@@ -678,7 +698,7 @@ final class AgentManager: ObservableObject {
         return false
     }
 
-    private func detectWorkBuddyHooksInstalled() -> Bool {
+    nonisolated private func detectWorkBuddyHooksInstalled() -> Bool {
         guard let data = try? Data(contentsOf: workBuddySettingsURL),
               let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let hooks = settings["hooks"] as? [String: Any] else { return false }
@@ -691,19 +711,19 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func detectCodexHooksInstalled() -> Bool {
+    nonisolated private func detectCodexHooksInstalled() -> Bool {
         guard let text = try? String(contentsOfFile: codexConfigPath, encoding: .utf8) else {
             return false
         }
         // AhaKey 写入的 BEGIN/END 块即可判定（不依赖文件中是否仍能匹配到 ahakeyconfig-agent 字面量，避免因路径别名/重装 App 路径变化导致误判未装）
-        if text.contains(codexHookBlockStart), text.contains(codexHookBlockEnd) {
+        if text.contains(CodexHookTrust.blockStart), text.contains(CodexHookTrust.blockEnd) {
             return true
         }
         return isAhakeyHookCommand(text)
             && (text.contains("hook Codex") || text.contains("CodexPermissionRequest"))
     }
 
-    private func detectKimiHooksInstalled() -> Bool {
+    nonisolated private func detectKimiHooksInstalled() -> Bool {
         guard let text = try? String(contentsOfFile: kimiConfigPath, encoding: .utf8) else {
             return false
         }
@@ -711,11 +731,11 @@ final class AgentManager: ObservableObject {
         return KimiHooksConfiguration.containsManagedHook(in: text)
     }
 
-    private func isAhakeyHookCommand(_ command: String) -> Bool {
+    nonisolated private func isAhakeyHookCommand(_ command: String) -> Bool {
         command.contains("ahakeyconfig-agent") || command.contains("ahakey-state")
     }
 
-    func refreshCodexHookInstallationStatus() {
+    nonisolated private func readCodexHookStatus() -> CodexHookInstallation.Status? {
         let fingerprint: String?
         if let config = try? String(contentsOfFile: codexConfigPath, encoding: .utf8),
            (try? CodexHookTrust.enablingHooksFeature(in: config)) == config {
@@ -723,8 +743,7 @@ final class AgentManager: ObservableObject {
         } else {
             fingerprint = nil
         }
-        let next = hookInstallation.status(configuration: fingerprint)
-        if codexHookInstallationStatus != next { codexHookInstallationStatus = next }
+        return hookInstallation.status(configuration: fingerprint)
     }
 
     func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
@@ -1227,7 +1246,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func loadClaudeSettings() -> [String: Any]? {
+    nonisolated private func loadClaudeSettings() -> [String: Any]? {
         guard let data = FileManager.default.contents(atPath: claudeSettingsPath),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -1248,8 +1267,6 @@ final class AgentManager: ObservableObject {
 
     // MARK: - Cursor hooks
 
-    private let codexHookBlockStart = CodexHookTrust.blockStart
-    private let codexHookBlockEnd = CodexHookTrust.blockEnd
     private let kimiHookBlockStart = KimiHooksConfiguration.blockStart
     private let kimiHookBlockEnd = KimiHooksConfiguration.blockEnd
 
@@ -1294,22 +1311,24 @@ final class AgentManager: ObservableObject {
     }
 
     func hasHookConfiguration(_ client: StudioHookClient) -> Bool {
-        switch client {
-        case .claude: return claudeHooksInstalled
-        case .cursor: return cursorHooksInstalled
-        case .codex: return codexHooksInstalled
-        case .kimi: return kimiHooksInstalled
-        case .workBuddy: return workBuddyHooksInstalled
-        case .copilot: return copilotHooksInstalled
-        case .antigravity: return antigravityHooksInstalled
-        case .openCode: return openCodeHooksInstalled
-        case .cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub: return additionalStatusHooksInstalled.contains(client)
-        }
+        configuredHooks.contains(client)
     }
 
-    func hookVerification(_ client: StudioHookClient) -> HookVerification? {
-        guard hasHookConfiguration(client) else { return nil }
-        if client == .codex, let status = codexHookInstallationStatus {
+    func verifyHooks(_ clients: [StudioHookClient]) async -> [StudioHookClient: HookVerification]? {
+        let revision = hookRevision
+        let configured = configuredHooks.intersection(clients)
+        let (codex, checks) = await Task.detached(priority: .utility) { [self] in
+            let codex = configured.contains(.codex) ? readCodexHookStatus() : nil
+            let checks = Dictionary(uniqueKeysWithValues: configured.map { ($0, hookVerification($0, codex: codex)) })
+            return (codex, checks)
+        }.value
+        guard !Task.isCancelled, revision == hookRevision else { return nil }
+        if configured.contains(.codex), codexHookInstallationStatus != codex { codexHookInstallationStatus = codex }
+        return checks
+    }
+
+    nonisolated private func hookVerification(_ client: StudioHookClient, codex: CodexHookInstallation.Status?) -> HookVerification {
+        if client == .codex, let status = codex {
             return .init(configurationChecked: status.configurationWritten, entryChecked: status.entryChecked,
                          eventReceived: status.eventReceived, hosts: status.hosts)
         }
@@ -1435,13 +1454,13 @@ final class AgentManager: ObservableObject {
             .joined(separator: "\n")
     }
 
-    private func copilotHooks() throws -> CopilotStatusHooks {
+    nonisolated private func copilotHooks() throws -> CopilotStatusHooks {
         try CopilotStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
                                copilotHome: ProcessInfo.processInfo.environment["COPILOT_HOME"].flatMap { $0.isEmpty ? nil : $0 },
                                entryPath: hookInstallation.entryURL.path)
     }
 
-    private func statusHookReceiptTarget(_ client: StudioHookClient) -> (StatusHookReceipts.Client, [URL])? {
+    nonisolated private func statusHookReceiptTarget(_ client: StudioHookClient) -> (StatusHookReceipts.Client, [URL])? {
         switch client {
         case .claude: return (.claude, [URL(fileURLWithPath: claudeSettingsPath)])
         case .cursor: return (.cursor, [URL(fileURLWithPath: cursorHooksPath)])
@@ -1466,7 +1485,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func additionalStatusHook(_ client: StudioHookClient) throws
+    nonisolated private func additionalStatusHook(_ client: StudioHookClient) throws
         -> (client: StatusHookReceipts.Client, configuration: any LocalStatusHookConfiguration) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let executable = hookInstallation.entryURL.path
@@ -1529,7 +1548,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func antigravityHooks() throws -> AntigravityStatusHooks {
+    nonisolated private func antigravityHooks() throws -> AntigravityStatusHooks {
         try AntigravityStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
                                   entryPath: hookInstallation.entryURL.path)
     }
@@ -1551,7 +1570,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func openCodeHooks() throws -> OpenCodeStatusHooks {
+    nonisolated private func openCodeHooks() throws -> OpenCodeStatusHooks {
         try OpenCodeStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
                                configHome: ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 },
                                entryPath: hookInstallation.entryURL.path)
@@ -1694,7 +1713,7 @@ final class AgentManager: ObservableObject {
         } catch {
             return "Codex Hooks：配置已写入，但无法保存安装验证记录。\n\(error.localizedDescription)"
         }
-        refreshCodexHookInstallationStatus()
+        codexHookInstallationStatus = readCodexHookStatus()
         let status = codexHookInstallationStatus
         var notes = [NSLocalizedString("Codex Hook · 配置已写入", comment: ""),
                      status?.eventReceived == true
@@ -2204,7 +2223,7 @@ final class AgentManager: ObservableObject {
         return String(format: NSLocalizedString("已从用户级 Cursor Hooks 中移除 AhaKey 相关条目（共 %d 条子命令）。\n\n文件：%@\n\n若某仓库仍有**项目级** `.cursor/hooks.json` 且其中含有本工具，其优先级可能更高，需在该项目内同步删除或合并。", comment: ""), removedCount, path)
     }
 
-    private func loadCursorSettings() -> [String: Any]? {
+    nonisolated private func loadCursorSettings() -> [String: Any]? {
         guard let data = FileManager.default.contents(atPath: cursorHooksPath),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
