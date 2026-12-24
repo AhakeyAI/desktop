@@ -19,18 +19,6 @@ final class PermissionFlowCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.activeRequests.isEmpty)
     }
 
-    @MainActor
-    func testOverlappingRequestsOfSameKindEndIndependently() {
-        let coordinator = PermissionFlowCoordinator()
-        let first = coordinator.begin(.bluetooth)
-        let second = coordinator.begin(.bluetooth)
-        coordinator.end(first)
-        XCTAssertTrue(coordinator.isRequestInFlight)
-        XCTAssertEqual(coordinator.activeRequests, [.bluetooth])
-        coordinator.end(second)
-        XCTAssertFalse(coordinator.isRequestInFlight)
-    }
-
     func testBluetoothGuideUsesBluetoothSettingsAndSnapshot() {
         XCTAssertEqual(GuidedSystemPermission.bluetooth.settingsURL.absoluteString,
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth")

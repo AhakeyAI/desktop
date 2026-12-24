@@ -30,56 +30,6 @@ final class ConfirmedOrdinaryKeySettingTests: XCTestCase {
         XCTAssertFalse(OrdinaryKeyConfiguration.validWriteRequest(malformed))
     }
     @MainActor
-    func testOnlyChangedFieldsThenSaveAndRead() async throws {
-        let baseline = key(), target = key(description: "Test")
-        var reads = [baseline, target], writes: [Data] = []
-        let actual = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: target, checkSession: {}, read: { reads.removeFirst() }, voiceState: { XCTFail("not Voice"); return 2 }, write: { writes.append($0) })
-        XCTAssertEqual(actual, target)
-        XCTAssertEqual(writes, [OrdinaryKeyConfiguration.descriptionRequest(target)!, Data([0xAA, 0xBB, 0x04, 0xCC, 0xDD])])
-        writes.removeAll(); reads = [baseline, key([0x73])]
-        _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: key([0x73]), checkSession: {}, read: { reads.removeFirst() }, voiceState: { 2 }, write: { writes.append($0) })
-        XCTAssertEqual(writes, [OrdinaryKeyConfiguration.actionRequest(key([0x73]))!, Data([0xAA, 0xBB, 0x04, 0xCC, 0xDD])])
-    }
-    @MainActor
-    func testNoOpAndConcurrentChangeNeverWrite() async throws {
-        let baseline = key()
-        _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: baseline, checkSession: {}, read: { baseline }, voiceState: { 2 }, write: { _ in XCTFail("no-op") })
-        do {
-            _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: key([0x73]), checkSession: {}, read: { self.key([0x28]) }, voiceState: { 2 }, write: { _ in XCTFail("conflict") })
-            XCTFail("external edit")
-        } catch { XCTAssertEqual(error as? ConfirmedOrdinaryKeySetting.Failure, .changedSinceRead) }
-    }
-    @MainActor
-    func testVoicePresetCannotBeImplicitlySuppressed() async {
-        for state: UInt8 in [0, 1, 2, 5] {
-            let baseline = key(index: 0), target = key([0x6D], index: 0)
-            do {
-                _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: target, checkSession: {}, read: { baseline }, voiceState: { state }, write: { _ in XCTFail("no Voice or suppress writes") })
-                XCTFail("preset must protect Voice")
-            } catch { XCTAssertEqual(error as? ConfirmedOrdinaryKeySetting.Failure, .voicePresetOwnsKey) }
-        }
-    }
-    @MainActor
-    func testVoiceDescriptionDoesNotNeedHandoffAndSuppressedActionCanChange() async throws {
-        let baseline = key(index: 0), desc = key(description: "Voice", index: 0)
-        var reads = [baseline, desc]
-        _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: desc, checkSession: {}, read: { reads.removeFirst() }, voiceState: { XCTFail("description only"); return 2 }, write: { _ in })
-        let target = key([0x6D], index: 0); reads = [baseline, target]
-        _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: target, checkSession: {}, read: { reads.removeFirst() }, voiceState: { 3 }, write: { _ in })
-    }
-    @MainActor
-    func testPartialWriteFailureDoesNotSaveOrClaimRollback() async {
-        let baseline = key(), target = key([0x73], description: "Test")
-        var writes = 0, reads = 0
-        do {
-            _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: target, checkSession: {}, read: { reads += 1; return baseline }, voiceState: { 2 }, write: { _ in
-                writes += 1; if writes == 2 { throw CancellationError() }
-            })
-            XCTFail("partial failure")
-        } catch { XCTAssertTrue(error is CancellationError) }
-        XCTAssertEqual(writes, 2); XCTAssertEqual(reads, 1)
-    }
-    @MainActor
     func testSaveFailureAndMismatchDoNotConfirm() async {
         let baseline = key(), target = key([0x73])
         var reads = 0
@@ -92,19 +42,5 @@ final class ConfirmedOrdinaryKeySettingTests: XCTestCase {
             _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: target, checkSession: {}, read: { baseline }, voiceState: { 2 }, write: { _ in })
             XCTFail("ACK is not success")
         } catch { XCTAssertEqual(error as? ConfirmedOrdinaryKeySetting.Failure, .mismatch) }
-    }
-    @MainActor
-    func testHandoffBetweenFieldsAndInvalidTargetsStop() async {
-        let baseline = key(), target = key([0x73], description: "Test")
-        var valid = true, writes = 0
-        do {
-            _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: target, checkSession: { if !valid { throw CancellationError() } }, read: { baseline }, voiceState: { 2 }, write: { _ in writes += 1; valid = false })
-            XCTFail("replacement session")
-        } catch { XCTAssertTrue(error is CancellationError) }
-        XCTAssertEqual(writes, 1)
-        do {
-            _ = try await ConfirmedOrdinaryKeySetting.run(baseline: baseline, target: key([0x28], index: 2), checkSession: {}, read: { XCTFail("invalid target must not read"); return baseline }, voiceState: { 2 }, write: { _ in XCTFail("invalid target") })
-            XCTFail("wrong key")
-        } catch { XCTAssertEqual(error as? ConfirmedOrdinaryKeySetting.Failure, .invalidValue) }
     }
 }

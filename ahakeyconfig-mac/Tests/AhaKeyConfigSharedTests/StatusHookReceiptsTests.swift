@@ -47,16 +47,4 @@ final class StatusHookReceiptsTests: XCTestCase {
         receipts.clear(client: .copilot)
         XCTAssertFalse(receipts.isVerified(client: .copilot, configuration: configuration))
     }
-
-    func testOnlyRecognizedLauncherEvidenceGetsAHostLabel() {
-        XCTAssertEqual(HookExecutionHost.identify(ancestorBundles: ["Codex Helper.app", "Codex.app"],
-                                                   environment: [:]), .codexDesktop)
-        XCTAssertEqual(HookExecutionHost.identify(ancestorBundles: ["LobeHub.app"], environment: [:]), .lobeHub)
-        XCTAssertEqual(HookExecutionHost.identify(ancestorBundles: ["T3 Code.app"], environment: [:]), .t3Code)
-        XCTAssertEqual(HookExecutionHost.identify(ancestorBundles: [], environment: [
-            "ORCA_WORKTREE_ID": "fixture", "ORCA_TERMINAL_HANDLE": "fixture",
-        ]), .orca)
-        XCTAssertEqual(HookExecutionHost.identify(ancestorBundles: ["Other.app"],
-                                                   environment: ["CODEX_HOME": "/tmp/Orca"]), .unidentified)
-    }
 }

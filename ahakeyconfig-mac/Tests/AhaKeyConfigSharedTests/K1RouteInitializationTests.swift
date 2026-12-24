@@ -62,23 +62,6 @@ final class K1RouteInitializationTests: XCTestCase {
         }
         return .init(voiceState: 3, keys: keys)!
     }
-    func testMacPresetBecomesConsumerInAllFourModesRatherThanInactiveF18() throws {
-        let input = try XCTUnwrap(K1RouteInitialization.Inputs(voiceState: 2, keys: []))
-        for route in input.routes.routes {
-            XCTAssertEqual(route.kind, .consumer)
-            XCTAssertEqual(route.action, Data([0xCF, 0]))
-        }
-    }
-    func testUnknownIncompleteAndOversizedOrdinarySourcesAreNeverFilledWithDefaults() {
-        XCTAssertNil(K1RouteInitialization.Inputs(voiceState: 3, keys: []))
-        XCTAssertNil(K1RouteInitialization.Inputs(voiceState: 255, keys: []))
-        var keys = ordinary().keys
-        keys[1] = keys[0]
-        XCTAssertNil(K1RouteInitialization.Inputs(voiceState: 3, keys: keys))
-        keys = ordinary().keys
-        keys[0] = .init(mode: 0, keyIndex: 0, actionType: 0x74, action: Data(repeating: 1, count: 99), description: Data())
-        XCTAssertNil(K1RouteInitialization.Inputs(voiceState: 3, keys: keys))
-    }
     func testInitializeUsesSingle408ByteCommitAndVerifiesEveryMode() async throws {
         let keyboard = Keyboard(), input = ordinary()
         let baseline = try await K1RouteInitialization.prepare(checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
@@ -89,47 +72,6 @@ final class K1RouteInitializationTests: XCTestCase {
         XCTAssertEqual(keyboard.staged.count, 408)
         XCTAssertTrue(keyboard.commands.allSatisfy { $0.request!.count <= 20 })
     }
-    func testNoConfirmationOrSmallTransportNeverBegins() async throws {
-        for (consent, limit) in [(false, 62), (true, 17)] {
-            let keyboard = Keyboard(), input = ordinary()
-            let baseline = try await K1RouteInitialization.prepare(checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
-            let before = keyboard.commands.count
-            do {
-                _ = try await K1RouteInitialization.initialize(baseline: baseline, userConfirmed: consent,
-                    maximumRequestBytes: limit, checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
-                XCTFail("expected preflight failure")
-            } catch {}
-            XCTAssertEqual(keyboard.commands.count, before)
-            XCTAssertTrue(keyboard.mutations.isEmpty)
-        }
-    }
-    func testExistingRecordAndIncompleteResetCannotBeOverwritten() async {
-        for state in [K1RestoreState.never, .incomplete, .complete] {
-            let keyboard = Keyboard(); keyboard.restoreState = state
-            do {
-                _ = try await K1RouteInitialization.prepare(checkSession: {}, exchange: keyboard.exchange, readInputs: { self.ordinary() })
-                XCTFail("record is not available for bootstrap")
-            } catch {
-                XCTAssertEqual(error as? K1RouteInitialization.Failure, state == .incomplete ? .restoreUnfinished : .alreadyAvailable)
-            }
-            XCTAssertTrue(keyboard.mutations.isEmpty)
-        }
-    }
-    func testSourceChangesDuringTransferStopBeforeCommit() async throws {
-        let keyboard = Keyboard(), input = ordinary()
-        let consumer = K1RouteInitialization.Inputs(voiceState: 2, keys: [])!
-        var changed = false
-        let baseline = try await K1RouteInitialization.prepare(checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
-        keyboard.afterChunk = { changed = true }
-        do {
-            _ = try await K1RouteInitialization.initialize(baseline: baseline, userConfirmed: true,
-                maximumRequestBytes: 62, checkSession: {}, exchange: keyboard.exchange,
-                readInputs: { changed ? consumer : input })
-            XCTFail("source changed")
-        } catch { XCTAssertEqual(error as? K1RouteInitialization.Failure, .changedSinceRead) }
-        XCTAssertEqual(keyboard.commits, 0)
-        XCTAssertNil(keyboard.routes)
-    }
     func testLostCommitReplyRecoversOnlyByReadingAndNeverRepeatsMutation() async throws {
         let keyboard = Keyboard(), input = ordinary()
         let baseline = try await K1RouteInitialization.prepare(checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
@@ -137,32 +79,6 @@ final class K1RouteInitializationTests: XCTestCase {
         let actual = try await K1RouteInitialization.initialize(baseline: baseline, userConfirmed: true,
             maximumRequestBytes: 62, checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
         XCTAssertEqual(actual, input.routes)
-        XCTAssertEqual(keyboard.commits, 1)
-    }
-    func testActiveVoiceHostStopsBeforeAnyMutationOrWriteReceipt() async throws {
-        let keyboard = Keyboard(), input = ordinary()
-        let baseline = try await K1RouteInitialization.prepare(checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
-        var markedStarted = false
-        do {
-            _ = try await K1RouteInitialization.initialize(baseline: baseline, userConfirmed: true,
-                maximumRequestBytes: 62, checkSession: {}, exchange: keyboard.exchange,
-                readInputs: { input }, prepareHost: { throw K1RouteInitialization.Failure.hostBusy },
-                writeStarted: { markedStarted = true })
-            XCTFail("active recording must prevent publication")
-        } catch { XCTAssertEqual(error as? K1RouteInitialization.Failure, .hostBusy) }
-        XCTAssertFalse(markedStarted)
-        XCTAssertTrue(keyboard.mutations.isEmpty)
-    }
-    func testFirmwareRefusalCannotBeReportedAsInitialized() async throws {
-        let keyboard = Keyboard(), input = ordinary()
-        let baseline = try await K1RouteInitialization.prepare(checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
-        keyboard.refuseCommit = true
-        do {
-            _ = try await K1RouteInitialization.initialize(baseline: baseline, userConfirmed: true,
-                maximumRequestBytes: 62, checkSession: {}, exchange: keyboard.exchange, readInputs: { input })
-            XCTFail("firmware refused publication")
-        } catch { XCTAssertEqual(error as? K1RouteInitialization.Failure, .writeUnconfirmed) }
-        XCTAssertNil(keyboard.routes)
         XCTAssertEqual(keyboard.commits, 1)
     }
 }

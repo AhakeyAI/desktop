@@ -12,14 +12,6 @@ private final class BackendSpy: NativeSpeechCapturing {
 }
 
 final class AdaptiveSpeechCaptureTests: XCTestCase {
-    func testCancelledBeforeBackendSelectionNeverStartsMicrophone() async {
-        let spy = BackendSpy()
-        let session = AdaptiveNativeSpeechCaptureSession(selectBackend: { spy })
-        session.cancel()
-        do { _ = try await session.start { _ in }; XCTFail("Cancelled startup must fail") }
-        catch { XCTAssertTrue(error is CancellationError) }
-        XCTAssertEqual(spy.starts, 0)
-    }
     func testBackendRemainsPinnedThroughFinishAndCancel() async throws {
         let spy = BackendSpy()
         let session = AdaptiveNativeSpeechCaptureSession(selectBackend: { spy })

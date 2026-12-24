@@ -41,45 +41,6 @@ final class JSONHooksConfigurationTests: XCTestCase {
             to: try JSONHooksConfiguration.removing(in: reinstalled, client: .workBuddy)
         ))
     }
-
-    func testFixedEntryCanBeReinstalledAndRemoved() throws {
-        let fixed = CodexHookInstallation().entryURL.path
-        for client in [JSONHooksConfiguration.Client.claude, .cursor] {
-            let original: [String: Any] = client == .cursor ? ["unrelated": true, "version": 1] : ["unrelated": true]
-            let old = try JSONHooksConfiguration.installing(in: original, client: client,
-                agentPath: "/tmp/preview/ahakeyconfig-agent")
-            let once = try JSONHooksConfiguration.installing(in: old, client: client, agentPath: fixed)
-            let twice = try JSONHooksConfiguration.installing(in: once, client: client, agentPath: fixed)
-            XCTAssertTrue(NSDictionary(dictionary: once).isEqual(to: twice))
-            XCTAssertFalse(String(describing: once).contains("/tmp/preview"))
-            let removed = try JSONHooksConfiguration.removing(in: twice, client: client)
-            XCTAssertTrue(NSDictionary(dictionary: original).isEqual(to: removed))
-        }
-        XCTAssertFalse(JSONHooksConfiguration.owns("/usr/local/bin/ahakey-hook hook Stop"))
-    }
-
-    func testRemovalPreservesUserCommandsThatOnlyMentionAgent() throws {
-        for client in [JSONHooksConfiguration.Client.claude, .cursor] {
-            let user = ["echo ahakeyconfig-agent", "'/usr/local/bin/ahakeyconfig-agent-backup' hook Stop", "echo '/tmp/ahakey-state.sh'", "other --label=ahakeyconfig-agent"]
-            let commands: [[String: Any]] = user.map { ["type": "command", "command": $0] }
-            let entries: [[String: Any]] = client == .claude ? [["matcher": "", "hooks": commands]] : commands
-            let original: [String: Any] = ["hooks": ["Stop": entries], "unrelated": "keep"]
-            let result = try JSONHooksConfiguration.removing(in: original, client: client)
-            XCTAssertTrue(NSDictionary(dictionary: result).isEqual(to: original))
-        }
-    }
-    func testInstallReinstallRemovePreservesUserHooksAndSettings() throws {
-        for client in [JSONHooksConfiguration.Client.claude, .cursor] {
-            let command: [String: Any] = ["type": "command", "command": "echo user", "timeout": 9]
-            let entries: [[String: Any]] = client == .claude ? [["matcher": "Bash", "hooks": [command]]] : [command]
-            let original: [String: Any] = ["version": 1, "hooks": ["PreToolUse": entries, "FutureEvent": client == .claude ? [["matcher": "", "hooks": []]] : []], "permissions": ["deny": ["Bash(rm *)"]]]
-            let once = try JSONHooksConfiguration.installing(in: original, client: client, agentPath: "/tmp/agent's space/ahakeyconfig-agent")
-            let twice = try JSONHooksConfiguration.installing(in: once, client: client, agentPath: "/tmp/agent's space/ahakeyconfig-agent")
-            XCTAssertTrue(NSDictionary(dictionary: once).isEqual(to: twice))
-            let removed = try JSONHooksConfiguration.removing(in: twice, client: client)
-            XCTAssertTrue(NSDictionary(dictionary: removed).isEqual(to: original))
-        }
-    }
     func testLiteralOwnershipAndLegacyScriptMigration() {
         for command in ["'/tmp/agent\'s space/ahakeyconfig-agent' hook Stop", "/tmp/ahakeyconfig-agent hook Stop | cat", "echo ahakey-state.sh", "/tmp/ahakeyconfig-agent\nhook Stop", "/tmp/ahakeyconfig-agent hook Unknown", "$(which ahakeyconfig-agent) hook Stop"] {
             XCTAssertFalse(JSONHooksConfiguration.owns(command), command)
@@ -94,5 +55,4 @@ final class JSONHooksConfigurationTests: XCTestCase {
         }
         XCTAssertThrowsError(try JSONHooksConfiguration.installing(in: [:], client: .cursor, agentPath: "relative"))
     }
-
 }

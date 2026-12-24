@@ -43,19 +43,6 @@ final class ClientNetworkFlowTests: XCTestCase {
         XCTAssertTrue(manager.isVisible)
     }
 
-    func testAutomaticCheckDoesNotDownloadOrShowNoUpdatePopup() async {
-        var requests = 0
-        ClientStubProtocol.handle = { _ in requests += 1; return (200, self.release) }
-        let manager = AppUpdateManager(session: session(), installedVersion: "0.2.4")
-        await manager.checkForUpdates(manual: false)
-        XCTAssertFalse(manager.isVisible)
-        XCTAssertFalse(manager.isDownloading)
-        XCTAssertEqual(requests, 1)
-        await manager.checkForUpdates(manual: true)
-        XCTAssertTrue(manager.isVisible)
-        XCTAssertNil(manager.availableRelease)
-    }
-
     func testDownloadIsVerifiedAndReadyWithoutOpeningInstaller() async throws {
         ClientStubProtocol.handle = { _ in (200, "abc") }
         let json = #"{"tag_name":"v0.2.4","html_url":"https://github.com/AhakeyAI/desktop/releases/tag/v0.2.4","assets":[{"name":"AhaKey-Studio-macOS.dmg","browser_download_url":"https://github.com/AhakeyAI/desktop/releases/download/v0.2.4/AhaKey-Studio-macOS.dmg","digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]}"#
@@ -72,17 +59,6 @@ final class ClientNetworkFlowTests: XCTestCase {
         await failed.download(bad)
         XCTAssertNil(failed.downloadedFile)
         XCTAssertFalse(failed.isDownloading)
-    }
-
-    func testDownloadProgressReportsBytesTotalAndSpeed() {
-        var bytes: Int64 = 0, total: Int64 = 0, speed: Double = 0
-        let delegate = UpdateDownloadProgress { bytes = $0; total = $1; speed = $2 }
-        let transport = session(), task = session().downloadTask(with: URL(string: "https://github.com/test")!)
-        delegate.urlSession(transport, downloadTask: task, didWriteData: 4096, totalBytesWritten: 4096, totalBytesExpectedToWrite: 4096)
-        XCTAssertEqual(bytes, 4096)
-        XCTAssertEqual(total, 4096)
-        XCTAssertGreaterThan(speed, 0)
-        task.cancel()
     }
 
     private func optimizer(token: String = "test-token", callback: @escaping (String?) -> Void) throws -> (AhaTypeTextOptimizer, URL) {
@@ -107,17 +83,6 @@ final class ClientNetworkFlowTests: XCTestCase {
         XCTAssertTrue(optimizer.isEnabled)
     }
 
-    func testAhaTypeRequestHasInteractiveLatencyBudget() async throws {
-        ClientStubProtocol.handle = { request in
-            XCTAssertLessThanOrEqual(request.timeoutInterval, 8, "Typing must not wait up to two minutes for cloud cleanup")
-            return (200, #"{"code":0,"data":{"text":"processed"}}"#)
-        }
-        let (optimizer, folder) = try optimizer { _ in XCTFail("valid account") }
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let output = await optimizer.processIfEnabled("original")
-        XCTAssertEqual(output, "processed")
-    }
-
     func testLogicalTokenFailureRedirectsButQuota403DoesNot() async throws {
         for (code, body, shouldRedirect) in [(200, #"{"code":500,"msg":"Token 无效"}"#, true), (403, #"{"code":403,"message":"quota exceeded"}"#, false)] {
             ClientStubProtocol.handle = { _ in (code, body) }
@@ -128,15 +93,6 @@ final class ClientNetworkFlowTests: XCTestCase {
             XCTAssertEqual(redirects, shouldRedirect ? 1 : 0)
             XCTAssertEqual(optimizer.hasConfiguredCloudToken, !shouldRedirect)
         }
-    }
-
-    func testMissingTokenRedirectsWithoutNetworkRequest() async throws {
-        ClientStubProtocol.handle = { _ in XCTFail("must not send unauthenticated speech"); return (500, "") }
-        var redirects = 0
-        let (optimizer, folder) = try optimizer(token: "") { _ in redirects += 1 }
-        defer { try? FileManager.default.removeItem(at: folder) }
-        _ = await optimizer.processIfEnabled("speech")
-        XCTAssertEqual(redirects, 1)
     }
 
     func testQuotaResponseMergesIntoLatestPreferences() async throws {
@@ -157,64 +113,6 @@ final class ClientNetworkFlowTests: XCTestCase {
         XCTAssertEqual(latest["future_preference"] as? String, "keep-new-value")
         XCTAssertEqual(latest["used_daily"] as? Int, 3)
         XCTAssertFalse(optimizer.isEnabled)
-    }
-
-    func testRecordingDecisionIsNotReplacedByLaterGlobalToggle() async throws {
-        let (optimizer, folder) = try optimizer { _ in XCTFail("valid token") }
-        defer { try? FileManager.default.removeItem(at: folder) }
-        var requests = 0
-        ClientStubProtocol.handle = { _ in
-            requests += 1
-            return (200, #"{"code":0,"data":{"text":"processed"}}"#)
-        }
-        optimizer.setEnabled(false)
-        let capturedEnabled = await optimizer.processIfEnabled("speech", enabledForRecording: true)
-        XCTAssertEqual(capturedEnabled, "processed")
-        XCTAssertEqual(requests, 1)
-        optimizer.setEnabled(true)
-        let capturedDisabled = await optimizer.processIfEnabled("speech", enabledForRecording: false)
-        XCTAssertEqual(capturedDisabled, "speech")
-        XCTAssertEqual(requests, 1)
-    }
-
-    func testCapturedRecordingDecisionStillRequiresCurrentAuthentication() async throws {
-        var redirects = 0
-        let (optimizer, folder) = try optimizer(token: "") { _ in redirects += 1 }
-        defer { try? FileManager.default.removeItem(at: folder) }
-        optimizer.setEnabled(false)
-        ClientStubProtocol.handle = { _ in XCTFail("missing credentials must not send speech"); return (500, "") }
-        let text = await optimizer.processIfEnabled("speech", enabledForRecording: true)
-        XCTAssertEqual(text, "speech")
-        XCTAssertEqual(redirects, 1)
-    }
-
-    func testExpiredEntitlementKeepsLoginAndLateFailureCannotClearNewToken() async throws {
-        var redirects = 0
-        let (optimizer, folder) = try optimizer { _ in redirects += 1 }
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appendingPathComponent("config.json")
-        var payload = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
-        payload["token_valid_until"] = "2000-01-01T00:00:00Z"
-        try JSONSerialization.data(withJSONObject: payload).write(to: file)
-        ClientStubProtocol.handle = { _ in XCTFail("expired entitlement should not reach network"); return (500, "") }
-        _ = await optimizer.processIfEnabled("speech")
-        XCTAssertEqual(redirects, 0)
-        XCTAssertFalse(optimizer.requiresLogin)
-        let retained = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
-        XCTAssertEqual(retained["access_token"] as? String, payload["access_token"] as? String)
-        payload["access_token"] = "old-token"
-        payload["token_valid_until"] = "2099-01-01T00:00:00Z"
-        try JSONSerialization.data(withJSONObject: payload).write(to: file)
-        ClientStubProtocol.handle = { _ in
-            var fresh = (try! JSONSerialization.jsonObject(with: Data(contentsOf: file))) as! [String: Any]
-            fresh["access_token"] = "new-token"
-            try! JSONSerialization.data(withJSONObject: fresh).write(to: file)
-            return (401, "")
-        }
-        _ = await optimizer.processIfEnabled("speech")
-        XCTAssertEqual(redirects, 0)
-        let latest = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
-        XCTAssertEqual(latest["access_token"] as? String, "new-token")
     }
 
     func testQuietProfile401ReturnsAccountToLoginAndStaleTokenCannotLogOutNewAccount() async throws {

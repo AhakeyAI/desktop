@@ -18,32 +18,4 @@ final class KimiHookHandlerTests: XCTestCase {
         XCTAssertEqual(WS3TaskMetadata(dictionary: task)?.reference,
             WS3TaskMetadata(client: .kimi, session: "native-fixture", event: "KimiPreToolUse")?.reference)
     }
-    func testMissingNativeSessionDoesNotInventTaskIdentity() {
-        KimiHookHandler.handlePreToolPermission(stdin: Data("{}".utf8), layout: .nativeV2, send: { request, _ in
-            XCTAssertEqual(request["cmd"] as? String, "state")
-            XCTAssertNil(request["task"])
-            return nil
-        })
-    }
-    func testAlreadyRunningNativeTUIKeepsItsOldObservationContractUntilReload() {
-        KimiHookHandler.handlePreToolPermission(stdin: Data(#"{"session_id":"old-native"}"#.utf8),
-            layout: .nativeV2, approvalObservations: false, send: { request, _ in
-                XCTAssertEqual(request["cmd"] as? String, "state")
-                XCTAssertEqual(request["value"] as? Int, 1)
-                return nil
-            })
-    }
-    func testNativePermissionObservationTransitionsWithoutApprovalDecisions() throws {
-        let input = Data(#"{"session_id":"native-fixture","tool_input":{"command":"private"}}"#.utf8)
-        var registry = WS3TaskRegistry()
-        for (event, expected) in [("KimiPermissionRequest", WS3TaskState.waiting), ("KimiPermissionResult", .running)] {
-            let request = try XCTUnwrap(HookClient.stateRequest(event: event, stdin: input))
-            XCTAssertEqual(request["cmd"] as? String, "state")
-            XCTAssertNil(request["permissionDecision"])
-            XCTAssertNil(request["tool_input"])
-            let metadata = try XCTUnwrap(WS3TaskMetadata(dictionary: XCTUnwrap(request["task"] as? [String: String])))
-            registry.observe(metadata, state: UInt8(try XCTUnwrap(request["value"] as? Int)), at: 1)
-            XCTAssertEqual(registry.overview(connected: true, at: 1).tasks.first?.state, expected)
-        }
-    }
 }

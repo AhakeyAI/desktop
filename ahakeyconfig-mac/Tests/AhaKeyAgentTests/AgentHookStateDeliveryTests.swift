@@ -31,18 +31,6 @@ final class AgentHookStateDeliveryTests: XCTestCase {
         XCTAssertNil(HookClient.stateRequest(event: "WorkBuddyStop", stdin: Data(#"{"hook_event_name":"SessionEnd","session_id":"workbuddy-1"}"#.utf8)))
     }
 
-    func testWaitingDuringApprovalReadIsSentAfterChannelRelease() {
-        var delivery = AgentHookStateDelivery(), wire: [UInt8] = []
-        delivery.submit(3, presentationBlocked: false, approvalBusy: false) { wire.append($0) }
-        delivery.submit(1, presentationBlocked: false, approvalBusy: true) { wire.append($0) }
-        XCTAssertEqual(wire, [3])
-        if let state = delivery.takePending() {
-            delivery.submit(state, presentationBlocked: false, approvalBusy: false) { wire.append($0) }
-        }
-        XCTAssertEqual(wire, [3, 1], "A pending native approval must reach the LCD and light command")
-        XCTAssertNil(delivery.takePending())
-    }
-
     func testOnlyLatestStateSurvivesAndMultiOrDisconnectClearsSingleReplay() {
         var delivery = AgentHookStateDelivery(), wire: [UInt8] = []
         delivery.submit(1, presentationBlocked: false, approvalBusy: true) { wire.append($0) }

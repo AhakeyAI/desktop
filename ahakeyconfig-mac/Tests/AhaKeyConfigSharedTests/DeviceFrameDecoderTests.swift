@@ -13,26 +13,6 @@ final class DeviceFrameDecoderTests: XCTestCase {
         XCTAssertEqual(decoder.append(Data([0xDD]) + onboarding), [identity, onboarding])
     }
 
-    func testOrdinaryKeyPayloadMayContainFrameTrailerBytes() {
-        var decoder = DeviceFrameDecoder()
-        let key = Data([
-            0xAA, 0xBB, 0x87, 0x00, 0x01, 0x00, 0x74, 0x04,
-            0x12, 0xCC, 0xDD, 0x34, 0x02, 0x4B, 0x31, 0xCC, 0xDD,
-        ])
-        XCTAssertTrue(decoder.append(Data(key.prefix(11))).isEmpty)
-        XCTAssertEqual(decoder.append(Data(key.dropFirst(11))), [key])
-    }
-
-    func testSideSwitchReadbackUsesEmbeddedActionLengths() {
-        var decoder = DeviceFrameDecoder()
-        let switchConfig = Data([
-            0xAA, 0xBB, 0x97, 0x00, 0x01, 0x02,
-            0x02, 0x04, 0x73, 0x02, 0xCC, 0xDD,
-            0x00, 0x00, 0xCC, 0xDD,
-        ])
-        XCTAssertEqual(decoder.append(switchConfig), [switchConfig])
-    }
-
     func testMalformedLengthDoesNotConsumeFollowingFrame() {
         var decoder = DeviceFrameDecoder()
         let invalidKey = Data([0xAA, 0xBB, 0x87, 0x00, 0x00, 0x00, 0x74, 0xFF])

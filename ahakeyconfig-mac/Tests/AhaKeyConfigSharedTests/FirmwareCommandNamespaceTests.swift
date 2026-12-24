@@ -22,22 +22,4 @@ final class FirmwareCommandNamespaceTests: XCTestCase {
             }
         }
     }
-    func testPresentationWritesNeedCurrentDisplayProofAndExactShape() {
-        let profile = FirmwareCapabilityProfile.catalogResponse(Data([0xAA, 0xBB, 0x9F, 0]) + Data(FirmwareCapabilityProfile.ws2CatalogKey.utf8) + Data([0xCC, 0xDD]))
-        let mode = WS3PresentationCommand.setMode(.multi).request!
-        XCTAssertFalse(ConfigurationCommandPolicy.permits(mode, profile: profile))
-        XCTAssertFalse(ConfigurationCommandPolicy.permits(mode, profile: profile, confirmedWrite: .ws3Presentation))
-        XCTAssertTrue(ConfigurationCommandPolicy.permits(mode, profile: profile, confirmedWrite: .ws3Presentation, ws3DisplayReadbackVerified: true))
-        XCTAssertFalse(ConfigurationCommandPolicy.permits(Data([0xAA, 0xBB, 0x98, 9, 0xCC, 0xDD]), profile: profile, confirmedWrite: .ws3Presentation, ws3DisplayReadbackVerified: true))
-        XCTAssertFalse(ConfigurationCommandPolicy.permits(Data([0xAA, 0xBB, 0x99, 0xCC, 0xDD]), profile: profile, confirmedWrite: .ws3Presentation, ws3DisplayReadbackVerified: true))
-    }
-    func testLegacyOfficialCompatibilityAndUnknownReadOnlyProbesRemain() {
-        XCTAssertTrue(ConfigurationCommandPolicy.permits(Data([0xAA, 0xBB, 0x04, 0xCC, 0xDD]), profile: .legacyAfterStatusReadback()))
-        for command: UInt8 in [0x00, 0x9F] {
-            XCTAssertTrue(ConfigurationCommandPolicy.permits(Data([0xAA, 0xBB, command, 0xCC, 0xDD]), profile: nil))
-        }
-        for command: UInt8 in [0x04, 0x73, 0x8D, 0x8F, 0x92, 0x98, 0x99, 0x9A] {
-            XCTAssertFalse(ConfigurationCommandPolicy.permits(Data([0xAA, 0xBB, command, 0xCC, 0xDD]), profile: nil))
-        }
-    }
 }

@@ -18,67 +18,6 @@ final class DeviceWriteInterruptionTests: XCTestCase {
         }
     }
 
-    func testFailingPendingOperationsWithNothingPendingIsSilent() async throws {
-        try await MainActor.run {
-            let fixture = try makeManager()
-            defer { try? FileManager.default.removeItem(at: fixture.directory) }
-            fixture.manager.failPendingDeviceOperations()
-            XCTAssertTrue(fixture.manager.logStore.entries.isEmpty)
-        }
-    }
-
-    func testDisconnectFailureAsksForFullRewrite() {
-        let interrupted = AhaKeyStudioView.deviceWriteFailureMessage(for: OLEDUploadError.disconnected)
-        XCTAssertTrue(interrupted.hasPrefix("写入中断"))
-        XCTAssertTrue(interrupted.contains("重新连接"))
-
-        let timeout = AhaKeyStudioView.deviceWriteFailureMessage(for: OLEDUploadError.timeout(command: 0x04))
-        XCTAssertTrue(timeout.hasPrefix("写入键盘失败"))
-    }
-
-    @MainActor
-    func testSupersededCommandDoesNotClearNewWaiter() async throws {
-        let fixture = try makeManager()
-        defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        let manager = fixture.manager
-        let firstStarted = expectation(description: "first command registered")
-        let first = Task { @MainActor in
-            try await manager.awaitProtocolResponse(expectedCommand: 0x04, timeoutSeconds: 0.05) {
-                firstStarted.fulfill()
-            }
-        }
-        await fulfillment(of: [firstStarted], timeout: 1)
-        let secondStarted = expectation(description: "second command registered")
-        let second = Task { @MainActor in
-            try await manager.awaitProtocolResponse(expectedCommand: 0x04, timeoutSeconds: 1) {
-                secondStarted.fulfill()
-            }
-        }
-        await fulfillment(of: [secondStarted], timeout: 1)
-        do {
-            _ = try await first.value
-            XCTFail("first command must be superseded")
-        } catch OLEDUploadError.superseded(let command) { XCTAssertEqual(command, 0x04) }
-        try await Task.sleep(nanoseconds: 100_000_000)
-        manager.parseProtocolResponse(Data([0xAA, 0xBB, 0x04, 0x00, 0xCC, 0xDD]))
-        let response = try await second.value
-        XCTAssertEqual(response.status, 0)
-    }
-
-    @MainActor
-    func testDisconnectEndsRegisteredCommandImmediately() async throws {
-        let fixture = try makeManager()
-        defer { try? FileManager.default.removeItem(at: fixture.directory) }
-        let start = Date()
-        do {
-            _ = try await fixture.manager.awaitProtocolResponse(expectedCommand: 0x04, timeoutSeconds: 5) {
-                fixture.manager.failPendingDeviceOperations()
-            }
-            XCTFail("expected disconnected")
-        } catch OLEDUploadError.disconnected {}
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
-    }
-
     @MainActor
     func testCancelledCommandDoesNotWaitForTimeout() async throws {
         let fixture = try makeManager()

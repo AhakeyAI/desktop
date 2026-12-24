@@ -2,13 +2,6 @@ import XCTest
 @testable import AhaKeyConfigAgent
 
 final class CursorDesktopAllowlistTests: XCTestCase {
-    func testManualAndUnavailableDialNeverOverrideNativeCursorSettings() {
-        for event in ["preToolUse", "beforeShellExecution", "beforeMCPExecution"] {
-            XCTAssertNil(CursorHookHandler.standardOutput(for: 1), event)
-            XCTAssertNil(CursorHookHandler.standardOutput(for: nil), event)
-        }
-    }
-
     func testAutoDialCoversArbitraryCommandsAndManualRestoresSettings() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

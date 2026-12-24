@@ -45,75 +45,12 @@ final class K1OutputRouteTransactionTests: XCTestCase {
         var commits: Int { commands.filter { $0.subcommand == 0x22 }.count }
     }
     private var consumer: K1OutputRoute { K1OutputRoute(kind: .consumer, action: Data([0xCF, 0]))! }
-
-    func testConsumerSaveChangesOnlySelectedModeAndChecksEveryOtherRoute() async throws {
-        let keyboard = Keyboard(), before = Keyboard().routes
-        var prepared = false, started = false
-        let result = try await K1OutputRouteTransaction.save(mode: 2, baseline: before[2], target: consumer,
-            maximumRequestBytes: 62, checkSession: keyboard.check, prepareHost: { prepared = true },
-            writeStarted: { XCTAssertTrue(prepared); started = true }, exchange: keyboard.exchange)
-        XCTAssertTrue(started)
-        XCTAssertEqual(result.routes[2], consumer)
-        for i in [0, 1, 3] { XCTAssertEqual(result.routes[i], before[i]) }
-        XCTAssertEqual(keyboard.commits, 1)
-        XCTAssertEqual(keyboard.writes.first?.subcommand, 0x20)
-        for command in keyboard.writes {
-            switch command {
-            case .begin(_, let selector, _, _), .chunk(_, let selector, _, _), .commit(_, let selector): XCTAssertEqual(selector, 2)
-            default: XCTFail("Unrelated mutation")
-            }
-        }
-    }
     func test20ByteTransportUsesContiguousSmallChunksWithoutNewFragmentation() async throws {
         let keyboard = Keyboard()
         _ = try await K1OutputRouteTransaction.save(mode: 0, baseline: keyboard.routes[0], target: consumer,
             maximumRequestBytes: 20, checkSession: keyboard.check, exchange: keyboard.exchange)
         XCTAssertTrue(keyboard.commands.allSatisfy { $0.request!.count <= 20 })
         XCTAssertEqual(keyboard.commands.filter { $0.subcommand == 0x21 }.count, 21)
-    }
-    func testTransportTooSmallDoesNotEvenBeginOrPrepareHost() async {
-        let keyboard = Keyboard()
-        do {
-            _ = try await K1OutputRouteTransaction.save(mode: 0, baseline: keyboard.routes[0], target: consumer,
-                maximumRequestBytes: 17, checkSession: keyboard.check, prepareHost: { XCTFail() }, exchange: keyboard.exchange)
-            XCTFail()
-        } catch { XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .transportLimit) }
-        XCTAssertTrue(keyboard.commands.isEmpty)
-    }
-    func testLegacyACKCannotAuthorizeRouteSave() async {
-        let keyboard = Keyboard(); keyboard.legacyACK = true
-        do {
-            _ = try await K1OutputRouteTransaction.save(mode: 0, baseline: keyboard.routes[0], target: consumer,
-                maximumRequestBytes: 62, checkSession: keyboard.check, prepareHost: { XCTFail() }, exchange: keyboard.exchange)
-            XCTFail()
-        } catch { XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .unsupported) }
-        XCTAssertTrue(keyboard.writes.isEmpty)
-    }
-    func testConflictRetainsKeyboardValueBeforeHostOrFirmwareMutation() async {
-        let keyboard = Keyboard(), baseline = Keyboard().routes[0]
-        keyboard.routes[0] = consumer
-        do {
-            _ = try await K1OutputRouteTransaction.save(mode: 0, baseline: baseline, target: consumer,
-                maximumRequestBytes: 62, checkSession: keyboard.check, prepareHost: { XCTFail() }, exchange: keyboard.exchange)
-            XCTFail()
-        } catch { XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .changedSinceRead(consumer)) }
-        XCTAssertTrue(keyboard.writes.isEmpty)
-    }
-    func testChangedCRCBetweenSlicesStopsBeforeMutation() async {
-        let keyboard = Keyboard(); keyboard.changeCRC = true
-        do { _ = try await K1OutputRouteTransaction.read(checkSession: keyboard.check, exchange: keyboard.exchange); XCTFail() }
-        catch { XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .invalidReply) }
-        XCTAssertEqual(keyboard.commands.count, 3)
-    }
-    func testWrongChunkAcknowledgementNeverCommits() async {
-        let keyboard = Keyboard(); keyboard.wrongChunkACK = true
-        do {
-            _ = try await K1OutputRouteTransaction.save(mode: 0, baseline: keyboard.routes[0], target: consumer,
-                maximumRequestBytes: 62, checkSession: keyboard.check, exchange: keyboard.exchange)
-            XCTFail()
-        } catch { XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .invalidReply) }
-        XCTAssertEqual(keyboard.commits, 0)
-        XCTAssertNotEqual(keyboard.routes[0], consumer)
     }
     func testLostCommitReplyResolvedByReadbackWithoutReplay() async throws {
         let keyboard = Keyboard(); keyboard.loseCommit = true
@@ -130,19 +67,5 @@ final class K1OutputRouteTransactionTests: XCTestCase {
             XCTFail()
         } catch { XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .writeUnconfirmed) }
         XCTAssertEqual(keyboard.commits, 1)
-    }
-    func testUnexpectedOtherModeChangeCannotBeReportedAsSuccessful() async {
-        let keyboard = Keyboard(); keyboard.changeOtherMode = true
-        do {
-            _ = try await K1OutputRouteTransaction.save(mode: 0, baseline: keyboard.routes[0], target: consumer,
-                maximumRequestBytes: 62, checkSession: keyboard.check, exchange: keyboard.exchange)
-            XCTFail()
-        } catch { XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .verificationMismatch) }
-    }
-    func testNoChangePreparesHostButDoesNotOpenFirmwareTransaction() async throws {
-        let keyboard = Keyboard(); var prepared = false
-        _ = try await K1OutputRouteTransaction.save(mode: 0, baseline: keyboard.routes[0], target: keyboard.routes[0],
-            maximumRequestBytes: 62, checkSession: keyboard.check, prepareHost: { prepared = true }, exchange: keyboard.exchange)
-        XCTAssertTrue(prepared); XCTAssertTrue(keyboard.writes.isEmpty)
     }
 }

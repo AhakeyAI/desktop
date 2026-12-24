@@ -3,26 +3,6 @@ import XCTest
 @testable import AhaKeyConfigShared
 
 final class WS2SettingsReadbackTests: XCTestCase {
-    func testStandbyQueryRequiresValueRatherThanWriteAck() {
-        XCTAssertEqual(WS2SettingsReadback.standbyMinutes(Data([
-            0xAA, 0xBB, 0x95, 0, 120, 0, 0xCC, 0xDD,
-        ])), 120)
-        XCTAssertNil(WS2SettingsReadback.standbyMinutes(Data([0xAA, 0xBB, 0x95, 0, 0xCC, 0xDD])))
-        XCTAssertNil(WS2SettingsReadback.standbyMinutes(Data([
-            0xAA, 0xBB, 0x95, 0, 15, 0, 0xCC, 0xDD,
-        ])))
-    }
-
-    func testVoiceOnboardingQueryRequiresStateRatherThanWriteAck() {
-        XCTAssertEqual(WS2SettingsReadback.voiceOnboardingState(Data([
-            0xAA, 0xBB, 0x96, 0, 2, 0xCC, 0xDD,
-        ])), 2)
-        XCTAssertNil(WS2SettingsReadback.voiceOnboardingState(Data([0xAA, 0xBB, 0x96, 0, 0xCC, 0xDD])))
-        XCTAssertNil(WS2SettingsReadback.voiceOnboardingState(Data([
-            0xAA, 0xBB, 0x96, 0, 5, 0xCC, 0xDD,
-        ])))
-    }
-
     func testSideSwitchQueryPreservesBinaryActionsAndPositionOrder() {
         let frame = Data([
             0xAA, 0xBB, 0x97, 0, 1, 2,

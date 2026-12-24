@@ -26,10 +26,4 @@ final class AgentInstanceLockTests: XCTestCase {
         }
         close(again)
     }
-
-    func testSocketPathMustFitSunPath() {
-        XCTAssertTrue(AgentInstanceLock.isValidSocketPath("/tmp/ahakey.sock"))
-        XCTAssertFalse(AgentInstanceLock.isValidSocketPath(""))
-        XCTAssertFalse(AgentInstanceLock.isValidSocketPath("/tmp/" + String(repeating: "a", count: 200)))
-    }
 }

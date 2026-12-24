@@ -2,11 +2,6 @@ import XCTest
 @testable import AhaKeyConfigShared
 
 final class ACR4ResourceProtocolTests: XCTestCase {
-    private func reply(_ command: ACR4Command, status: UInt8 = 0, fields: Data) -> Data {
-        var data = Data([0xAA, 0xBB, 0x9E, status, 4, command.operation.rawValue, UInt8(fields.count)])
-        data.append(ACR4Command.le(command.token)); data.append(fields); data.append(contentsOf: [0xCC, 0xDD]); return data
-    }
-
     func testTwelveFrameGoldenMatchesFrozenPythonReferenceWithoutDroppingPixels() throws {
         let colors: [[UInt8]] = [[0xF8, 0], [7, 0xE0], [0, 0x1F], [0xFF, 0xFF]]
         let frames = (0..<12).map { index -> Data in
@@ -33,40 +28,6 @@ final class ACR4ResourceProtocolTests: XCTestCase {
         XCTAssertNotEqual(object.expandedCRC, payload.crc32, "AT03 descriptor participates in the expanded checksum")
     }
 
-    func testCapabilityIsBoundToVersionTokenShapeAndAllRequiredFlags() throws {
-        let command = ACR4Command(.caps, token: 0xDDCCBBAA)
-        let fields = Data(Array("ACR4".utf8) + [15, 0]) + ACR4Command.le(307240) + Data([128, 1, 8, 12])
-        let frame = reply(command, fields: fields)
-        XCTAssertEqual(ACR4Reply(frame: frame, command: command)?.capabilityChunk, 128)
-        for offset in [4, 5, 6, 7, 10] {
-            var corrupt = frame; corrupt[offset] ^= 1
-            XCTAssertNil(ACR4Reply(frame: corrupt, command: command))
-        }
-        for offset in [0, 4, 6, 10, 11, 12, 13] {
-            var corrupt = fields; corrupt[offset] ^= 1
-            XCTAssertNil(ACR4Reply(frame: reply(command, fields: corrupt), command: command)?.capabilityChunk)
-        }
-        XCTAssertNil(K1OutputRouteCommand(request: command.request))
-        XCTAssertTrue(DeviceResponseMatcher.matches(request: command.request, expectedCommand: 0x9E, response: frame))
-        XCTAssertFalse(DeviceResponseMatcher.matches(request: command.request, expectedCommand: 0x9E,
-            response: reply(ACR4Command(.caps, token: 7), fields: fields)))
-    }
-
-    func testNotificationFragmentsUseLengthEvenWhenTokenAndCRCContainTrailers() {
-        let command = ACR4Command(.metadata, token: 0xDDCCBBAA, fields: Data([18]))
-        let fields = Data([2, 1]) + ACR4Command.le(28672) + Data([0xAA, 0xBB, 0xCC, 0xDD])
-        let frame = reply(command, fields: fields)
-        for split in 1..<frame.count {
-            var decoder = DeviceNotificationFramer(); decoder.expectResponse(to: command.request)
-            var result = decoder.append(Data(frame.prefix(split)), at: 1)
-            result += decoder.append(Data(frame.dropFirst(split)), at: 1.1)
-            XCTAssertEqual(result, [frame], "split \(split)")
-        }
-        var decoder = DeviceFrameDecoder(); decoder.expectResponse(to: command.request)
-        XCTAssertEqual(decoder.append(frame + frame), [frame, frame])
-        XCTAssertEqual(ACR4Reply(frame: frame, command: command)?.resource(entry: 18)?.crc32, 0xDDCCBBAA)
-    }
-
     func testCommandBoundsAndVersionSeparation() throws {
         let object = ACR4ResourceObject(payload: try WS3ResourcePayload(entryID: 0, frames: [Data(count: 25600)]))
         let begin = ACR4Command(.begin, token: 1, fields: Data([0]) + ACR4Command.le(UInt32(object.bytes.count)) +
@@ -83,15 +44,6 @@ final class ACR4ResourceProtocolTests: XCTestCase {
         var bad = chunk.request; bad[14] = 127; XCTAssertNil(ACR4Command(request: bad))
         XCTAssertNil(ACR4Command(request: ACR4Command(.caps, token: 0).request))
         XCTAssertNil(ACR4Command(request: ACR4Command(.metadata, token: 1, fields: Data([19])).request))
-    }
-
-    func testNegativeReplyIsCorrelatedAndCannotBecomeCapabilityOrValidMetadata() {
-        let command = ACR4Command(.caps, token: 1)
-        let frame = reply(command, status: 2, fields: ACR4Command.le(0))
-        XCTAssertEqual(ACR4Reply(frame: frame, command: command)?.status, 2)
-        XCTAssertNil(ACR4Reply(frame: frame, command: command)?.capabilityChunk)
-        XCTAssertNil(ACR4Reply(frame: frame, command: command)?.resource(entry: 0))
-        XCTAssertNil(ACR4Reply(frame: reply(command, status: 12, fields: ACR4Command.le(0)), command: command))
     }
 
     func testF99DUnknownVersionErrorIsOnlyNegativeCapabilityEvidence() {

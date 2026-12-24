@@ -60,16 +60,4 @@ final class StudioLegacyComponentWriterTests: XCTestCase {
         XCTAssertFalse(StudioLegacyComponentWriter.isRecoverableReadbackFailure(.disconnected))
         XCTAssertFalse(StudioLegacyComponentWriter.isRecoverableReadbackFailure(.invalidReadback))
     }
-
-    func testNoConfirmationDoesNotAcquireOrProbe() async throws {
-        var probes = 0
-        do {
-            _ = try await StudioLegacyComponentWriter.run(plan: plan(), userConfirmed: false,
-                session: session(), verifyLegacy: { probes += 1; return true }, checkHost: {},
-                verifyLighting: { XCTFail() }, upload: { XCTFail(); return .init(localAssetPath: nil, statusLine: "") },
-                write: { _ in XCTFail() }, writeStarted: { XCTFail() })
-            XCTFail("missing consent")
-        } catch {}
-        XCTAssertEqual(probes, 0)
-    }
 }

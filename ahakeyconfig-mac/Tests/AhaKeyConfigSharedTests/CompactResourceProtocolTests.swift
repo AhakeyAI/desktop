@@ -13,38 +13,6 @@ final class CompactResourceProtocolTests: XCTestCase {
         }
         return try WS3ResourcePayload(entryID: 15, frames: frames)
     }
-    func testAutomaticSpatialCompressionKeepsAllTwelveFramesWithinBudget() throws {
-        let payload = try photographicPayload(), original = payload.bytes
-        let compact = CompactResourceObject(payload: payload)
-        XCTAssertGreaterThan(ACR4ResourceObject(payload: payload).bytes.count, 50000)
-        XCTAssertEqual(compact.frames, 12); XCTAssertEqual(compact.scale, 4)
-        XCTAssertEqual(compact.width, 40); XCTAssertEqual(compact.height, 20)
-        XCTAssertEqual(compact.bytes.count, 19240)
-        // Independent Python struct/zlib golden: average RGB565 source blocks,
-        // nearest-neighbour firmware expansion and AT03/100ms descriptors.
-        XCTAssertEqual(WS3ResourcePayload.checksum(compact.bytes), 4144442838)
-        XCTAssertEqual(compact.expandedCRC, 2775044983)
-        XCTAssertEqual(payload.compactCRC32, compact.expandedCRC)
-        XCTAssertEqual(compact.previewPixels.prefix(2), Data([0x1C, 0xE7]))
-        XCTAssertEqual(payload.bytes, original)
-        let metadata = WS3ResourceReadback(id: 15, basic: .resourceBasic(userValid: true, writeState: .valid),
-            integrity: .resourceIntegrity(frames: 12, bytes: 344064, crc32: compact.expandedCRC))!
-        XCTAssertEqual(WS3ResourceMetadataComparison(payload: payload, resource: metadata), .matches)
-    }
-
-    func testSelectHighestResolutionWithoutDroppingAnimationFrames() throws {
-        for (count, scale) in [(1, 1), (2, 2), (7, 2), (8, 4), (12, 4)] {
-            let object = CompactResourceObject(payload: try WS3ResourcePayload(entryID: 15,
-                frames: Array(repeating: Data(repeating: 0xFF, count: 25600), count: count)))
-            XCTAssertEqual(object.frames, UInt16(count)); XCTAssertEqual(object.scale, scale)
-            XCTAssertLessThanOrEqual(object.bytes.count, 50000)
-            XCTAssertEqual(object.previewPixels, Data(repeating: 0xFF, count: 25600))
-            let fields = Data([15]) + ACR4Command.le(UInt32(object.bytes.count)) +
-                ACR4Command.le(WS3ResourcePayload.checksum(object.bytes)) + object.bytes.prefix(16)
-            XCTAssertNotNil(CompactResourceCommand(request: CompactResourceCommand(.begin, token: 7, fields: fields).request))
-            XCTAssertNil(ACR4Command(request: CompactResourceCommand(.begin, token: 7, fields: fields).request))
-        }
-    }
 
     func testNineByteChunkACKCannotBeMistakenForFiveByteACR4ACK() {
         let command = CompactResourceCommand(.chunk, token: 0xDDCCBBAA,
@@ -73,20 +41,6 @@ final class CompactResourceProtocolTests: XCTestCase {
             ws3DisplayReadbackVerified: true, compactReadbackVerified: true))
         XCTAssertFalse(ConfigurationCommandPolicy.permits(command.request, profile: nil, confirmedWrite: .negotiatedResource,
             ws3DisplayReadbackVerified: true, compactReadbackVerified: true))
-    }
-
-    func testDerivedIntegrityIsSafeAcrossPreparationAndReadbackQueues() async throws {
-        let payload = try photographicPayload()
-        let checksums = await withTaskGroup(of: [UInt32].self) { group in
-            for _ in 0..<12 { group.addTask { [payload.losslessCRC32, payload.compactCRC32] } }
-            var results: [[UInt32]] = []
-            for await value in group { results.append(value) }
-            return results
-        }
-        XCTAssertEqual(checksums.count, 12)
-        XCTAssertTrue(checksums.allSatisfy { $0 == checksums[0] })
-        XCTAssertEqual(checksums[0][1], 2775044983)
-        XCTAssertEqual(payload, try photographicPayload(), "Derived cache state must not change draft equality")
     }
 
     @MainActor

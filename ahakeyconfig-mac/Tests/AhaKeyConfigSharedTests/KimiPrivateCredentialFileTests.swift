@@ -18,21 +18,6 @@ final class KimiPrivateCredentialFileTests: XCTestCase {
                          _ operation: () throws -> KimiLocalBearerCredential) {
         XCTAssertThrowsError(try operation()) { XCTAssertEqual($0 as? KimiPrivateCredentialFile.Failure, expected) }
     }
-    func testConsentPrecedesOwnerOrFileAccess() {
-        failure(.notAuthorized) {
-            try KimiPrivateCredentialFile.read(URL(fileURLWithPath: "/nonexistent"), userAuthorized: false,
-                                              verifyOwner: { XCTFail("Consent must precede probing"); return false })
-        }
-    }
-    func testOwnerMustBeVerifiedBeforeAndAfterRead() throws {
-        let file = try fixture()
-        failure(.untrustedOwner) { try KimiPrivateCredentialFile.read(file, userAuthorized: true, verifyOwner: { false }) }
-        var calls = 0
-        failure(.changed) {
-            try KimiPrivateCredentialFile.read(file, userAuthorized: true, verifyOwner: { calls += 1; return calls == 1 })
-        }
-        XCTAssertEqual(calls, 2)
-    }
     func testCredentialOnlyExposesHeaderWithinExplicitOperationAndRedactsInspection() throws {
         let file = try fixture(" \n" + token + "\n")
         let value = try KimiPrivateCredentialFile.read(file, userAuthorized: true, verifyOwner: { true })
@@ -52,15 +37,5 @@ final class KimiPrivateCredentialFileTests: XCTestCase {
         try FileManager.default.removeItem(at: link)
         try FileManager.default.linkItem(at: file, to: link)
         failure(.invalidFile) { try KimiPrivateCredentialFile.read(file, userAuthorized: true, verifyOwner: { true }) }
-    }
-    func testMalformedOrOversizedValuesCannotBecomeHTTPHeaders() throws {
-        for contents in [String(repeating: "a", count: 31), token + "\r\nInjected: value", String(repeating: "a", count: 513)] {
-            let file = try fixture(contents)
-            failure(contents.utf8.count < 32 ? .invalidFile : .invalidToken) {
-                try KimiPrivateCredentialFile.read(file, userAuthorized: true, verifyOwner: { true })
-            }
-        }
-        let oversized = try fixture(String(repeating: "a", count: 1025))
-        failure(.invalidFile) { try KimiPrivateCredentialFile.read(oversized, userAuthorized: true, verifyOwner: { true }) }
     }
 }

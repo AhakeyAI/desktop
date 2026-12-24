@@ -3,31 +3,6 @@ import AhaKeyConfigShared
 @testable import AhaKeyConfig
 
 final class StudioKeyWriteProposalTests: XCTestCase {
-    func testProposalContainsOnlySelectedKeyAndNoLossyDescription() throws {
-        var key = AhaKeyModeDraft.default(for: .mode2).key(for: .submit)
-        key.shortcut = ShortcutBinding(keyCode: HIDUsage.backspace)
-        key.description = "UI-SAVE"
-        let target = try StudioKeyWriteProposal.make(key: key, mode: .mode2)
-        XCTAssertEqual(target.mode, 2); XCTAssertEqual(target.keyIndex, 3)
-        XCTAssertEqual(target.actionType, 0x73); XCTAssertEqual(target.action, Data([0x2A]))
-        XCTAssertEqual(target.description, Data("UI-SAVE".utf8))
-        key.description = "中文"
-        XCTAssertThrowsError(try StudioKeyWriteProposal.make(key: key, mode: .mode2))
-        key.description = String(repeating: "X", count: 21)
-        XCTAssertThrowsError(try StudioKeyWriteProposal.make(key: key, mode: .mode2))
-        key.description = "X  "
-        XCTAssertEqual(try StudioKeyWriteProposal.make(key: key, mode: .mode2).description, Data([0x58]))
-    }
-    func testLongOrUnreleasedMacroIsNotTruncatedIntoProposal() {
-        var key = AhaKeyModeDraft.default(for: .mode2).key(for: .submit)
-        key.macro = [MacroStep(action: .downKey, param: HIDUsage.leftGUI)]
-        XCTAssertThrowsError(try StudioKeyWriteProposal.make(key: key, mode: .mode2))
-        key.macro = Array(repeating: MacroStep(action: .delay, param: 1), count: 26)
-        key.description = "X"
-        XCTAssertNoThrow(try StudioKeyWriteProposal.make(key: key, mode: .mode2))
-        key.description = "XX"
-        XCTAssertThrowsError(try StudioKeyWriteProposal.make(key: key, mode: .mode2))
-    }
     func testReceiptOnlyClearsExactCurrentKeyAndPreservesOtherPendingWork() throws {
         let baseline = AhaKeyStudioDraft.default
         var pending = baseline

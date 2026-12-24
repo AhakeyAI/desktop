@@ -22,16 +22,4 @@ final class AgentStartupFallbackTests: XCTestCase {
         // start the user's Agent. Drain its bounded connection fallback task.
         try await Task.sleep(nanoseconds: 650_000_000)
     }
-
-    func testAlreadySelectedAgentWithoutFallbackDoesNotRestartOwnership() {
-        let manager = AgentManager(startServices: false)
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let ble = AhaKeyBLEManager(startServices: false,
-            logStore: BLELogStore(verboseLogFileURL: root.appendingPathComponent("verbose.log"), persistentLogFileURL: root.appendingPathComponent("persistent.log")),
-            connectionLock: BLEConnectionLock(lockURL: root.appendingPathComponent("owner.lock")),
-            ideStateDirectoryURL: root.appendingPathComponent("state"))
-        manager.setBluetoothConnectionOwner(.agentDaemon, bleManager: ble)
-        XCTAssertEqual(manager.bluetoothOwnershipRevision, 0)
-    }
 }

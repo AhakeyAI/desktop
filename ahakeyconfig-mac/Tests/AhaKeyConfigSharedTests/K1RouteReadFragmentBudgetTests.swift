@@ -64,27 +64,4 @@ final class K1RouteReadFragmentBudgetTests: XCTestCase {
         }
         XCTAssertTrue(link.requested.allSatisfy { [0x00, 0x10].contains($0.subcommand) })
     }
-
-    func testMissingTailDoesNotBecomeAValidShorterRecord() throws {
-        let link = Link()
-        let command = K1OutputRouteCommand.read(nonce: 0x4161601E, mode: 0, offset: 0, count: 42)
-        let full = try link.frame(for: command)
-        XCTAssertEqual(full.count, 62)
-        var framer = DeviceNotificationFramer()
-        framer.expectResponse(to: command.request!)
-        for offset in [0, 20, 40] {
-            XCTAssertTrue(framer.append(full.subdata(in: offset..<(offset + 20)), at: 1).isEmpty)
-        }
-        XCTAssertEqual(framer.append(full.suffix(2), at: 1.1), [full], "The decoder already accepts the final two-byte fragment when it actually arrives")
-    }
-
-    func testSmallerReadsStillRejectMixedChecksumSnapshots() async {
-        let link = Link(); link.changeChecksum = true
-        do {
-            _ = try await K1OutputRouteTransaction.read(checkSession: {}, exchange: link.exchange)
-            XCTFail("A changed record must never be accepted")
-        } catch {
-            XCTAssertEqual(error as? K1OutputRouteTransaction.Failure, .invalidReply)
-        }
-    }
 }

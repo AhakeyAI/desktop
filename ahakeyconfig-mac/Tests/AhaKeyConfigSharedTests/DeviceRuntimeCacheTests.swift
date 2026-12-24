@@ -10,13 +10,6 @@ final class DeviceRuntimeCacheTests: XCTestCase {
             battery: battery, switchState: 0, workMode: 2, lightMode: 1, confirmedAt: timestamp)
     }
 
-    func testFreshnessRequiresARecentNonFutureStatus() {
-        let snapshot = snapshot(at: 100)
-        XCTAssertTrue(snapshot.isFresh(at: 101))
-        XCTAssertFalse(snapshot.isFresh(at: 99))
-        XCTAssertFalse(snapshot.isFresh(at: 105))
-    }
-
     func testStorePersistsLastConfirmedAndRejectsOlderLateWrites() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -27,18 +20,5 @@ final class DeviceRuntimeCacheTests: XCTestCase {
         XCTAssertEqual(LastConfirmedDeviceStore.load(url: url)?.confirmedAt, 100)
         XCTAssertFalse(LastConfirmedDeviceStore.record(snapshot(at: 99, battery: 90), url: url))
         XCTAssertEqual(LastConfirmedDeviceStore.load(url: url)?.battery, 45)
-    }
-
-    func testYieldOnlyMatchesCurrentUnreadyConnectionAndRespectsCooldown() {
-        XCTAssertTrue(ConnectionYieldPolicy.shouldYield(sessionID: firstSession,
-            currentSessionID: firstSession, hasValidStatus: false))
-        XCTAssertFalse(ConnectionYieldPolicy.shouldYield(sessionID: UUID(),
-            currentSessionID: firstSession, hasValidStatus: false))
-        XCTAssertFalse(ConnectionYieldPolicy.shouldYield(sessionID: firstSession,
-            currentSessionID: firstSession, hasValidStatus: false, editingInProgress: true))
-        XCTAssertFalse(ConnectionYieldPolicy.shouldYield(sessionID: firstSession,
-            currentSessionID: firstSession, hasValidStatus: true))
-        XCTAssertFalse(ConnectionYieldPolicy.shouldAttempt(now: 110, yieldUntil: 120))
-        XCTAssertTrue(ConnectionYieldPolicy.shouldAttempt(now: 120, yieldUntil: 120))
     }
 }

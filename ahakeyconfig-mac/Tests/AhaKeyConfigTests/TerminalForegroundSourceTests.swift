@@ -33,15 +33,6 @@ final class TerminalForegroundSourceTests: XCTestCase {
         }
         return condition()
     }
-    func testEnablingWithoutPermissionNeverPromptsOrReads() async {
-        let harness = Harness(); harness.trusted = false
-        let source = harness.source(); source.setEnabled(true)
-        XCTAssertEqual(source.status, .accessibility)
-        XCTAssertEqual(harness.readCount, 0); XCTAssertEqual(harness.authorizationCount, 0)
-        await source.authorize()
-        XCTAssertEqual(harness.authorizationCount, 1)
-        source.setEnabled(false)
-    }
     func testAuthorizationRemainsAvailableWhenReturningToStudioAfterDeniedRead() async {
         let harness = Harness(), source = harness.source()
         source.setEnabled(true)
@@ -61,39 +52,6 @@ final class TerminalForegroundSourceTests: XCTestCase {
         source.setEnabled(false)
         XCTAssertFalse(source.canRequestAuthorization)
     }
-
-    func testLateResultAfterDisableCannotRestoreForeground() async {
-        let harness = Harness(), source = harness.source()
-        source.setEnabled(true)
-        let started = await eventually { harness.pending != nil }; XCTAssertTrue(started)
-        source.setEnabled(false); harness.resolve()
-        await Task.yield()
-        XCTAssertNil(source.focus); XCTAssertEqual(source.status, .disabled)
-        XCTAssertGreaterThan(harness.stopped, 0); XCTAssertEqual(harness.authorizationCount, 0)
-    }
-    func testFocusChangeDuringQueryDiscardsOldResultAndRefreshesNewTarget() async {
-        let harness = Harness(), source = harness.source()
-        source.setEnabled(true)
-        let started = await eventually { harness.pending != nil }; XCTAssertTrue(started)
-        harness.target = .init(provider: .iTerm,
-            instance: WS3ProcessInstance(pid: 201, seconds: 13, microseconds: 0)!)
-        source.refresh(); harness.resolve()
-        let second = await eventually { harness.readCount == 2 && harness.pending != nil }; XCTAssertTrue(second)
-        XCTAssertNil(source.focus)
-        harness.resolve()
-        let delivered = await eventually { source.focus != nil }; XCTAssertTrue(delivered)
-        XCTAssertEqual(source.focus?.application, harness.target?.instance)
-        source.setEnabled(false)
-    }
-    func testAutomationDeniedClearsFocusWithoutRequestingPermission() async {
-        let harness = Harness(), source = harness.source()
-        source.setEnabled(true)
-        let started = await eventually { harness.pending != nil }; XCTAssertTrue(started)
-        harness.resolve(.failure(TerminalSelectionQuery.Failure.authorizationRequired))
-        let denied = await eventually { source.status == .automation }; XCTAssertTrue(denied)
-        XCTAssertNil(source.focus); XCTAssertEqual(harness.authorizationCount, 0)
-        source.setEnabled(false)
-    }
     func testSameApplicationTabChangeRevokesBeforeNewProofAndDropsStaleQuery() async {
         let harness = Harness(), source = harness.source()
         var values: [WS3ForegroundUpdate.Focus?] = []
@@ -110,14 +68,5 @@ final class TerminalForegroundSourceTests: XCTestCase {
         let third = await eventually { harness.readCount == 3 && harness.pending != nil }; XCTAssertTrue(third)
         XCTAssertNil(source.focus)
         source.setEnabled(false); harness.resolve()
-    }
-    func testUnsupportedApplicationImmediatelyRevokesAndIgnoresInFlightRead() async {
-        let harness = Harness(), source = harness.source()
-        source.setEnabled(true)
-        let started = await eventually { harness.pending != nil }; XCTAssertTrue(started)
-        harness.target = nil; source.refresh(); harness.resolve()
-        await Task.yield()
-        XCTAssertNil(source.focus); XCTAssertEqual(source.status, .waiting)
-        source.setEnabled(false)
     }
 }

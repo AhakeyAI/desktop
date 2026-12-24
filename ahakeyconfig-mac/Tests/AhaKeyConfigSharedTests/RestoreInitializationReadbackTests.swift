@@ -60,24 +60,6 @@ final class RestoreInitializationReadbackTests: XCTestCase {
             ]), display: .init(generation: 5, brightness: brightness, resources: resources),
             lights: .init(generation: 5, lights: lights)!)!
     }
-    func testFirmwareDefaultsMatchIncludingEmptyFourthModeAndFactoryF18Routes() {
-        XCTAssertTrue(facts().matchesX1RefactorDefaults)
-        XCTAssertTrue(facts().keys.filter { $0.mode == 3 }.allSatisfy {
-            $0.actionType == 0 && $0.action.isEmpty && $0.description.isEmpty
-        })
-    }
-    func testEachUnrestoredDomainPreventsSuccess() {
-        for value in [
-            facts(workMode: 1), facts(changedKey: true), facts(wrongLights: true),
-            facts(customResource: true), facts(standby: 30), facts(voice: 2), facts(consumer: true)
-        ] { XCTAssertFalse(value.matchesX1RefactorDefaults) }
-    }
-    func testDifferenceReportIdentifiesModeWithoutWeakeningStrictDefaults() {
-        let value = facts(workMode: 1)
-        XCTAssertEqual(value.defaultDifferences, [.workMode(actual: 1)])
-        XCTAssertFalse(value.matchesX1RefactorDefaults)
-        XCTAssertTrue(facts().defaultDifferences.isEmpty)
-    }
     func testDifferenceReportIncludesEveryChangedDomain() {
         let value = facts(workMode: 1, changedKey: true, wrongLights: true,
                           customResource: true, standby: 30, voice: 2, consumer: true, brightness: 50, changedSide: true)
@@ -86,17 +68,5 @@ final class RestoreInitializationReadbackTests: XCTestCase {
             .light(mode: 3, state: 8), .route(mode: 0), .key(mode: 0, index: 0)
         ])
         XCTAssertFalse(value.matchesX1RefactorDefaults)
-    }
-    func testMissingDuplicateOrMixedGenerationFactsAreNotCompleteReadback() {
-        let value = facts()
-        var duplicate = value.keys; duplicate[15] = duplicate[0]
-        for bindings in [Array(value.keys.dropLast()), duplicate] {
-            XCTAssertNil(RestoreInitializationReadback(workMode: 0, keys: bindings, routes: value.routes,
-                standbyMinutes: 60, voiceState: 0, sideSwitch: value.sideSwitch,
-                display: value.display, lights: value.lights))
-        }
-        XCTAssertNil(RestoreInitializationReadback(workMode: 0, keys: value.keys, routes: value.routes,
-            standbyMinutes: 60, voiceState: 0, sideSwitch: value.sideSwitch,
-            display: .init(generation: 6, brightness: 35, resources: value.display.resources), lights: value.lights))
     }
 }

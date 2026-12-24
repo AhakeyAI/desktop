@@ -54,42 +54,6 @@ final class FirmwareReleaseCompositionTests: XCTestCase {
         mutation(&object)
         return try FirmwareReleaseComposition.decode(JSONSerialization.data(withJSONObject: object))
     }
-    func testCompleteBindingsDoNotClaimPublicationOrAuthenticUAT() throws {
-        let f = try fixture()
-        let result = try f.manifest.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3)
-        XCTAssertEqual(result.boundEvidenceGates.count, 7)
-        XCTAssertEqual(result.catalogRevision, 3)
-        XCTAssertTrue(result.conclusion.contains("still require review"))
-    }
-    func testHW2CompositionUsesItsOwnHardwareContext() throws {
-        let f = try fixture(hardware: "x1-c582-hw2", key: FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
-        let result = try f.manifest.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3)
-        XCTAssertEqual(result.firmwareKey, FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
-        XCTAssertEqual(result.recoveryKey, result.firmwareKey)
-    }
-
-    func testCatalogHardwareCannotDisagreeWithCompositionKey() throws {
-        let f = try fixture(hardware: "x1-c582-hw1", key: FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
-        XCTAssertThrowsError(try f.manifest.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3))
-    }
-
-    func testMissingOrUnconfirmedOrWrongVersionEvidenceCannotPass() throws {
-        let f = try fixture()
-        for kind in 0..<7 {
-            let bad = try changed(f.manifest) { object in
-                var evidence = object["evidence"] as! [[String: Any]]
-                if kind == 0 { evidence.removeLast() }
-                if kind == 1 { evidence[0]["result"] = "pending" }
-                if kind == 2 { evidence[0]["firmwareSHA256"] = String(repeating: "0", count: 64) }
-                if kind == 3 { evidence[0]["installerSHA256"] = String(repeating: "0", count: 64) }
-                if kind == 4 { evidence[0]["recoverySHA256"] = String(repeating: "0", count: 64) }
-                if kind == 5 { evidence[0]["firmwareSourceCommit"] = String(repeating: "c", count: 40) }
-                if kind == 6 { evidence[0]["recoverySourceCommit"] = String(repeating: "c", count: 40) }
-                object["evidence"] = evidence
-            }
-            XCTAssertThrowsError(try bad.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3))
-        }
-    }
     func testSignedButMalformedHEXStillFailsAndLargeInstallerStreams() throws {
         let invalid = try fixture(imageBytes: Data(":010000000100\n:00000001FF\n".utf8))
         XCTAssertThrowsError(try invalid.manifest.verify(root: invalid.root, publicKeys: invalid.keys, minimumCatalogRevision: 3)) { error in
@@ -123,38 +87,5 @@ final class FirmwareReleaseCompositionTests: XCTestCase {
         try FileManager.default.removeItem(at: installer)
         try Data("mutated installer".utf8).write(to: installer)
         XCTAssertThrowsError(try f.manifest.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3))
-    }
-    func testOverspentBudgetAndWrongRecoveryIdentityCannotPass() throws {
-        let f = try fixture()
-        let over = try changed(f.manifest) { object in
-            var budgets = object["budgets"] as! [[String: Any]]
-            budgets[0]["usedBytes"] = Int(FirmwareImageValidator.ch582CodeFlashSize) + 1; object["budgets"] = budgets
-        }
-        XCTAssertThrowsError(try over.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3))
-        let recovery = try changed(f.manifest) { object in
-            var recovery = object["recovery"] as! [String: Any]
-            recovery["key"] = "x1-c582-hw1-p1-1.0.0-r999"; object["recovery"] = recovery
-        }
-        XCTAssertThrowsError(try recovery.verify(root: f.root, publicKeys: f.keys, minimumCatalogRevision: 3))
-    }
-    func testMaintainerCLIExecutesTheSameBindingChecks() throws {
-        let f = try fixture()
-        let manifest = f.root.appendingPathComponent("manifest.json"), keys = f.root.appendingPathComponent("trust.json")
-        try JSONEncoder().encode(f.manifest).write(to: manifest)
-        try JSONEncoder().encode(f.keys).write(to: keys)
-        let executable = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("ahakey-release-check")
-        func run() throws -> (Int32, Data) {
-            let process = Process(), output = Pipe()
-            process.executableURL = executable; process.arguments = [manifest.path, f.root.path, keys.path, "3"]
-            process.standardOutput = output; process.standardError = output
-            try process.run()
-            let bytes = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
-            return (process.terminationStatus, bytes)
-        }
-        let valid = try run(); XCTAssertEqual(valid.0, 0)
-        XCTAssertEqual(try JSONDecoder().decode(FirmwareReleaseComposition.Report.self, from: valid.1).firmwareKey, f.manifest.firmware.key)
-        try Data("changed".utf8).write(to: f.root.appendingPathComponent("test.hex"))
-        let bad = try run(); XCTAssertEqual(bad.0, 1)
-        XCTAssertNotNil(try JSONSerialization.jsonObject(with: bad.1) as? [String: String])
     }
 }

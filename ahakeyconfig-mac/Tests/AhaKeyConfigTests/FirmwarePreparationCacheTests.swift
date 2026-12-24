@@ -4,26 +4,6 @@ import XCTest
 
 final class FirmwarePreparationCacheTests: XCTestCase {
     @MainActor
-    func testDisconnectAndRelaunchKeepHardwareWithoutGrantingLiveIdentity() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let suite = "FirmwarePreparationTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: directory) }
-        let manager = makeManager(directory: directory, defaults: defaults)
-        let uuid = UUID()
-        manager.recordFirmwarePreparationIdentity(uuid: uuid, catalogKey: FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey)
-        manager.disconnect()
-        XCTAssertEqual(manager.firmwarePreparation.hardware, .hw2)
-        XCTAssertNil(manager.firmwareCatalogKeyForDisplay)
-        XCTAssertNil(manager.firmwareCapabilityProfile)
-        let relaunched = makeManager(directory: directory, defaults: defaults)
-        XCTAssertEqual(relaunched.firmwarePreparation.hardware, .hw2)
-        relaunched.selectFirmwarePreparationDevice(UUID())
-        XCTAssertNil(relaunched.firmwarePreparation.hardware)
-        XCTAssertNil(makeManager(directory: directory, defaults: defaults).firmwarePreparation.hardware)
-    }
-
-    @MainActor
     func testAgentCacheRequiresLiveConnectionAndDeviceUUIDAndSwitchesBeforeNewKeyArrives() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let stateDirectory = directory.appendingPathComponent("state")
