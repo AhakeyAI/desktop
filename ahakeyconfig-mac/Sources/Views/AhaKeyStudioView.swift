@@ -114,7 +114,8 @@ struct AhaKeyStudioView: View {
     @State private var isReadingLegacyEditor = false
     @State private var agentReconnectMonitorID: UUID?
 
-    init(bleManager: AhaKeyBLEManager, scope: StudioDeviceScope, showsDiagnostics: Binding<Bool>) {
+    init(bleManager: AhaKeyBLEManager, seed: StudioWorkspaceSeed, showsDiagnostics: Binding<Bool>) {
+        let scope = seed.scope
         self.bleManager = bleManager
         self.scope = scope
         _showsDiagnostics = showsDiagnostics
@@ -128,40 +129,17 @@ struct AhaKeyStudioView: View {
         _resourceInspectorModel = StateObject(wrappedValue: StudioResourceInspectorModel(storeURL: scope.resourceURL(StudioResourceDraftStore.productionURL)))
         _deviceThemeModel = StateObject(wrappedValue: StudioDeviceThemeModel(scope: scope))
         _deviceInspectorModel = StateObject(wrappedValue: StudioDeviceInspectorModel(scope: scope))
-        let savedDraft = AhaKeyStudioStore.load(scope: scope)
-        // 注意：不要在这里调用 VoiceRelayService.updateRoutes —— SwiftUI 会因 bleManager
-        // 的 @Published 属性（workMode/电量/连接状态等）频繁重建 view，init 会跟着多次执行。
-        // 任何在 init 里调用 updateRoutes 都会重置 functionRelay 的 holdingRoute（按住状态），
-        // 导致微信等"按住说话"过几秒就自动结束。正确入口在下面的 .onAppear。
-        let fallback = VoiceProcessingPolicy.localDefault
-        let applied: StudioVoiceConfiguration
-        var configurationError: String?
-        do { applied = try StudioVoiceConfigurationStore.loadOrMigrate(draft: .default, fallback: fallback, scope: scope) }
-        catch {
-            applied = .disabled(draft: .default, fallback: fallback)
-            configurationError = error.localizedDescription
-        }
-        let history = StudioKeyBaselines.load(scope: scope)
-        let persistedBaseline = AhaKeyStudioStore.loadSynced(scope: scope)
-        let baseline = history.overlay(on: persistedBaseline ?? applied.overlay(on: .default), deviceID: scope.deviceID)
-        var editable = savedDraft ?? baseline
-        for slot in AhaKeyModeSlot.allCases {
-            var mode = editable.draft(for: slot)
-            var voice = mode.key(for: .voice)
-            if voice.voicePreset?.availableInV1 != true { voice.voicePreset = .custom }
-            voice.voiceProcessingPolicy = voice.voiceProcessingPolicy ?? applied.key(for: slot).voiceProcessingPolicy
-            mode.updateKey(voice); editable.updateMode(mode)
-        }
-        _voiceConfiguration = State(initialValue: applied)
-        _voiceConfigurationError = State(initialValue: configurationError)
-        _studioDraft = State(initialValue: editable)
-        _keyBaselines = State(initialValue: history)
-        _lastSyncedDraft = State(initialValue: baseline)
+        // Route updates belong in onAppear, never in a telemetry-driven view init.
+        _voiceConfiguration = State(initialValue: seed.voice)
+        _voiceConfigurationError = State(initialValue: seed.voiceError)
+        _studioDraft = State(initialValue: seed.draft)
+        _keyBaselines = State(initialValue: seed.history)
+        _lastSyncedDraft = State(initialValue: seed.baseline)
         let initialMode = AhaKeyModeSlot(rawValue: bleManager.workMode) ?? .mode0
         _selectedMode = State(initialValue: initialMode)
         _selectedPart = State(initialValue: .key1)
         _lightBarPreview = State(initialValue: .preToolUse)
-        _modeCustomNames = State(initialValue: AhaKeyModeNameStore.load(scope: scope))
+        _modeCustomNames = State(initialValue: seed.names)
     }
 
     var body: some View { studioSheets }
@@ -915,16 +893,19 @@ struct AhaKeyStudioView: View {
                 .padding(.horizontal, 4)
                 .background(isSelected ? Color.accentColor.opacity(0.15) : Color.clear)
                 .contentShape(Rectangle())
-                .onTapGesture(count: 2) {
+                // Select on the first click, without waiting for the double-click
+                // recognizer to fail. A second click still opens the name field.
+                .onTapGesture {
+                    guard editingModeSlot != mode else { return }
+                    commitModeNameEdit()
+                    selectedMode = mode
+                }
+                .simultaneousGesture(TapGesture(count: 2).onEnded {
                     commitModeNameEdit()
                     editingModeName = modeCustomNames[mode.rawValue] ?? mode.defaultName
                     editingModeSlot = mode
                     selectedMode = mode
-                }
-                .onTapGesture(count: 1) {
-                    commitModeNameEdit()
-                    selectedMode = mode
-                }
+                })
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .accessibilityAction {
