@@ -92,6 +92,7 @@ enum AhaKeyEntryPoint {
             return
         }
         #endif
+        StudioPreferencesMigration.run()
         AhaKeyConfigApp.main()
     }
 }

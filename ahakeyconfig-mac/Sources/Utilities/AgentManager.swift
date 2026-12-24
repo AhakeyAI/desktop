@@ -219,6 +219,7 @@ final class AgentManager: ObservableObject {
         self.connectionQuery = connectionQuery
         // Tests can exercise the production heartbeat without user files, launchd or sockets.
         guard startServices else { return }
+        _ = migrateLegacyLaunchAgent()
         // A rejected legacy policy can prevent Codex reaching SessionStart at all.
         CodexConfigLeverSync.migrateLegacyPolicy()
         if let raw = UserDefaults.standard.string(forKey: Self.bluetoothOwnerKey),
@@ -549,6 +550,7 @@ final class AgentManager: ObservableObject {
     }
 
     private func applyBluetoothOwner(_ owner: BluetoothConnectionOwner, bleManager: AhaKeyBLEManager, isLaunch: Bool) {
+        guard migrateLegacyLaunchAgent() else { return }
         agentFallbackBLEManager = nil
         studioHandoffPending = false
         inspectorConnectRequested = false
@@ -881,6 +883,28 @@ final class AgentManager: ObservableObject {
 
     // MARK: - 安装/卸载 LaunchAgent
 
+    private var checkedLegacyLaunchAgent = false
+
+    private func migrateLegacyLaunchAgent() -> Bool {
+        guard !checkedLegacyLaunchAgent,
+              Bundle.main.bundleIdentifier == StudioPreferencesMigration.currentID,
+              Bundle.main.bundleURL.pathExtension == "app" else { return true }
+        do {
+            try StudioLaunchAgentMigration.run(in: launchAgentsDirectoryURL, label: label, defaults: .standard,
+                domain: "gui/\(getuid())", replacement: {
+                    guard self.isAgentBinaryPresentInBundle else { throw CocoaError(.fileNoSuchFile) }
+                    return Data(self.launchAgentPlist().utf8)
+                })
+            checkedLegacyLaunchAgent = true
+            isInstalled = FileManager.default.fileExists(atPath: plistPath)
+            return true
+        } catch {
+            log.error("LaunchAgent migration failed: \(error)")
+            agentUserAlert = "旧版后台服务迁移失败，请检查系统后台运行设置后重试。\n\(error.localizedDescription)"
+            return false
+        }
+    }
+
     private func launchAgentPlist() -> String {
         """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -910,6 +934,7 @@ final class AgentManager: ObservableObject {
 
     @discardableResult
     private func writeLaunchAgentPlist() -> Bool {
+        guard migrateLegacyLaunchAgent() else { return false }
         do {
             try ensureLaunchAgentsDirectory()
             try launchAgentPlist().write(toFile: plistPath, atomically: true, encoding: .utf8)
@@ -967,7 +992,7 @@ final class AgentManager: ObservableObject {
             agentUserAlert = NSLocalizedString("应用包内没有可执行的 ahakeyconfig-agent（路径：…/Contents/MacOS/ahakeyconfig-agent）。请确认发版脚本已把该二进制一并打进 .app；仅有主程序时无法安装守护进程。", comment: "")
             return
         }
-        guard let entry = prepareHookEntry() else { return }
+        guard migrateLegacyLaunchAgent(), let entry = prepareHookEntry() else { return }
 
         // 1. 先卸载旧 job，再写入 plist。否则同 Label 已加载时 launchd 可能继续持有旧 ProgramArguments。
         unloadAgentLaunchJobRemovingSocket()
@@ -1002,6 +1027,7 @@ final class AgentManager: ObservableObject {
     }
 
     func uninstall(bleManager: AhaKeyBLEManager? = nil) {
+        guard migrateLegacyLaunchAgent() else { return }
         unloadAgentLaunchJobRemovingSocket()
         // 1. 卸载 LaunchAgent
         try? FileManager.default.removeItem(atPath: plistPath)
@@ -1034,6 +1060,7 @@ final class AgentManager: ObservableObject {
     /// 启动 Agent 守护进程（先确保 Job 已 load，再 start；适合「已安装但未运行」）。
     func start() {
         guard bluetoothConnectionOwner == .agentDaemon, !isAgentOperationInProgress else { return }
+        guard migrateLegacyLaunchAgent() else { return }
         guard isInstalled else {
             agentUserAlert = "请先在设备信息中设置后台联动。"
             return
