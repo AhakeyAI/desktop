@@ -11,8 +11,8 @@ import UniformTypeIdentifiers
 import VibeBar
 
 enum StudioConfigurationModePresentation {
-    static func isEditing(owner: BluetoothConnectionOwner) -> Bool {
-        owner == .ahaKeyStudio
+    static func isEditing(owner: BluetoothConnectionOwner, editingDraft: Bool = false) -> Bool {
+        editingDraft || owner == .ahaKeyStudio
     }
 }
 
@@ -2366,7 +2366,7 @@ struct AhaKeyStudioView: View {
     }
 
     private var isEditingConfiguration: Bool {
-        StudioConfigurationModePresentation.isEditing(owner: agentManager.bluetoothConnectionOwner)
+        StudioConfigurationModePresentation.isEditing(owner: agentManager.bluetoothConnectionOwner, editingDraft: isEditingInspector)
     }
 
     // AhaKeyStudio 直连、Agent 已连上键盘、或正在交还蓝牙的过渡期，任一满足即视为设备已连接。
@@ -2379,6 +2379,9 @@ struct AhaKeyStudioView: View {
     }
 
     private var configurationModeDetail: String {
+        if isEditingInspector && agentManager.bluetoothConnectionOwner == .agentDaemon {
+            return "正在编辑本地草稿"
+        }
         if isEditingConfiguration {
             if bleManager.isConnected {
                 return "AhaKey Studio 正在配置键盘"
