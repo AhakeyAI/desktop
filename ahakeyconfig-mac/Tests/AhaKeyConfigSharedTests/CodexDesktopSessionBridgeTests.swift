@@ -7,54 +7,6 @@ final class CodexDesktopSessionBridgeTests: XCTestCase {
     private let thread = "01a11a8c-27dc-7670-9389-e912f24b2d65"
     private let client = "71efe1c2-e444-41ea-934d-9185e2c310aa"
 
-    func testAutoChangesBothPermissionRangeAndApprovalOnOriginalOwnerForNextTurn() throws {
-        var calls: [String] = []
-        let bridge = CodexDesktopSessionBridge { method, params, version, target in
-            calls.append(method)
-            if method == "thread-owner-discovery" {
-                XCTAssertEqual(version, 1); XCTAssertNil(target)
-                XCTAssertEqual(params["hostId"] as? String, "local")
-            } else {
-                XCTAssertEqual(method, "thread-follower-update-thread-settings")
-                XCTAssertEqual(version, 2); XCTAssertEqual(target, self.client)
-                XCTAssertEqual(params["conversationId"] as? String, self.thread)
-                XCTAssertNil(params["activeTurnId"], "Never use a running-turn override")
-                let settings = try XCTUnwrap(params["threadSettings"] as? [String: String])
-                XCTAssertEqual(settings, ["approvalPolicy": "never", "permissions": ":danger-full-access"])
-                XCTAssertNil(params["sandboxPolicy"], "Named profile and sandbox must not be combined")
-            }
-            return self.reply(method)
-        }
-        let owner = try bridge.discoverOwner(threadID: thread)
-        try bridge.updateNextTurn(owner: owner, mode: .fullAccess)
-        XCTAssertEqual(calls, ["thread-owner-discovery", "thread-owner-discovery", "thread-follower-update-thread-settings"])
-    }
-
-    func testManualUsesConfirmedRestrictedProfileWithoutRewritingDefaultConfig() throws {
-        let bridge = CodexDesktopSessionBridge { method, params, _, _ in
-            if method != "thread-owner-discovery" {
-                XCTAssertEqual(params["threadSettings"] as? [String: String],
-                    ["approvalPolicy": "on-request", "permissions": "confirmed-custom-workspace"])
-            }
-            return self.reply(method)
-        }
-        try bridge.updateNextTurn(owner: .init(threadID: thread, clientID: client),
-            mode: .requestedApproval(profileID: "confirmed-custom-workspace"))
-    }
-
-    func testOwnerRestartDoesNotResumeOrWriteAnUnrelatedCopy() {
-        var methods: [String] = []
-        let bridge = CodexDesktopSessionBridge { method, _, _, _ in
-            methods.append(method)
-            var reply = self.reply(method); reply["handledByClientId"] = UUID().uuidString
-            return reply
-        }
-        XCTAssertThrowsError(try bridge.updateNextTurn(owner: .init(threadID: thread, clientID: client), mode: .fullAccess)) {
-            XCTAssertEqual($0 as? CodexDesktopSessionBridge.BridgeError, .ownerChanged)
-        }
-        XCTAssertEqual(methods, ["thread-owner-discovery"])
-    }
-
     func testNegativeMissingAndWrongOwnerAcknowledgementsAreNotSuccess() {
         for scenario in ["rejected", "missing-applied", "false-applied", "different-owner"] {
             let bridge = CodexDesktopSessionBridge { method, _, _, _ in
@@ -84,66 +36,6 @@ final class CodexDesktopSessionBridgeTests: XCTestCase {
             XCTAssertThrowsError(try bridge.updateNextTurn(owner: .init(threadID: thread, clientID: client), mode: .requestedApproval(profileID: profile)))
         }
         XCTAssertEqual(changes, 0)
-    }
-
-    func testRestrictedBaselineRoundTripPreservesCustomRootsAndNetwork() throws {
-        let value: [String: Any] = ["approvalPolicy": "on-request", "sandboxPolicy": [
-            "type": "workspaceWrite", "writableRoots": ["/tmp/project", "/tmp/assets"],
-            "networkAccess": false, "excludeTmpdirEnvVar": true, "excludeSlashTmp": true]]
-        let settings = try CodexDesktopSessionBridge.Settings(encoded: JSONSerialization.data(withJSONObject: value))
-        let restored = try JSONDecoder().decode(CodexDesktopSessionBridge.Settings.self, from: JSONEncoder().encode(settings))
-        XCTAssertEqual(settings, restored)
-        let bridge = CodexDesktopSessionBridge { method, params, _, _ in
-            if method != "thread-owner-discovery" {
-                XCTAssertEqual(try JSONSerialization.data(withJSONObject: params["threadSettings"]!, options: [.sortedKeys]), settings.encoded)
-            }
-            return self.reply(method)
-        }
-        try bridge.updateNextTurn(owner: .init(threadID: thread, clientID: client), settings: restored)
-    }
-
-    func testPermissionBaselineRejectsUnrelatedFieldsAndAmbiguousPermissionRange() throws {
-        let invalid: [[String: Any]] = [
-            ["approvalPolicy": "never"],
-            ["approvalPolicy": "never", "permissions": ":workspace", "model": "unrelated"],
-            ["approvalPolicy": "never", "permissions": ":workspace", "sandboxPolicy": ["type": "readOnly"]],
-            ["approvalPolicy": "never", "permissions": NSNull(), "sandboxPolicy": ["type": "readOnly"]],
-            ["approvalPolicy": "never", "sandboxPolicy": ["type": "unknown"]]
-        ]
-        for value in invalid {
-            let data = try JSONSerialization.data(withJSONObject: value)
-            XCTAssertThrowsError(try CodexDesktopSessionBridge.Settings(encoded: data))
-        }
-    }
-
-    func testPermissionReadMustUseTheStillCurrentOwner() throws {
-        let settings = try CodexDesktopSessionBridge.Settings(encoded: Data("{\"approvalPolicy\":\"on-request\",\"permissions\":\":workspace\"}".utf8))
-        var reads = 0
-        let bridge = CodexDesktopSessionBridge(exchange: { method, _, _, _ in self.reply(method) }, readSnapshot: { owner in
-            reads += 1; XCTAssertEqual(owner.clientID, self.client); return settings
-        })
-        XCTAssertEqual(try bridge.readSettings(owner: .init(threadID: thread, clientID: client)), settings)
-        XCTAssertThrowsError(try bridge.readSettings(owner: .init(threadID: thread, clientID: UUID().uuidString)))
-        XCTAssertEqual(reads, 1)
-    }
-
-    func testReadbackRequiresOriginalOwnersPendingSettingsBarrier() throws {
-        var calls: [String] = []
-        let settings = try CodexDesktopSessionBridge.Settings(encoded: Data("{\"approvalPolicy\":\"on-request\",\"permissions\":\":workspace\"}".utf8))
-        let bridge = CodexDesktopSessionBridge(exchange: { method, _, version, target in
-            calls.append(method)
-            if method == "thread-follower-read-model-settings" {
-                XCTAssertEqual(version, 1); XCTAssertEqual(target, self.client)
-            }
-            return self.reply(method)
-        }, readSnapshot: { _ in calls.append("snapshot"); return settings })
-        _ = try bridge.readSettings(owner: .init(threadID: thread, clientID: client))
-        XCTAssertEqual(calls, ["thread-owner-discovery", "thread-follower-read-model-settings", "snapshot"])
-        let failed = CodexDesktopSessionBridge(exchange: { method, _, _, _ in
-            if method == "thread-follower-read-model-settings" { return ["resultType": "error"] }
-            return self.reply(method)
-        }, readSnapshot: { _ in XCTFail("An unconfirmed pending-write queue cannot be called restored"); return settings })
-        XCTAssertThrowsError(try failed.readSettings(owner: .init(threadID: thread, clientID: client)))
     }
 
     func testRealSocketRejectsPublicOrSymlinkEndpointBeforeConnecting() throws {

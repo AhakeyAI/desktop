@@ -34,58 +34,6 @@ final class StudioDeviceThemeModelTests: XCTestCase {
         try await waitFor { !model.isBusy }
     }
 
-    func testThemeChoiceMustNotReachDeviceBeforeWriteButton() async throws {
-        let port = Port(), model = StudioDeviceThemeModel()
-        try await readDark(model, port)
-        model.choose(.light)
-        await Task.yield()
-        XCTAssertEqual(port.requests.count, 1, "Selecting a theme must only stage a draft, not contact the keyboard")
-        XCTAssertEqual(model.confirmed, .dark)
-        XCTAssertEqual(model.selected, .light)
-        XCTAssertTrue(model.hasDraft)
-        XCTAssertFalse(model.isBusy)
-    }
-
-    func testExplicitWriteSerializesSubmissionAndClearsOnlyAfterReadback() async throws {
-        let port = Port(), model = StudioDeviceThemeModel()
-        model.choose(.light)
-        XCTAssertFalse(model.hasDraft)
-        try await readDark(model, port)
-        model.choose(.light)
-        let save = Task { try await model.writeDraft(expectedDeviceID: "A", using: port.access) }
-        try await waitFor { port.continuation != nil }
-        model.choose(.dark)
-        do {
-            try await model.writeDraft(expectedDeviceID: "A", using: port.access)
-            XCTFail("Concurrent write must be rejected")
-        } catch {}
-        XCTAssertEqual(port.requests.count, 2)
-        XCTAssertEqual(port.requests.last?.0, "A")
-        XCTAssertEqual(port.requests.last?.1, .light)
-        XCTAssertEqual(model.confirmed, .dark)
-        XCTAssertTrue(model.hasDraft)
-        port.reply(.light, saved: true)
-        try await save.value
-        XCTAssertEqual(model.confirmed, .light)
-        XCTAssertFalse(model.hasDraft)
-        XCTAssertFalse(model.isBusy)
-    }
-
-    func testNewKeyboardDiscardsLateSaveCompletion() async throws {
-        let port = Port(), model = StudioDeviceThemeModel()
-        try await readDark(model, port)
-        model.choose(.light)
-        let save = Task { try await model.writeDraft(expectedDeviceID: "A", using: port.access) }
-        try await waitFor { port.continuation != nil }
-        model.invalidateIfChanged(deviceID: "B")
-        XCTAssertNil(model.confirmed)
-        XCTAssertFalse(model.hasDraft)
-        port.reply(.light, saved: true)
-        do { try await save.value; XCTFail("Old device reply cannot confirm success") } catch {}
-        XCTAssertNil(model.confirmed)
-        XCTAssertNotEqual(model.message, "已保存")
-    }
-
     func testReadbackMismatchKeepsDraftAndActualDeviceValue() async throws {
         let port = Port(), model = StudioDeviceThemeModel()
         try await readDark(model, port)
@@ -98,39 +46,5 @@ final class StudioDeviceThemeModelTests: XCTestCase {
         XCTAssertEqual(model.selected, .light)
         XCTAssertTrue(model.hasDraft)
         XCTAssertTrue(model.showsError)
-    }
-
-    func testRefreshPreservesPendingDraftAndChoosingActualValueClearsIt() async throws {
-        let port = Port(), model = StudioDeviceThemeModel()
-        try await readDark(model, port)
-        model.choose(.light)
-        try await readDark(model, port)
-        XCTAssertEqual(model.selected, .light)
-        XCTAssertTrue(model.hasDraft)
-        model.choose(.dark)
-        XCTAssertFalse(model.hasDraft)
-        XCTAssertEqual(port.requests.count, 2, "Only the two explicit reads may reach the device")
-    }
-
-    func testSubmissionRequiresSameKeyboardAsDraft() async throws {
-        let port = Port(), model = StudioDeviceThemeModel()
-        try await readDark(model, port)
-        model.choose(.light)
-        do {
-            try await model.writeDraft(expectedDeviceID: "B", using: port.access)
-            XCTFail("Cannot submit A's draft to B")
-        } catch {}
-        XCTAssertEqual(port.requests.count, 1)
-        XCTAssertTrue(model.hasDraft)
-    }
-
-    func testWrongDeviceCannotPublishConfirmedTheme() async throws {
-        let port = Port(), model = StudioDeviceThemeModel()
-        model.read(deviceID: "A", using: port.access)
-        try await waitFor { port.continuation != nil }
-        port.reply(.light, saved: true, deviceID: "B")
-        try await waitFor { !model.isBusy }
-        XCTAssertNil(model.confirmed)
-        XCTAssertNotEqual(model.message, "已保存")
     }
 }

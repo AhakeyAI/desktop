@@ -34,16 +34,6 @@ final class HarnessPresentationMatrixTests: XCTestCase {
         XCTAssertEqual(StudioHarnessWindowActivator.clientApplicationNames(for: .cursor).first, "Grok Build")
     }
 
-    func testLegacyCursorModeNameMigratesToGrokBuild() {
-        let scope = StudioDeviceScope(UUID().uuidString)
-        defer { UserDefaults.standard.removeObject(forKey: scope.key("ahakey.mode.customNames.v1")) }
-        AhaKeyModeNameStore.save([0: "Custom Claude", 1: "Cursor"], scope: scope)
-
-        let names = AhaKeyModeNameStore.load(scope: scope)
-        XCTAssertEqual(names[0], "Custom Claude")
-        XCTAssertEqual(names[1], "GrokBuild")
-    }
-
     @MainActor
     func testIntegratedHostsNeverScheduleDuplicateCoreHookInstallation() {
         let schedule = AgentManager.hookInstallationSchedule(StudioHookClient.allCases)

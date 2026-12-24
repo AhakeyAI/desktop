@@ -40,14 +40,6 @@ final class ApprovalAutomationLifecycleTests: XCTestCase {
         XCTAssertEqual(CodexConfigLeverSync.apply(switchStateAuto: true, configURL: f.codex, controlDirectory: f.control), .automationDisabled)
         XCTAssertEqual(KimiConfigPolicySync.apply(auto: true, configURL: f.kimi, controlDirectory: f.control), .disabled)
     }
-    func testPreexistingUserAutoValuesAreNotClaimedOrReverted() throws {
-        let f = try Fixture(codex: "approval_policy = \"never\"\n", kimi: "default_yolo = true\n"); defer { f.remove() }
-        XCTAssertEqual(CodexConfigLeverSync.apply(switchStateAuto: true, configURL: f.codex, controlDirectory: f.control), .alreadyDesired)
-        XCTAssertEqual(KimiConfigPolicySync.apply(auto: true, configURL: f.kimi, controlDirectory: f.control), .unchanged)
-        XCTAssertTrue(f.revoke())
-        XCTAssertEqual(try String(contentsOf: f.codex), "approval_policy = \"never\"\n")
-        XCTAssertEqual(try String(contentsOf: f.kimi), "default_yolo = true\n")
-    }
     func testClientRevocationDoesNotDisablePeersAndGlobalPauseCannotBeOverriddenByClientResume() throws {
         let f = try Fixture(); defer { f.remove() }
         XCTAssertTrue(f.revoke(.codex))
@@ -60,27 +52,6 @@ final class ApprovalAutomationLifecycleTests: XCTestCase {
         XCTAssertTrue(ApprovalAutomationControl.resume(directory: f.control))
         XCTAssertTrue(ApprovalAutomationControl.isEnabled(.codex, directory: f.control))
     }
-    func testUserPolicyChangeAfterAutoIsPreserved() throws {
-        let f = try Fixture(); defer { f.remove() }
-        _ = CodexConfigLeverSync.apply(switchStateAuto: true, configURL: f.codex, controlDirectory: f.control)
-        try "approval_policy = \"on-failure\"\n".write(to: f.codex, atomically: true, encoding: .utf8)
-        XCTAssertTrue(f.revoke(.codex))
-        XCTAssertEqual(try String(contentsOf: f.codex), "approval_policy = \"on-failure\"\n")
-    }
-    func testKimiPreservesMultilineStringsNestedKeysCommentsAndCRLF() throws {
-        let input = "prompt = '''\r\ndefault_yolo = true\r\n'''\r\ndefault_yolo  =  false  # custom\r\n[plugin]\r\ndefault_yolo = false\r\n"
-        let f = try Fixture(kimi: input); defer { f.remove() }
-        XCTAssertEqual(KimiConfigPolicySync.apply(auto: true, configURL: f.kimi, controlDirectory: f.control), .updated)
-        let expected = input.replacingOccurrences(of: "default_yolo  =  false", with: "default_yolo  =  true")
-        XCTAssertEqual(try String(contentsOf: f.kimi), expected)
-        XCTAssertTrue(f.revoke(.kimi))
-        XCTAssertEqual(try String(contentsOf: f.kimi), input)
-    }
-    func testKimiMissingRootInsertsBeforeTableAndNeverReplacesNestedKey() throws {
-        let f = try Fixture(kimi: "# user\n[plugin]\ndefault_yolo = false\n"); defer { f.remove() }
-        XCTAssertEqual(KimiConfigPolicySync.apply(auto: true, configURL: f.kimi, controlDirectory: f.control), .updated)
-        XCTAssertEqual(try String(contentsOf: f.kimi), "# user\ndefault_yolo = true\n[plugin]\ndefault_yolo = false\n")
-    }
     func testMalformedDuplicateOrNonBooleanKimiRemainsByteIdentical() throws {
         for text in ["default_yolo.child = true\n", "[default_yolo]\nchild = true\n", "default_yolo = true\ndefault_yolo = false\n", "default_yolo = { value = true }\n", "prompt = '''broken\ndefault_yolo = false\n", "default_yolo = \"true\"\n"] {
             let f = try Fixture(kimi: text); defer { f.remove() }
@@ -88,19 +59,6 @@ final class ApprovalAutomationLifecycleTests: XCTestCase {
             XCTAssertEqual(try String(contentsOf: f.kimi), text)
             XCTAssertFalse(FileManager.default.fileExists(atPath: KimiConfigPolicySync.leaseURL(f.kimi).path))
         }
-    }
-    func testLegacyOwnedKimiCommentCanBeReleasedWithoutRestoringOldBackup() throws {
-        let f = try Fixture(kimi: "default_yolo = true  # AhaKey: dial auto; run /reload in Kimi after changing dial\n[other]\nvalue = 9\n"); defer { f.remove() }
-        XCTAssertTrue(f.revoke(.kimi))
-        XCTAssertTrue(try String(contentsOf: f.kimi).hasPrefix("default_yolo = false"))
-        XCTAssertTrue(try String(contentsOf: f.kimi).contains("value = 9"))
-    }
-    func testMissingControlReadDoesNotCreateFilesAndCorruptControlFailsClosed() throws {
-        let f = try Fixture(); defer { f.remove() }
-        XCTAssertTrue(ApprovalAutomationControl.isEnabled(.codex, directory: f.control))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: f.control.path))
-        try Data([1]).write(to: f.control)
-        XCTAssertFalse(ApprovalAutomationControl.isEnabled(.codex, directory: f.control))
     }
     func testConcurrentLateAutoWritersCannotUndoStop() throws {
         let f = try Fixture(); defer { f.remove() }

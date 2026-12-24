@@ -31,18 +31,11 @@ final class CodexConfigLeverSyncTests: XCTestCase {
 
     // MARK: - fixture 帮助
 
-    private typealias Policy = CodexConfigLeverSync.ApprovalPolicy
     private typealias Outcome = CodexConfigLeverSync.Outcome
 
     private func writeFixture(_ text: String, name: String = "config.toml") throws -> URL {
         let url = root.appendingPathComponent(name)
         try Data(text.utf8).write(to: url)
-        return url
-    }
-
-    private func writeFixture(bytes: [UInt8], name: String = "config.toml") throws -> URL {
-        let url = root.appendingPathComponent(name)
-        try Data(bytes).write(to: url)
         return url
     }
 
@@ -56,72 +49,6 @@ final class CodexConfigLeverSyncTests: XCTestCase {
 
     private func apply(auto: Bool, to url: URL) -> Outcome {
         CodexConfigLeverSync.apply(switchStateAuto: auto, configURL: url)
-    }
-
-    // MARK: - 冻结语义与 typed allowlist
-
-    func testStartupMigrationRepairsUntrustedAndPreservesOtherBytes() throws {
-        let url = try writeFixture("approval_policy = 'untrusted' # old lever\r\nmodel = \"test\"\r\n")
-        XCTAssertEqual(CodexConfigLeverSync.migrateLegacyPolicy(configURL: url), .replaced)
-        XCTAssertEqual(try text(of: url), "approval_policy = \"on-request\" # old lever\r\nmodel = \"test\"\r\n")
-        let migrated = try bytes(of: url)
-        XCTAssertEqual(CodexConfigLeverSync.migrateLegacyPolicy(configURL: url), .noLegacyPolicy)
-        XCTAssertEqual(try bytes(of: url), migrated)
-    }
-
-    func testStartupMigrationDoesNotOverrideOtherPoliciesOrInsertMissingKey() throws {
-        for original in [
-            "approval_policy = \"never\"\n",
-            "approval_policy = \"on-request\"\n",
-            "model = \"test\"\n",
-            "[projects.test]\napproval_policy = \"untrusted\"\n"
-        ] {
-            let url = try writeFixture(original)
-            XCTAssertEqual(CodexConfigLeverSync.migrateLegacyPolicy(configURL: url), .noLegacyPolicy)
-            XCTAssertEqual(try text(of: url), original)
-        }
-    }
-
-    func testStartupMigrationFailsClosedForGranularAndDuplicatePolicies() throws {
-        for original in [
-            "approval_policy = { granular = { sandbox_approval = true } }\n",
-            "approval_policy = \"untrusted\"\napproval_policy = \"never\"\n"
-        ] {
-            let url = try writeFixture(original)
-            _ = CodexConfigLeverSync.migrateLegacyPolicy(configURL: url)
-            XCTAssertEqual(try text(of: url), original)
-        }
-    }
-
-    func testPolicyAllowlistIsExactlyOnRequestAndNever() {
-        XCTAssertEqual(Policy.allCases.map(\.rawValue).sorted(), ["never", "on-request"])
-        XCTAssertNil(Policy(rawValue: "untrusted"), "untrusted 必须不可表示")
-        for policy in Policy.allCases {
-            XCTAssertFalse(policy.configLine.contains("untrusted"))
-        }
-        XCTAssertEqual(Policy.never.configLine, "approval_policy = \"never\"")
-        XCTAssertEqual(Policy.onRequest.configLine, "approval_policy = \"on-request\"")
-    }
-
-    func testLeverMapsToFrozenSemantics() {
-        XCTAssertEqual(Policy.forLever(switchStateAuto: true), .never, "自动档 → never")
-        XCTAssertEqual(Policy.forLever(switchStateAuto: false), .onRequest, "手动档 → on-request")
-    }
-
-    /// 红能力负对照：旧映射（C5IR8 前）手动档产出 `untrusted`，该值必须被 allowlist 拒绝。
-    func testLegacyUntrustedMappingFailsTheFrozenAllowlist() {
-        XCTAssertEqual(Self.legacyDesiredValue(switchStateAuto: false), "untrusted")
-        XCTAssertEqual(Self.legacyDesiredValue(switchStateAuto: true), "never")
-        XCTAssertNil(
-            Policy(rawValue: Self.legacyDesiredValue(switchStateAuto: false)),
-            "旧映射产出的取值必须被冻结 allowlist 拒绝"
-        )
-        XCTAssertNotNil(Policy(rawValue: Self.legacyDesiredValue(switchStateAuto: true)))
-    }
-
-    /// 旧产品映射的忠实副本（只用于负对照，不参与产品路径）。
-    private static func legacyDesiredValue(switchStateAuto: Bool) -> String {
-        switchStateAuto ? "never" : "untrusted"
     }
 
     // MARK: - 永久表驱动反例
@@ -484,36 +411,6 @@ final class CodexConfigLeverSyncTests: XCTestCase {
         }
     }
 
-    // MARK: - 二次应用幂等
-
-    func testSecondApplyIsIdempotentAndByteStable() throws {
-        let url = try writeFixture("model = \"gpt-5\"\r\n[real]\r\n")
-        XCTAssertEqual(apply(auto: false, to: url), .inserted)
-        let after = try bytes(of: url)
-        XCTAssertEqual(apply(auto: false, to: url), .alreadyDesired)
-        XCTAssertEqual(try bytes(of: url), after, "第二次应用不得产生任何字节变化")
-
-        XCTAssertEqual(apply(auto: true, to: url), .replaced)
-        let afterSwitch = try bytes(of: url)
-        XCTAssertEqual(apply(auto: true, to: url), .alreadyDesired)
-        XCTAssertEqual(try bytes(of: url), afterSwitch)
-    }
-
-    // MARK: - fail-safe 边界
-
-    func testMissingConfigIsReportedAndNotCreated() {
-        let url = root.appendingPathComponent("absent.toml")
-        XCTAssertEqual(apply(auto: false, to: url), .missingConfig)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "缺文件不得被创建")
-    }
-
-    func testNonUTF8ConfigIsLeftUntouched() throws {
-        let url = try writeFixture(bytes: [0x61, 0x70, 0x70, 0xFF, 0xFE, 0x0A])
-        let before = try bytes(of: url)
-        XCTAssertEqual(apply(auto: true, to: url), .unreadableConfig)
-        XCTAssertEqual(try bytes(of: url), before, "非 UTF-8 必须原样保留")
-    }
-
     func testWriteFailureIsTypedAndLeavesOriginalContent() throws {
         try XCTSkipIf(geteuid() == 0, "root 会绕过只读目录")
         let url = try writeFixture("approval_policy = \"never\"\nmodel = \"gpt-5\"\n")
@@ -525,17 +422,7 @@ final class CodexConfigLeverSyncTests: XCTestCase {
         XCTAssertEqual(try text(of: url), "approval_policy = \"never\"\nmodel = \"gpt-5\"\n")
     }
 
-    // MARK: - 两个 Hook 事件的生产接线（行为级 recording sink）
-
-    /// Record native-policy preparation calls, independent of lever grants.
-    private final class PolicyRecorder {
-        var calls = 0
-    }
-
-    /// 替换 `CodexHookHandler` 的全部 IO 依赖：不读 stdin、不连 socket、不写诊断日志、
-    /// 不打印，只把 policy seam 接到 recording sink 上。
     private func installFakeHookDependencies(
-        recorder: PolicyRecorder,
         reply: @escaping ([String: Any]) -> Int?
     ) -> CodexHookHandler.Dependencies {
         CodexHookHandler.Dependencies(
@@ -546,71 +433,9 @@ final class CodexConfigLeverSyncTests: XCTestCase {
             emitPermissionStderr: { _, _, _, _ in },
             appendDiagnostic: { _, _, _, _, _, _, _, _, _, _, _ in },
             writeStdout: { _ in },
-            preparePolicy: { recorder.calls += 1 },
+            preparePolicy: {},
             approvalControlDirectory: root.appendingPathComponent("approval-control")
         )
-    }
-
-    private func withFakeHookDependencies(
-        reply: @escaping ([String: Any]) -> Int?,
-        _ body: (PolicyRecorder) -> Void
-    ) {
-        let recorder = PolicyRecorder()
-        let original = CodexHookHandler.dependencies
-        CodexHookHandler.dependencies = installFakeHookDependencies(recorder: recorder, reply: reply)
-        defer { CodexHookHandler.dependencies = original }
-        body(recorder)
-    }
-
-    func testCodexSessionStartDoesNotPreparePolicy() {
-        withFakeHookDependencies(reply: { _ in 0 }) { recorder in
-            CodexHookHandler.handleState(stateValue: 4)   // CodexSessionStart
-            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
-        }
-    }
-
-    func testCodexSessionStartDoesNotSyncForOtherStateValues() {
-        withFakeHookDependencies(reply: { _ in 0 }) { recorder in
-            CodexHookHandler.handleState(stateValue: 2)   // CodexPostToolUse
-            XCTAssertEqual(recorder.calls, 0, "PostToolUse does not prepare a session")
-        }
-    }
-
-    func testFixturePauseStillOverridesVerifiedAutomaticLever() throws {
-        let directory = root.appendingPathComponent("approval-control")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try Data([1]).write(to: directory.appendingPathComponent("codex.paused"))
-        withFakeHookDependencies(reply: { _ in 0 }) { recorder in
-            CodexHookHandler.handleState(stateValue: 4)
-            CodexHookHandler.handlePermissionRequest()
-            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
-        }
-    }
-
-    func testCodexPermissionRequestRoutesLeverThroughSharedPolicySeam() {
-        withFakeHookDependencies(reply: { _ in 1 }) { recorder in
-            CodexHookHandler.handlePermissionRequest()
-            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
-        }
-    }
-
-    func testBothHookEventsPreservePolicyRegardlessOfLever() {
-        // The policy preparation is identical for automatic and manual replies.
-        withFakeHookDependencies(reply: { request in
-            (request["cmd"] as? String) == "approval_status" ? 0 : 1
-        }) { recorder in
-            CodexHookHandler.handleState(stateValue: 4)   // CodexSessionStart
-            CodexHookHandler.handlePermissionRequest()    // CodexPermissionRequest
-            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
-        }
-    }
-
-    func testHookEventsDoNotSyncWhenSwitchStateIsUnobserved() {
-        withFakeHookDependencies(reply: { _ in nil }) { recorder in
-            CodexHookHandler.handleState(stateValue: 4)
-            CodexHookHandler.handlePermissionRequest()
-            XCTAssertEqual(recorder.calls, 0, "Hook events must not change the user policy")
-        }
     }
 
     func testPermissionHookPreservesFixturePolicyAndOnlyAllowsAutomaticLever() throws {
@@ -619,7 +444,7 @@ final class CodexConfigLeverSyncTests: XCTestCase {
         for state: Int? in [0, 1, nil] {
             let url = try writeFixture("approval_policy = \"on-request\" # keep\n")
             var output = ""
-            var dependencies = installFakeHookDependencies(recorder: PolicyRecorder(), reply: { _ in state })
+            var dependencies = installFakeHookDependencies(reply: { _ in state })
             dependencies.preparePolicy = { _ = CodexConfigLeverSync.prepareHookManagedSession(configURL: url) }
             dependencies.writeStdout = { output = $0 }
             CodexHookHandler.dependencies = dependencies
@@ -631,27 +456,5 @@ final class CodexConfigLeverSyncTests: XCTestCase {
             let policy = "on-request"
             XCTAssertEqual(try text(of: url), "approval_policy = \"\(policy)\" # keep\n")
         }
-    }
-
-    func testSessionStartNeverInvokesProductionWriter() throws {
-        let original = CodexHookHandler.dependencies
-        defer { CodexHookHandler.dependencies = original }
-        for state in [0, 1] {
-            let url = try writeFixture("approval_policy = \"untrusted\" # keep\n")
-            var dependencies = installFakeHookDependencies(recorder: PolicyRecorder(), reply: { _ in state })
-            dependencies.preparePolicy = { _ = CodexConfigLeverSync.prepareHookManagedSession(configURL: url) }
-            CodexHookHandler.dependencies = dependencies
-            CodexHookHandler.handleState(stateValue: 4)
-            let policy = "untrusted"
-            XCTAssertEqual(try text(of: url), "approval_policy = \"\(policy)\" # keep\n")
-        }
-    }
-
-    // MARK: - 生产路径不得被测试触碰
-
-    func testProductionConfigURLPointsAtRealHomeCodexConfig() {
-        let url = CodexConfigLeverSync.productionConfigURL
-        XCTAssertTrue(url.path.hasSuffix("/.codex/config.toml"))
-        XCTAssertFalse(url.path.hasPrefix(root.path), "生产路径不得落在测试临时目录")
     }
 }

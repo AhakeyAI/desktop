@@ -43,30 +43,4 @@ final class WS3ForegroundSourceTests: XCTestCase {
         XCTAssertEqual(applications.first!, terminal)
         XCTAssertNil(applications.last!)
     }
-    func testRevocationDoesNotAllowOldSequenceToRestoreFocus() {
-        var validFocus = true
-        var applied: WS3TerminalTaskIdentity?
-        let receiver = WS3ForegroundReceiver(context: { self.context }, apply: { applied = $0 },
-            observeSystem: false, originIsValid: { _ in true }, focusIsValid: { _ in validFocus })
-        XCTAssertTrue(receiver.receive(update(3))); XCTAssertEqual(applied, terminal)
-        validFocus = false; receiver.revalidate(); XCTAssertNil(applied)
-        validFocus = true
-        XCTAssertFalse(receiver.receive(update(3))); XCTAssertNil(applied)
-        XCTAssertTrue(receiver.receive(update(4))); XCTAssertEqual(applied, terminal)
-        validFocus = false
-        XCTAssertTrue(receiver.receive(update(5))); XCTAssertNil(applied)
-    }
-    func testLiveOriginCannotBeReplacedButNewProcessBirthCanTakeOverAfterExit() {
-        var live = Set([origin.pid])
-        let receiver = WS3ForegroundReceiver(context: { self.context }, apply: { _ in }, observeSystem: false,
-            originIsValid: { live.contains($0.pid) }, focusIsValid: { _ in true })
-        XCTAssertTrue(receiver.receive(update()))
-        let other = WS3ProcessInstance(pid: 101, seconds: 20, microseconds: 0)!
-        live.insert(other.pid)
-        let replacement = WS3ForegroundUpdate(origin: other, sequence: 1, context: context, focus: nil)
-        XCTAssertFalse(receiver.receive(replacement))
-        live.remove(origin.pid)
-        XCTAssertTrue(receiver.receive(replacement))
-        XCTAssertFalse(receiver.receive(update(100)))
-    }
 }

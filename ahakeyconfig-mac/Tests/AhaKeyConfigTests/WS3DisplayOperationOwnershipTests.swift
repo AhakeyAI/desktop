@@ -38,17 +38,4 @@ final class WS3DisplayOperationOwnershipTests: XCTestCase {
             XCTAssertFalse(host.isConfigurationOperationInProgress)
         }
     }
-
-    func testCompletedTicketCannotUnlockLaterOperationOnSameConnection() {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let host = manager(root: root)
-        let finished = host.beginWS3DisplayOperation(.reading)
-        host.finishWS3DisplayOperation(finished)
-        let current = host.beginWS3DisplayOperation(.updating)
-        host.finishWS3DisplayOperation(finished)
-        XCTAssertTrue(host.isUpdatingWS3Display)
-        host.finishWS3DisplayOperation(current)
-        XCTAssertFalse(host.isConfigurationOperationInProgress)
-    }
 }

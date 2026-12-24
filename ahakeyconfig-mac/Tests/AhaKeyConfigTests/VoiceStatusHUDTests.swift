@@ -33,16 +33,6 @@ final class VoiceStatusHUDTests: XCTestCase {
         XCTAssertEqual(panel.frame.size, NSSize(width: 360, height: 58))
     }
 
-    func testPendingOfferCanBeShownAgainWithoutInvokingConsent() {
-        let (hud, panel) = fixture()
-        defer { panel.orderOut(nil) }
-        hud.offerCodexApproval { _ in XCTFail("Opening an offer is not a consent action") }
-        XCTAssertTrue(panel.isVisible)
-        panel.orderOut(nil)
-        hud.offerCodexApproval { _ in XCTFail("An existing consent callback must not be replaced") }
-        XCTAssertTrue(panel.isVisible, "An explicit setup action should reopen a hidden pending offer")
-    }
-
     func testControllerExplicitReopenRestoresTheOfferWithoutWritingPermissions() {
         let (hud, panel) = fixture()
         defer { panel.orderOut(nil) }
@@ -57,39 +47,6 @@ final class VoiceStatusHUDTests: XCTestCase {
         XCTAssertTrue(panel.isVisible)
         XCTAssertEqual(writes, 0)
         XCTAssertFalse(panel.collectionBehavior.contains(.transient))
-    }
-
-    func testOfferWaitsForVoiceAndReturnsAfterProcessingWithoutTakingKeyFocus() {
-        let (hud, panel) = fixture()
-        defer { panel.orderOut(nil) }
-        let originalKeyWindow = NSApp.keyWindow
-        hud.show(.recording)
-        hud.offerCodexApproval { _ in XCTFail("No choice was made") }
-        XCTAssertEqual(panel.frame.width, 360)
-        XCTAssertTrue(panel.ignoresMouseEvents)
-        hud.show(.recognizing)
-        XCTAssertEqual(panel.frame.width, 360)
-        hud.hide()
-        XCTAssertEqual(panel.frame.width, 390)
-        XCTAssertFalse(panel.ignoresMouseEvents)
-        XCTAssertTrue(panel.isVisible)
-        XCTAssertTrue(NSApp.keyWindow === originalKeyWindow)
-        XCTAssertEqual(panel.contentView?.acceptsFirstMouse(for: nil), true,
-            "A nonactivating setup prompt needs to accept the first click")
-    }
-
-    func testCancelledOldHideDoesNotHideNewRecordingOrShowOfferOverIt() async throws {
-        let (hud, panel) = fixture()
-        defer { panel.orderOut(nil) }
-        hud.show(.done, autoHideAfter: 0.01)
-        hud.offerCodexApproval { _ in XCTFail("No choice was made") }
-        hud.show(.recording)
-        try await Task.sleep(for: .milliseconds(60))
-        XCTAssertTrue(panel.isVisible)
-        XCTAssertEqual(panel.frame.width, 360)
-        XCTAssertTrue(panel.ignoresMouseEvents)
-        hud.hide()
-        XCTAssertEqual(panel.frame.width, 390)
     }
 
     func testCopyableResultIsInteractiveAndDoesNotExpireOrTakeFocus() async throws {

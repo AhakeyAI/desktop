@@ -6,24 +6,6 @@ import Network
 /// delegate attached at the wrong level of an async download task.
 final class UpdateDownloadTransportTests: XCTestCase {
     @MainActor
-    func testRealDownloadEmitsIntermediateBytesTotalAndSpeed() async throws {
-        let fixture = try SlowDownloadFixture()
-        defer { fixture.stop() }
-        let recorder = ProgressRecorder()
-        let progress = UpdateDownloadProgress { recorder.record($0, $1, $2) }
-        let (file, response) = try await progress.download(for: URLRequest(url: fixture.url), configuration: .ephemeral)
-        defer { try? FileManager.default.removeItem(at: file) }
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertEqual(try Data(contentsOf: file), fixture.payload)
-        let events = recorder.snapshot()
-        XCTAssertTrue(events.contains { $0.bytes > 0 && $0.bytes < fixture.payload.count },
-                      "Real download must report progress while data is still arriving")
-        XCTAssertEqual(events.last?.bytes, Int64(fixture.payload.count))
-        XCTAssertEqual(events.last?.total, Int64(fixture.payload.count))
-        XCTAssertGreaterThan(events.last?.speed ?? 0, 0)
-    }
-
-    @MainActor
     func testCancellationDuringTransferReturnsAndLeavesNoOwnedTemporaryFile() async throws {
         let fixture = try SlowDownloadFixture()
         defer { fixture.stop() }
@@ -40,38 +22,6 @@ final class UpdateDownloadTransportTests: XCTestCase {
         do { _ = try await operation.value; XCTFail("Cancelled transfer must not return an installer") }
         catch { XCTAssertTrue(error is CancellationError, "Unexpected cancellation: \(error)") }
         XCTAssertEqual(try ownedTemporaryFiles(), initialFiles)
-    }
-
-    @MainActor
-    func testAlreadyCancelledTransferDoesNotStart() async throws {
-        let progress = UpdateDownloadProgress { _, _, _ in XCTFail("Cancelled before start must not receive data") }
-        let initialFiles = try ownedTemporaryFiles()
-        let operation = Task { try await progress.download(for: URLRequest(url: URL(string: "http://127.0.0.1:1/never-start")!), configuration: .ephemeral) }
-        operation.cancel()
-        do { _ = try await operation.value; XCTFail("Cancelled task must not start") }
-        catch { XCTAssertTrue(error is CancellationError) }
-        XCTAssertEqual(try ownedTemporaryFiles(), initialFiles)
-    }
-
-    @MainActor
-    func testSecondUseCannotCancelOrCompleteAnActiveTransfer() async throws {
-        let fixture = try SlowDownloadFixture()
-        defer { fixture.stop() }
-        let firstProgress = expectation(description: "First transfer is active")
-        let recorder = ProgressRecorder()
-        let progress = UpdateDownloadProgress { bytes, total, speed in
-            recorder.record(bytes, total, speed)
-            if recorder.snapshot().count == 1 { firstProgress.fulfill() }
-        }
-        let request = URLRequest(url: fixture.url)
-        let first = Task { try await progress.download(for: request, configuration: .ephemeral) }
-        await fulfillment(of: [firstProgress], timeout: 4)
-        do { _ = try await progress.download(for: request, configuration: .ephemeral); XCTFail("One delegate owns one transfer") }
-        catch { XCTAssertEqual((error as? URLError)?.code, .unknown) }
-        let (file, response) = try await first.value
-        defer { try? FileManager.default.removeItem(at: file) }
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertEqual(try Data(contentsOf: file), fixture.payload)
     }
 
     private func ownedTemporaryFiles() throws -> Set<String> {

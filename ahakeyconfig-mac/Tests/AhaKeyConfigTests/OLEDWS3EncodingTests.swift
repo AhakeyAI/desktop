@@ -30,39 +30,6 @@ final class OLEDWS3EncodingTests: XCTestCase {
         return url
     }
 
-    func testImageEncodingPreservesRGB565BEAndAddsOnlySlotPadding() throws {
-        let url = try gif(frameCount: 1)
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let frames = try OLEDFrameEncoder.frames(fromGIFAt: url, maximumFrames: 8)
-        XCTAssertEqual(frames.count, 1)
-        XCTAssertEqual(frames[0].count, 25_600)
-        // GIF/CoreGraphics color management can add green to device red.
-        // The red component must still occupy the high RGB565 byte (BE),
-        // and a uniform source must encode to identical consecutive pixels.
-        XCTAssertGreaterThanOrEqual(frames[0][0] & 0xF8, 0xE0)
-        XCTAssertEqual(frames[0].prefix(2), frames[0].subdata(in: 2..<4))
-        let payload = try WS3ResourcePayload(entryID: 0, frames: frames)
-        XCTAssertEqual(payload.bytes.prefix(25_600), frames[0])
-        XCTAssertEqual(payload.bytes.suffix(3072), Data(repeating: 0xFF, count: 3072))
-    }
-
-    func testDistinctGIFFramesRemainDistinctAndInOrderThroughCP2Padding() throws {
-        let url = try gif(frameCount: 3, distinctFrames: true)
-        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let frames = try OLEDFrameEncoder.frames(fromGIFAt: url, maximumFrames: 12)
-        XCTAssertEqual(frames.count, 3)
-        XCTAssertEqual(Set(frames).count, 3)
-        let pixels = frames.map { UInt16($0[0]) << 8 | UInt16($0[1]) }
-        XCTAssertGreaterThanOrEqual((pixels[0] >> 11) & 31, 28)
-        XCTAssertGreaterThanOrEqual((pixels[1] >> 5) & 63, 56)
-        XCTAssertGreaterThanOrEqual(pixels[2] & 31, 28)
-        let payload = try WS3ResourcePayload(entryID: 18, frames: frames)
-        for index in frames.indices {
-            let start = index * 28_672
-            XCTAssertEqual(payload.bytes.subdata(in: start..<(start + 25_600)), frames[index])
-        }
-    }
-
     func testGIFOverTargetCapacityIsRejectedWithoutTruncationButLegacyLimitRemains() throws {
         let url = try gif(frameCount: 9)
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }

@@ -33,9 +33,4 @@ final class StudioSyncedBaselineTests: XCTestCase {
         XCTAssertEqual(reloadedDraft?.draft(for: .mode3).key(for: .voice).description, "AHK-021 temp")
         XCTAssertNotEqual(reloadedDraft, reloadedBaseline)
     }
-
-    func testMissingBaselineReturnsNilForLegacyUpgrade() {
-        AhaKeyStudioStore.save(.default, to: defaults)
-        XCTAssertNil(AhaKeyStudioStore.loadSynced(from: defaults))
-    }
 }

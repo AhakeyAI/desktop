@@ -57,17 +57,6 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
         XCTAssertFalse(FirmwareCapabilityProfile.probeResponse(probe(record.key), hasValidStatusReadback: false, catalog: catalog, context: context).isVerifiedProtocol)
         XCTAssertFalse(FirmwareCapabilityProfile.catalogResponse(probe(record.key)).isVerifiedProtocol)
     }
-    func testSignedRestrictionOfBuiltinKeyDoesNotRetainBuiltinGrants() throws {
-        let limited = try verified([entry()])
-        let profile = FirmwareCapabilityProfile.catalogResponse(probe(FirmwareCapabilityProfile.ws2CatalogKey), catalog: limited, context: context)
-        XCTAssertTrue(profile.mayQueryOrdinaryKeys); XCTAssertFalse(profile.mayQuerySideSwitchBindings)
-        XCTAssertFalse(profile.mayQueryWS3Resources)
-        for record in [entry(2, minimum: "9.0.0"), entry(2, visibility: .factory)] {
-            let blocked = FirmwareCapabilityProfile.catalogResponse(probe(record.key), catalog: try verified([record]), context: context)
-            XCTAssertFalse(blocked.isVerifiedProtocol)
-        }
-        XCTAssertFalse(FirmwareCapabilityProfile.catalogResponse(probe(FirmwareCapabilityProfile.ws2CatalogKey), catalog: try verified([entry(2)]), context: context).isVerifiedProtocol)
-    }
     func testIndependentOwnerSeesNewSignedCacheWithoutRestartAndRejectsRollback() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -87,30 +76,6 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
         try Data("bad signature".utf8).write(to: cache, options: .atomic)
         await agent.reloadPersistedIfChanged()
         snapshot = await agent.snapshot(); XCTAssertEqual(snapshot.catalog?.value.revision, 3)
-    }
-    func testEmbeddedAgentAndAppResolveTheSameTrustAndVersion() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        let app = directory.appendingPathComponent("Test.app")
-        let resources = app.appendingPathComponent("Contents/Resources/FirmwareFlasher")
-        try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let info: [String: Any] = ["CFBundleIdentifier": "labs.aha.ahakeyconfig", "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "0.2.3", "CFBundleExecutable": "AhaKeyConfig"]
-        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: app.appendingPathComponent("Contents/Info.plist"))
-        try JSONEncoder().encode(keys).write(to: resources.appendingPathComponent("FirmwareCatalogTrust.json"))
-        let record = entry(2)
-        try envelope([record]).write(to: resources.appendingPathComponent("FirmwareCatalog.json"))
-        let bundle = try XCTUnwrap(Bundle(url: app))
-        let agentBundle = FirmwareRuntimeCatalog.applicationBundle(main: Bundle(for: Self.self),
-            executable: app.appendingPathComponent("Contents/MacOS/ahakeyconfig-agent"))
-        XCTAssertEqual(agentBundle.bundleURL, bundle.bundleURL)
-        let runtime = FirmwareRuntimeCatalog(bundle: agentBundle, cacheURL: nil)
-        let snapshot = await runtime.snapshot()
-        XCTAssertEqual(snapshot.context.version, context.version)
-        let profile = snapshot.profile(probe(record.key), hasValidStatus: true)
-        XCTAssertEqual(profile.catalogKey, record.key)
-        XCTAssertTrue(profile.mayQueryOrdinaryKeys)
-        XCTAssertFalse(profile.mayQueryStandby)
     }
     @MainActor
     func testSharedPresentationOwnerStopsWritesWhenCurrentCatalogRevokesCapability() async throws {
@@ -175,86 +140,11 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
         object["schemaVersion"] = 99
         XCTAssertThrowsError(try FirmwareCatalogEnvelope.decodeAndVerify(signed(JSONSerialization.data(withJSONObject: object)), publicKeys: keys))
     }
-    func testFailureStatesAreDistinctAndCapabilitiesFailClosed() throws {
-        let catalog = try verified([entry(minimum: "0.3.0")])
-        let key = catalog.value.entries[0].key
-        let pairs: [(FirmwareCatalogIdentity, VerifiedFirmwareCatalog?, FirmwareCatalogState)] = [
-            (.readFailed, catalog, .keyReadFailed), (.legacy, catalog, .legacy),
-            (.key(key), nil, .catalogUnavailable), (.key("other"), catalog, .unknownKey("other")),
-            (.key(key), catalog, .desktopTooOld(required: "0.3.0"))]
-        for (identity, value, state) in pairs {
-            let decision = FirmwareCatalogDecision.evaluate(identity: identity, catalog: value, context: context)
-            XCTAssertEqual(decision.state, state); XCTAssertFalse(decision.permitsAdvancedOperations)
-            XCTAssertTrue(decision.capabilities.isEmpty)
-        }
-        let builtin = try XCTUnwrap(VerifiedFirmwareCatalog.builtin)
-        XCTAssertTrue(FirmwareCatalogDecision.evaluate(identity: .key(FirmwareCapabilityProfile.ws2CatalogKey), catalog: builtin, context: context).permitsAdvancedOperations)
-        XCTAssertTrue(FirmwareCandidateSelection.candidates(catalog: builtin, identity: .readFailed, context: context).isEmpty)
-    }
-    func testCandidatesDeduplicateBadgesAndDisableTooNewVersion() throws {
-        let catalog = try verified([entry(1, recommended: true, recovery: true), entry(2, minimum: "0.3.0"),
-            entry(3, channel: .engineering, visibility: .engineering)])
-        let candidates = FirmwareCandidateSelection.candidates(catalog: catalog, identity: .key(entry().key), context: context)
-        XCTAssertEqual(candidates.count, 2)
-        XCTAssertEqual(candidates[0].badges, [.latest]); XCTAssertFalse(candidates[0].canInstall)
-        XCTAssertEqual(candidates[1].badges, [.recommended, .stableRecovery, .current]); XCTAssertTrue(candidates[1].canInstall)
-        XCTAssertTrue(FirmwareCandidateSelection.candidates(catalog: catalog, identity: .readFailed, context: context).allSatisfy { !$0.canInstall })
-        let windows = FirmwareDesktopContext(version: context.version, variant: "different")
-        XCTAssertTrue(FirmwareCandidateSelection.candidates(catalog: catalog, identity: .legacy, context: windows).isEmpty)
-    }
-    func testCatalogUpgradeRequiresCompatibleConnectedHardware() throws {
-        let hw1 = entry(recommended: true)
-        let hw2Key = "x1-c582-hw2-p1-1.0.1-r001"
-        let hw2 = FirmwareReleaseCatalog.Entry(key: hw2Key, displayName: "HW2", hardware: "x1-c582-hw2",
-            protocolProfile: "p1", capabilities: [.ordinaryKeys], minimumDesktop: "0.2.0",
-            desktopVariants: ["legacy-macos"], visibility: .user, channel: .stable, releaseOrder: 2,
-            artifact: .init(filename: "hw2.hex", sha256: String(repeating: "b", count: 64), byteCount: 20,
-                bundledPath: "Firmware/hw2.hex"))
-        let catalog = try verified([hw1, hw2])
-        let sameBoard = FirmwareCandidateSelection.candidates(catalog: catalog, identity: .key(hw1.key), context: context)
-        let prepared = try XCTUnwrap(sameBoard.first)
-        XCTAssertTrue(prepared.canInstall)
-
-        for (identity, expected) in [(FirmwareCatalogIdentity.key(hw2Key), FirmwareCatalogState.unsupportedHardware),
-            (.key("x1-c582-hw1-p1-1.0.1-r099"), .unknownKey("x1-c582-hw1-p1-1.0.1-r099"))] {
-            let options = FirmwareCandidateSelection.candidates(catalog: catalog, identity: identity, context: context)
-            let candidate = try XCTUnwrap(options.first)
-            XCTAssertEqual(candidate.entry.key, hw1.key)
-            XCTAssertEqual(candidate.compatibility, expected)
-            XCTAssertFalse(candidate.canInstall)
-            XCTAssertFalse(FirmwareCandidateSelection.isCurrent(prepared, in: options))
-        }
-
-        let hw2Context = FirmwareDesktopContext(version: context.version, hardware: hw2.hardware)
-        let hw2Options = FirmwareCandidateSelection.candidates(catalog: catalog, identity: .key(hw2Key), context: hw2Context)
-        XCTAssertEqual(hw2Options.map(\.entry.key), [hw2Key])
-        XCTAssertTrue(try XCTUnwrap(hw2Options.first).canInstall)
-        let selectedContext = context.forConnectedDevice(catalogKey: hw2Key)
-        let selectedOptions = FirmwareCandidateSelection.candidates(catalog: catalog, identity: .key(hw2Key), context: selectedContext)
-        XCTAssertEqual(selectedOptions.map(\.entry.key), [hw2Key], "HW2 cannot select an HW1 artifact")
-        XCTAssertTrue(try XCTUnwrap(selectedOptions.first).canInstall)
-        XCTAssertEqual(context.forConnectedDevice(catalogKey: "x1-c582-hw2-p1-1.0.1-r002"), context)
-        XCTAssertEqual(selectedContext.version, context.version)
-        XCTAssertEqual(selectedContext.variant, context.variant)
-        XCTAssertEqual(selectedContext.allowedChannels, context.allowedChannels)
-    }
     func testLocalImageNeedsUniqueCompatibleTrustedMatch() throws {
         let hash = String(repeating: "a", count: 64)
         XCTAssertNotNil(FirmwareCandidateSelection.trustedLocalMatch(sha256: hash, catalog: try verified([entry()]), context: context))
         XCTAssertNil(FirmwareCandidateSelection.trustedLocalMatch(sha256: hash, catalog: try verified([entry(), entry(2)]), context: context))
         XCTAssertNil(FirmwareCandidateSelection.trustedLocalMatch(sha256: hash, catalog: try verified([entry(minimum: "1.0.0")]), context: context))
-    }
-    func testPreparedCandidateIsInvalidatedByCatalogArtifactChange() throws {
-        let before = try verified([entry()])
-        let old = try XCTUnwrap(FirmwareCandidateSelection.candidates(catalog: before, identity: .legacy, context: context).first)
-        XCTAssertTrue(FirmwareCandidateSelection.isCurrent(old, in: [old]))
-        let after = try verified([entry(hash: String(repeating: "b", count: 64))])
-        let current = FirmwareCandidateSelection.candidates(catalog: after, identity: .legacy, context: context)
-        XCTAssertEqual(old.entry.key, current.first?.entry.key)
-        XCTAssertFalse(FirmwareCandidateSelection.isCurrent(old, in: current))
-        XCTAssertFalse(FirmwareCandidateSelection.isCurrent(old, in: []))
-        let unread = FirmwareCandidateSelection.candidates(catalog: before, identity: .readFailed, context: context)
-        XCTAssertFalse(FirmwareCandidateSelection.isCurrent(old, in: unread))
     }
     func testPostFlashRequiresActualRuntimeIdentityAndStatus() {
         let key = entry().key

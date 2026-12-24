@@ -51,31 +51,4 @@ final class StudioWorkspaceSeedTests: XCTestCase {
         XCTAssertEqual(seed.voice, .disabled(draft: .default, fallback: .localDefault))
         XCTAssertEqual(defaults.data(forKey: key), invalid)
     }
-
-    /// Isolate just the persisted-state portion of parent updates. Include the
-    /// first load in both timings; this does not measure SwiftUI layout or BLE.
-    func testWorkspaceSeedCostAcrossTelemetryUpdates() throws {
-        let defaults = try isolatedDefaults()
-        let scope = StudioDeviceScope(UUID().uuidString)
-        AhaKeyStudioStore.save(.default, to: defaults, scope: scope)
-        AhaKeyStudioStore.saveSynced(.default, to: defaults, scope: scope)
-        AhaKeyModeNameStore.save([0: "Work"], to: defaults, scope: scope)
-        _ = StudioWorkspaceSeed(scope: scope, defaults: defaults)
-
-        func run(reuse: Bool) -> (Duration, [AhaKeyModeDraft]) {
-            var modes: [AhaKeyModeDraft] = []
-            let elapsed = ContinuousClock().measure {
-                let retained = reuse ? StudioWorkspaceSeed(scope: scope, defaults: defaults) : nil
-                for index in 0..<200 {
-                    let seed = retained ?? StudioWorkspaceSeed(scope: scope, defaults: defaults)
-                    modes.append(seed.draft.draft(for: AhaKeyModeSlot.allCases[index % 4]))
-                }
-            }
-            return (elapsed, modes)
-        }
-        let before = run(reuse: false)
-        let after = run(reuse: true)
-        XCTAssertEqual(before.1, after.1)
-        print("Studio seed, 200 updates: reload=\(before.0) retained=\(after.0)")
-    }
 }

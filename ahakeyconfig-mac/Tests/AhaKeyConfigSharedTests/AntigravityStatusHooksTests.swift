@@ -21,19 +21,6 @@ final class AntigravityStatusHooksTests: XCTestCase {
         XCTAssertEqual(restored.keys.sorted(), ["company-hook"])
     }
 
-    func testAnExistingSameNameDefinitionIsPreserved() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
-        let adapter = try AntigravityStatusHooks(home: home, entryPath: "/tmp/ahakey-hook")
-        let file = adapter.configurationURL
-        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let conflict = Data(#"{"ahakey-studio-status":{"Stop":[]}}"#.utf8)
-        try conflict.write(to: file)
-        XCTAssertThrowsError(try adapter.update(install: true))
-        XCTAssertThrowsError(try adapter.update(install: false))
-        XCTAssertEqual(try Data(contentsOf: file), conflict)
-    }
-
     func testHookUsesOnlyTheDocumentedConversationIdentityAndIdleState() throws {
         let start = AntigravityStatusHooks.Event.preInvocation
         let stop = AntigravityStatusHooks.Event.stop

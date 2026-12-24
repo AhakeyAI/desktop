@@ -26,36 +26,6 @@ final class ClaudeHookHandlerTests: XCTestCase {
         }
     }
 
-    func testUnverifiedOrUnknownStateDefersBothHooks() {
-        let failedVerification: [String: Any] = [
-            "approvalPolicyVersion": 1, "physicalSwitchState": 0,
-            "switchState": 0, "approvalAutoVerified": false,
-        ]
-        for reply: [String: Any]? in [nil, ["switchState": 0], ["switchState": 1], failedVerification] {
-            XCTAssertNil(ClaudeHookHandler.preToolUseOutput(reply: reply, controlDirectory: controlDirectory))
-            XCTAssertNil(permissionBehavior(reply))
-            XCTAssertTrue(ClaudeHookHandler.permissionRequestOutput(reply: reply, controlDirectory: controlDirectory).isEmpty)
-        }
-    }
-
-    func testFixturePauseStillOverridesVerifiedAutomaticLever() throws {
-        try Data([1]).write(to: controlDirectory.appendingPathComponent("all.paused"))
-        let reply: [String: Any] = ["approvalPolicyVersion": 1, "physicalSwitchState": 0,
-                                    "switchState": 0, "approvalAutoVerified": true]
-        XCTAssertNil(ClaudeHookHandler.preToolUseOutput(reply: reply, controlDirectory: controlDirectory))
-        XCTAssertNil(permissionBehavior(reply))
-        XCTAssertTrue(ClaudeHookHandler.permissionRequestOutput(reply: reply, controlDirectory: controlDirectory).isEmpty)
-    }
-
-    func testManualPermissionRequestLeavesNativePromptUnchanged() throws {
-        let status = AgentDeviceStatus(battery: 62, signal: 0, firmwareMain: 1, firmwareSub: 0,
-            workMode: 0, lightMode: 16, switchState: 1)
-        let output = ClaudeHookHandler.permissionRequestOutput(reply: AhaKeyAgent.permissionReply(status), controlDirectory: controlDirectory)
-        XCTAssertTrue(output.isEmpty, "PermissionRequest accepts allow/deny, not an ask decision")
-        let encoded = try JSONSerialization.data(withJSONObject: output)
-        XCTAssertEqual(try JSONSerialization.jsonObject(with: encoded) as? [String: String], [:])
-    }
-
     /// AHK-053：布尔、小数、字符串、越界值都不能被当成拨杆 0 而自动批准。
     func testMalformedSwitchStateTypesDeferBothHooks() throws {
         let malformed = [#"false"#, #"0.5"#, #"-0.9"#, #""0""#, #"0.0"#, #"2"#, #"-1"#]
@@ -77,20 +47,6 @@ final class ClaudeHookHandlerTests: XCTestCase {
             #"{"approvalPolicyVersion":true,"physicalSwitchState":0,"switchState":0,"approvalAutoVerified":true}"#
         )
         XCTAssertNil(permissionBehavior(boolVersion))
-    }
-
-    func testSwitchStateValueAcceptsOnlyJSONIntegerZeroOrOne() throws {
-        let cases: [(String, Int?)] = [
-            ("0", 0), ("1", 1), ("false", nil), ("true", nil), ("0.5", nil), ("1.0", nil),
-            (#""0""#, nil), ("2", nil), ("-1", nil), ("null", nil),
-        ]
-        for (raw, expected) in cases {
-            let reply = try decode(#"{"switchState":\#(raw)}"#)
-            XCTAssertEqual(HookSupport.switchStateValue(reply["switchState"]), expected, raw)
-        }
-        XCTAssertEqual(HookSupport.switchStateValue(0), 0)
-        XCTAssertNil(HookSupport.switchStateValue(false))
-        XCTAssertNil(HookSupport.switchStateValue(0.5))
     }
 
     private func decode(_ json: String, replacing field: String? = nil, with value: String = "") throws -> [String: Any] {

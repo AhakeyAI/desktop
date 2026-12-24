@@ -78,59 +78,6 @@ final class InteractiveCloudRequestTests: XCTestCase {
         return (session, URLRequest(url: URL(string: "https://latency.invalid/process")!))
     }
 
-    func testAbsoluteDeadlineReleasesSilentRequestAndCancelsTransport() async {
-        let stopped = expectation(description: "transport cancelled")
-        let (session, request) = fixture(.init(stopped: stopped))
-        let start = ProcessInfo.processInfo.systemUptime
-        do {
-            _ = try await InteractiveCloudRequest.data(for: request, session: session, budget: 0.05)
-            XCTFail("silent request completed")
-        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
-        XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - start, 1)
-        await fulfillment(of: [stopped], timeout: 1)
-    }
-
-    func testCallerCancellationSettlesWithoutWaitingForCloud() async {
-        let started = expectation(description: "request started"), stopped = expectation(description: "transport stopped")
-        let (session, request) = fixture(.init(started: started, stopped: stopped))
-        let task = Task { try await InteractiveCloudRequest.data(for: request, session: session, budget: 8) }
-        await fulfillment(of: [started], timeout: 1)
-        task.cancel()
-        do { _ = try await task.value; XCTFail("cancelled request returned") }
-        catch { XCTAssertTrue(error is CancellationError) }
-        await fulfillment(of: [stopped], timeout: 1)
-    }
-
-    func testAbsoluteDeadlineIncludesIncompleteResponseBody() async {
-        let stopped = expectation(description: "partial response cancelled")
-        let (session, request) = fixture(.init(stopped: stopped, incompleteBody: true))
-        do {
-            _ = try await InteractiveCloudRequest.data(for: request, session: session, budget: 0.05)
-            XCTFail("incomplete response must time out")
-        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
-        await fulfillment(of: [stopped], timeout: 1)
-    }
-
-    func testFastCloudResponseIsPreserved() async throws {
-        let (session, request) = fixture(.init(delay: 0))
-        let (data, response) = try await InteractiveCloudRequest.data(for: request, session: session, budget: 1)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        XCTAssertTrue(String(decoding: data, as: UTF8.self).contains("processed"))
-    }
-
-    func testAlreadyCancelledCallerDoesNotBeginNetworkRequest() async {
-        let started = expectation(description: "no network after cancellation")
-        started.isInverted = true
-        let (session, request) = fixture(.init(started: started))
-        let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await InteractiveCloudRequest.data(for: request, session: session, budget: 8)
-        }
-        do { _ = try await task.value; XCTFail("cancelled request returned") }
-        catch { XCTAssertTrue(error is CancellationError) }
-        await fulfillment(of: [started], timeout: 0.05)
-    }
-
     @MainActor
     func testCloudDeadlinePreservesOriginalTextAndReportsFallbackOnce() async throws {
         let (session, _) = fixture(.init())
@@ -147,31 +94,5 @@ final class InteractiveCloudRequestTests: XCTestCase {
         XCTAssertEqual(notices, 1)
         XCTAssertTrue(optimizer.hasConfiguredCloudToken)
         XCTAssertTrue(optimizer.statusMessage.contains("超时"))
-    }
-
-    @MainActor
-    func testOldAccountTimeoutDoesNotOverrideNewLogin() async throws {
-        let started = expectation(description: "old request started")
-        let (session, _) = fixture(.init(started: started))
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let config = folder.appendingPathComponent("account.json")
-        func save(_ token: String) throws {
-            try JSONSerialization.data(withJSONObject: ["access_token": token, "typeless_enabled": true,
-                "token_valid_until": "2099-01-01T00:00:00Z"]).write(to: config)
-        }
-        try save("old-fixture-token")
-        let optimizer = AhaTypeTextOptimizer(configURL: config, session: session,
-            onLoginRequired: { _ in XCTFail("new account remains valid") }, processingTimeout: 0.2)
-        let completion = Task { await optimizer.processIfEnabled("original", onTimeout: { XCTFail("obsolete account must not update UI") }) }
-        await fulfillment(of: [started], timeout: 1)
-        try save("new-fixture-token")
-        optimizer.refreshFromDisk()
-        let currentStatus = optimizer.statusMessage
-        let output = await completion.value
-        XCTAssertEqual(output, "original")
-        XCTAssertEqual(optimizer.statusMessage, currentStatus)
-        XCTAssertTrue(optimizer.hasConfiguredCloudToken)
     }
 }

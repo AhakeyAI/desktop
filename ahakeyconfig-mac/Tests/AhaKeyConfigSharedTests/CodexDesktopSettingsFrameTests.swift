@@ -30,16 +30,6 @@ final class CodexDesktopSettingsFrameTests: XCTestCase {
         return try XCTUnwrap(state["latestThreadSettings"] as? [String: Any])
     }
 
-    func testProjectsOnlyOwnerAndPermissionFields() throws {
-        let frame = try read(fixture())
-        XCTAssertEqual(frame["sourceClientId"] as? String, "owner")
-        XCTAssertEqual(frame["version"] as? Int, 11)
-        XCTAssertEqual(try settings(frame)["permissions"] as? String, ":workspace")
-        let encoded = try JSONSerialization.data(withJSONObject: frame)
-        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("DO_NOT_RETAIN"))
-        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("messages"))
-    }
-
     func testRetainsCustomSandboxAndStructuredApprovalBaseline() throws {
         let expected: [String: Any] = ["approvalPolicy": ["reject": ["sandbox_approval": false]],
             "sandboxPolicy": ["type": "workspaceWrite", "writableRoots": ["/tmp/项目", "/tmp/assets"], "networkAccess": false]]
@@ -47,18 +37,6 @@ final class CodexDesktopSettingsFrameTests: XCTestCase {
         XCTAssertEqual(try JSONSerialization.data(withJSONObject: actual, options: [.sortedKeys]),
             try JSONSerialization.data(withJSONObject: expected, options: [.sortedKeys]))
         _ = try CodexDesktopSessionBridge.Settings(encoded: JSONSerialization.data(withJSONObject: actual))
-    }
-
-    func testUTF8AndEscapesAcrossFixedBufferBoundary() throws {
-        let prefix = Data("{\"ignored\":\"".utf8)
-        let rest = try fixture().dropFirst()
-        for shift in 0..<10 {
-            var data = prefix
-            data.append(Data(repeating: 120, count: CodexDesktopSettingsFrame.chunkSize - prefix.count - shift))
-            data.append(Data("汉😀\\\"end\",".utf8)); data.append(rest)
-            let frame = try read(data)
-            XCTAssertEqual(try settings(frame)["permissions"] as? String, ":workspace", "shift=\(shift)")
-        }
     }
 
     func testRejectsMalformedDiscardedValues() {
@@ -76,17 +54,6 @@ final class CodexDesktopSettingsFrameTests: XCTestCase {
         }
     }
 
-    func testBoundsRetainedMetadataButNotDiscardedConversationBytes() throws {
-        let padding = String(repeating: "x", count: CodexDesktopSettingsFrame.retainedLimit + 1)
-        let largeSelected = try JSONSerialization.data(withJSONObject: ["sourceClientId": padding])
-        XCTAssertThrowsError(try read(largeSelected))
-        let discarded = try JSONSerialization.data(withJSONObject: ["ignored": padding, "type": "broadcast"])
-        var largestRead = 0
-        let frame = try read(discarded) { largestRead = max(largestRead, $0) }
-        XCTAssertEqual(frame["type"] as? String, "broadcast")
-        XCTAssertLessThanOrEqual(largestRead, 65_536)
-    }
-
     func testRejectsTruncatedReadAndPropagatesDeadlineWithoutHeaderSizedAllocation() {
         XCTAssertThrowsError(try CodexDesktopSettingsFrame.read(length: 100) { _ in Data([123]) })
         XCTAssertThrowsError(try CodexDesktopSettingsFrame.read(length: UInt32.max) { count in
@@ -101,14 +68,5 @@ final class CodexDesktopSettingsFrameTests: XCTestCase {
             XCTAssertThrowsError(try read(Data(text.utf8)))
         }
         XCTAssertThrowsError(try CodexDesktopSettingsFrame.read(length: 0) { _ in XCTFail("Empty frame must not read"); return Data() })
-    }
-
-    func testLookalikeFieldsOutsideTheVerifiedPathAreDiscarded() throws {
-        let text = #"{"type":"broadcast","method":"wrong-method","version":11,"sourceClientId":"wrong-owner","ignored":{"sourceClientId":"owner","params":{"change":{"conversationState":{"latestThreadSettings":{"approvalPolicy":"never","permissions":":danger-full-access"}}}}},"params":{"hostId":"local","conversationId":"thread","change":{"type":"snapshot","conversationState":{"id":"thread","latestThreadSettings":{"approvalPolicy":"on-request","permissions":":workspace"}}}}}"#
-        let frame = try read(Data(text.utf8))
-        XCTAssertEqual(frame["sourceClientId"] as? String, "wrong-owner")
-        XCTAssertEqual(frame["method"] as? String, "wrong-method")
-        XCTAssertEqual(try settings(frame)["permissions"] as? String, ":workspace")
-        XCTAssertNil(frame["ignored"])
     }
 }

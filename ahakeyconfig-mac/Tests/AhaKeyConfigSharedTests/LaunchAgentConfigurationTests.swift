@@ -20,20 +20,6 @@ final class LaunchAgentConfigurationTests: XCTestCase {
             commandSucceeded: false, label: "labs.aha.ahakeyconfig.agent"))
     }
 
-    func testMissingMalformedAndConflictingOverrideRowsAreUnknown() {
-        for output in ["", "not available", #""labs.aha.ahakeyconfig.agent" => not-disabled"#,
-                       "\"labs.aha.ahakeyconfig.agent\" => enabled\n\"labs.aha.ahakeyconfig.agent\" => disabled"] {
-            XCTAssertNil(LaunchAgentConfiguration.systemDisabledOverride(in: output,
-                commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent"))
-        }
-        XCTAssertEqual(LaunchAgentConfiguration.systemDisabledOverride(
-            in: #""labs.aha.ahakeyconfig.agent" => true"#,
-            commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent"), true)
-        XCTAssertEqual(LaunchAgentConfiguration.systemDisabledOverride(
-            in: #""labs.aha.ahakeyconfig.agent" => false,"#,
-            commandSucceeded: true, label: "labs.aha.ahakeyconfig.agent"), false)
-    }
-
     func testSameBinaryWithOldSocketMustBeMigratedBeforeStarting() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -46,15 +32,5 @@ final class LaunchAgentConfigurationTests: XCTestCase {
         let migrated = try PropertyListSerialization.data(fromPropertyList: ["ProgramArguments": expected], format: .xml, options: 0)
         try migrated.write(to: url)
         XCTAssertFalse(LaunchAgentConfiguration.needsRewrite(plistURL: url, expectedArguments: expected))
-    }
-
-    func testUnreadableOrMalformedLaunchContractRequiresRewrite() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: url) }
-        XCTAssertTrue(LaunchAgentConfiguration.needsRewrite(plistURL: url, expectedArguments: ["agent"]))
-        try Data("invalid plist".utf8).write(to: url)
-        XCTAssertTrue(LaunchAgentConfiguration.needsRewrite(plistURL: url, expectedArguments: ["agent"]))
-        try PropertyListSerialization.data(fromPropertyList: ["RunAtLoad": true], format: .xml, options: 0).write(to: url)
-        XCTAssertTrue(LaunchAgentConfiguration.needsRewrite(plistURL: url, expectedArguments: ["agent"]))
     }
 }

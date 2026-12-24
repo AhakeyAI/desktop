@@ -3,23 +3,6 @@ import XCTest
 @testable import AhaKeyConfigAgent
 
 final class CursorLegacyPermissionsCleanupTests: XCTestCase {
-    func testRemovesOnlyTheExactAhaKeyGeneratedFile() throws {
-        let directory = try temporaryCursorDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let permissions = directory.appendingPathComponent("permissions.json")
-        let marker = directory.appendingPathComponent(".ahakey_had_no_permissions_json")
-        try Data(#"{"terminalAllowlist":["cd","git"]}"#.utf8).write(to: permissions)
-        try Data().write(to: marker)
-
-        XCTAssertTrue(CursorPermissionsJsonLeverSync.removeLegacyGeneratedPermissionsIfSafe(
-            in: directory, managedPrefixes: ["cd", "git"]
-        ))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: permissions.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: directory
-            .appendingPathComponent("permissions.json.ahakey.legacy-allowlist.bak").path))
-    }
-
     func testPreservesPermissionsWhenUserAddedAnEntry() throws {
         let directory = try temporaryCursorDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

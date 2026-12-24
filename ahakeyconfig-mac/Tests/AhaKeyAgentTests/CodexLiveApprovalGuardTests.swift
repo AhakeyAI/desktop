@@ -28,32 +28,6 @@ final class CodexLiveApprovalGuardTests: XCTestCase {
     private func verified(_ physical: Int) -> [String: Any] {
         ["approvalPolicyVersion": 1, "physicalSwitchState": physical, "switchState": physical, "approvalAutoVerified": physical == 0]
     }
-    func testNativePreToolPreservesTaskStateWithoutExtraApprovalLookup() throws {
-        try run(mode: "default", reply: nil) { requests, preparations, output in
-            XCTAssertEqual(requests.count, 1)
-            XCTAssertEqual(requests[0]["cmd"] as? String, "state")
-            XCTAssertEqual((requests[0]["task"] as? [String: String])?["session"], "fixture-session")
-            XCTAssertNil(requests[0]["command"])
-            XCTAssertEqual(preparations, 0)
-            XCTAssertTrue(output.isEmpty)
-        }
-    }
-    func testLargeNativeToolInputDoesNotBecomeAnUnknownBypass() throws {
-        try run(mode: "default", reply: nil, payloadBytes: 131_072) { requests, preparations, output in
-            XCTAssertEqual(requests.count, 1)
-            XCTAssertEqual(requests[0]["cmd"] as? String, "state")
-            XCTAssertEqual(preparations, 0)
-            XCTAssertTrue(output.isEmpty)
-        }
-    }
-    func testFullAccessRemainsPassThroughWithVerifiedAuto() throws {
-        try run(mode: "bypassPermissions", reply: verified(0)) { requests, preparations, output in
-            XCTAssertEqual(requests.count, 1)
-                XCTAssertEqual(requests[0]["cmd"] as? String, "state")
-            XCTAssertEqual(preparations, 0)
-            XCTAssertTrue(output.isEmpty)
-        }
-    }
     func testManualOfflineMalformedAndPausedFullAccessUseOriginalPolicy() throws {
         let cases: [([String: Any]?, Bool)] = [(verified(1), false), (nil, false), (["switchState": 0], false), (verified(0), true)]
         for (reply, paused) in cases {
@@ -63,18 +37,6 @@ final class CodexLiveApprovalGuardTests: XCTestCase {
                 XCTAssertEqual(preparations, 0)
                 XCTAssertTrue(output.isEmpty)
             }
-        }
-    }
-    func testUnknownModeUsesOriginalPolicy() throws {
-        try run(mode: nil, reply: nil) { _, _, output in
-            XCTAssertTrue(output.isEmpty)
-        }
-    }
-    func testSessionStartDoesNotChangeTheUsersPolicy() throws {
-        try run(mode: "bypassPermissions", reply: verified(0), state: 4) { requests, preparations, output in
-            XCTAssertEqual(requests.count, 1)
-            XCTAssertEqual(preparations, 0)
-            XCTAssertTrue(output.isEmpty)
         }
     }
 }

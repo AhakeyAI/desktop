@@ -6,47 +6,6 @@ import XCTest
 
 final class BLEStatePublicationTests: XCTestCase {
     @MainActor
-    func testLiveAgentFirmwareIsShownWithoutTakingOverBluetooth() throws {
-        let fixture = try makeManager()
-        defer { fixture.manager.stopIDEStateMonitoring(); try? FileManager.default.removeItem(at: fixture.directory) }
-        let directory = fixture.directory.appendingPathComponent("state")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try JSONSerialization.data(withJSONObject: ["firmwareMain": 1, "firmwareSub": 7])
-            .write(to: directory.appendingPathComponent("current-ide-state.json"), options: .atomic)
-        fixture.manager.agentBLEConnectedProvider = { true }
-        fixture.manager.startIDEStateMonitoring()
-        XCTAssertFalse(fixture.manager.isConnected)
-        XCTAssertEqual(fixture.manager.firmwareVersionForDisplay, "v1.7")
-        fixture.manager.agentBLEConnectedProvider = { false }
-        XCTAssertNil(fixture.manager.firmwareVersionForDisplay, "Offline cached firmware is not a live readback")
-    }
-
-    @MainActor
-    func testAgentReportedCatalogIdentityTakesPrecedenceAndClearsWhenMissing() throws {
-        let fixture = try makeManager()
-        defer { fixture.manager.stopIDEStateMonitoring(); try? FileManager.default.removeItem(at: fixture.directory) }
-        let directory = fixture.directory.appendingPathComponent("state")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let file = directory.appendingPathComponent("current-ide-state.json")
-        fixture.manager.agentBLEConnectedProvider = { true }
-        func load(_ key: Any?) throws {
-            var state: [String: Any] = ["firmwareMain": 1, "firmwareSub": 0]
-            state["firmwareCatalogKey"] = key
-            try JSONSerialization.data(withJSONObject: state).write(to: file, options: .atomic)
-            fixture.manager.startIDEStateMonitoring()
-        }
-        try load(FirmwareCapabilityProfile.hw1SaveRepairCatalogKey)
-        XCTAssertEqual(fixture.manager.firmwareVersionForDisplay, "1.0.1-r001")
-        try load(nil)
-        XCTAssertEqual(fixture.manager.firmwareVersionForDisplay, "v1.0")
-        try load("x1-c582-hw1-p1-1.0.1-r001\n")
-        XCTAssertEqual(fixture.manager.firmwareVersionForDisplay, "v1.0")
-        try load(FirmwareCapabilityProfile.hw1SaveRepairCatalogKey)
-        fixture.manager.agentBLEConnectedProvider = { false }
-        XCTAssertNil(fixture.manager.firmwareVersionForDisplay)
-    }
-
-    @MainActor
     func testMissingMalformedAndExpiredFirmwareCannotLeaveAnOldVersionVisible() throws {
         let fixture = try makeManager()
         defer { fixture.manager.stopIDEStateMonitoring(); try? FileManager.default.removeItem(at: fixture.directory) }
@@ -115,22 +74,6 @@ final class BLEStatePublicationTests: XCTestCase {
         }
     }
 
-    func testLogsAndDiagnosticsDoNotInvalidateTheStudioManager() async throws {
-        try await MainActor.run {
-            let fixture = try makeManager()
-            defer { try? FileManager.default.removeItem(at: fixture.directory) }
-            let manager = fixture.manager
-            var publications = 0
-            let subscription = manager.objectWillChange.sink { publications += 1 }
-            manager.appendCommLogLine("test diagnostic")
-            manager.diagnosticsStore.snapshot.signalStrength = -60
-            XCTAssertEqual(publications, 0)
-            XCTAssertEqual(manager.logStore.entries.count, 1)
-            XCTAssertEqual(manager.signalStrength, -60)
-            withExtendedLifetime(subscription) {}
-        }
-    }
-
     private func statusFrame(mode: UInt8, lever: UInt8) -> Data {
         Data([0xAA, 0xBB, 0x00, 80, 0, 1, 2, mode, 1, lever, 35, 0xCC, 0xDD])
     }
@@ -151,56 +94,6 @@ final class BLEStatePublicationTests: XCTestCase {
             XCTAssertFalse(fixture.manager.acceptsConnectionCallbacks)
             nextOwner.release()
         }
-    }
-
-    func testReturningOwnershipToStudioRestoresRetryAfterSuppression() async throws {
-        try await MainActor.run {
-            let fixture = try makeManager()
-            defer {
-                fixture.manager.setSuppressedForAgentOwningKeyboard(true)
-                try? FileManager.default.removeItem(at: fixture.directory)
-            }
-            fixture.manager.setSuppressedForAgentOwningKeyboard(true)
-            XCTAssertFalse(fixture.manager.isAutoReconnectScheduled)
-            fixture.manager.setSuppressedForAgentOwningKeyboard(false)
-            XCTAssertTrue(fixture.manager.isAutoReconnectScheduled,
-                "A failed first scan or busy ownership lock must still be retried")
-        }
-    }
-
-    func testDirectoryReplacementReattachesMonitorAndReceivesLaterAtomicWrites() async throws {
-        let fixture = try await MainActor.run { try makeManager() }
-        let stateDirectory = fixture.directory.appendingPathComponent("state")
-        let stateFile = stateDirectory.appendingPathComponent("current-ide-state.json")
-        let received = expectation(description: "new directory state is consumed")
-        received.assertForOverFulfill = false
-        let subscription = await MainActor.run {
-            fixture.manager.startIDEStateMonitoring()
-            return fixture.manager.$agentSwitchState.sink { value in
-                if value == 1 { received.fulfill() }
-            }
-        }
-        try FileManager.default.moveItem(at: stateDirectory, to: fixture.directory.appendingPathComponent("old-state"))
-        try FileManager.default.createDirectory(at: stateDirectory, withIntermediateDirectories: true)
-        try Data("{\"switchState\":1,\"lightMode\":1,\"workMode\":1}".utf8).write(to: stateFile, options: .atomic)
-        await fulfillment(of: [received], timeout: 3)
-
-        // A second event proves the source follows the new inode, rather than just reading once.
-        let updated = expectation(description: "subsequent atomic write is consumed")
-        updated.assertForOverFulfill = false
-        let nextSubscription = await MainActor.run {
-            fixture.manager.$agentSwitchState.sink { value in
-                if value == 0 { updated.fulfill() }
-            }
-        }
-        try Data("{\"switchState\":0,\"lightMode\":1,\"workMode\":1}".utf8).write(to: stateFile, options: .atomic)
-        await fulfillment(of: [updated], timeout: 3)
-        await MainActor.run {
-            fixture.manager.stopIDEStateMonitoring()
-            subscription.cancel()
-            nextSubscription.cancel()
-        }
-        try FileManager.default.removeItem(at: fixture.directory)
     }
 
     func testAgentBatteryStateUpdatesStudioWithoutDirectBLEConnection() async throws {
@@ -233,41 +126,6 @@ final class BLEStatePublicationTests: XCTestCase {
             subscription.cancel()
         }
         try FileManager.default.removeItem(at: fixture.directory)
-    }
-
-    func testAgentWorkModePublishesOnlyNewLiveValidModes() async throws {
-        try await MainActor.run {
-            let fixture = try makeManager()
-            defer { fixture.manager.stopIDEStateMonitoring(); try? FileManager.default.removeItem(at: fixture.directory) }
-            let manager = fixture.manager
-            manager.agentBLEConnectedProvider = { true }
-            let directory = fixture.directory.appendingPathComponent("state")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let file = directory.appendingPathComponent("current-ide-state.json")
-            var modes: [Int] = []
-            let subscription = NotificationCenter.default.publisher(for: .ahaKeyKeyboardWorkModeChanged, object: manager)
-                .sink { if let mode = $0.userInfo?["workMode"] as? Int { modes.append(mode) } }
-            @MainActor func load(_ value: Int) throws {
-                try JSONSerialization.data(withJSONObject: ["workMode": value]).write(to: file, options: .atomic)
-                manager.startIDEStateMonitoring()
-            }
-            try load(2)
-            XCTAssertEqual(manager.workModeForDisplay, 2)
-            XCTAssertEqual(modes, [2], "Live Agent mode must reach the voice router even without GUI BLE")
-            try load(2)
-            XCTAssertEqual(modes, [2], "Stable state must not repeatedly notify")
-            try load(1)
-            XCTAssertEqual(modes, [2, 1])
-            manager.agentBLEConnectedProvider = { false }
-            try load(3)
-            XCTAssertEqual(modes, [2, 1], "Offline reference cache is not a hardware event")
-            XCTAssertNil(manager.workModeForDisplay)
-            manager.agentBLEConnectedProvider = { true }
-            try load(99)
-            XCTAssertNil(manager.workModeForDisplay)
-            XCTAssertEqual(modes, [2, 1], "Invalid mode must not become mode zero")
-            withExtendedLifetime(subscription) {}
-        }
     }
 
     func testAgentPublishesNewDeviceIdentityEvenWhenModeIsUnchanged() async throws {

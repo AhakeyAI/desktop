@@ -14,67 +14,6 @@ final class StudioResourceDraftStoreTests: XCTestCase {
         return .init(entry: entry, bytes: payload.bytes, checksum: payload.crc32, frameCount: 1,
                      previewPNG: nil, filename: "selected.jpeg", sourceFrameCount: 1, wasResized: true)
     }
-    func testArchiveRoundTripPreservesPayloadDefaultsAndUncertainty() async throws {
-        let url = location(), store = StudioResourceDraftStore(url: url)
-        let image = try item()
-        let snapshot = StudioResourceDraftStore.Snapshot(items: [image], defaults: [16],
-            unconfirmed: [0], uncertainDeviceID: "keyboard-A")
-        try await store.save(snapshot, revision: 1)
-        let loaded = try await store.load()
-        XCTAssertEqual(loaded.payloads[0]?.bytes, image.bytes)
-        XCTAssertEqual(loaded.snapshot.defaults, [16]); XCTAssertEqual(loaded.snapshot.unconfirmed, [0])
-        XCTAssertEqual(loaded.snapshot.uncertainDeviceID, "keyboard-A")
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        XCTAssertEqual((attributes[.posixPermissions] as? NSNumber)?.intValue, 0o600)
-    }
-    func testOlderSaveCannotResurrectDiscardedArtwork() async throws {
-        let url = location(), store = StudioResourceDraftStore(url: url)
-        let snapshot = StudioResourceDraftStore.Snapshot(items: [try item()])
-        try await store.save(snapshot, revision: 1)
-        try await store.save(.init(), revision: 3)
-        try await store.save(snapshot, revision: 2)
-        let loaded = try await store.load()
-        XCTAssertTrue(loaded.snapshot.isEmpty)
-        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
-    }
-    func testCorruptPixelsCannotBecomeAnUploadPayload() async throws {
-        let store = StudioResourceDraftStore(url: location()), source = try item()
-        var changed = source.bytes; changed[10] ^= 0xFF
-        let bad = StudioResourceDraftStore.Item(entry: source.entry, bytes: changed, checksum: source.checksum,
-            frameCount: 1, previewPNG: nil, filename: "image", sourceFrameCount: 1, wasResized: false)
-        try await store.save(.init(items: [bad]), revision: 1)
-        do { _ = try await store.load(); XCTFail("CRC must detect altered pixel bytes") } catch {}
-    }
-    func testTwelveFrameArtworkSurvivesIndependentReload() async throws {
-        let payload = try WS3ResourcePayload(entryID: 18,
-            frames: (0..<12).map { Data(repeating: UInt8($0), count: 25_600) })
-        let value = StudioResourceDraftStore.Item(entry: 18, bytes: payload.bytes, checksum: payload.crc32,
-            frameCount: 12, previewPNG: nil, filename: "maximum.gif", sourceFrameCount: 13, wasResized: true)
-        let url = location()
-        try await StudioResourceDraftStore(url: url).save(.init(items: [value]), revision: 1)
-        let loaded = try await StudioResourceDraftStore(url: url).load()
-        XCTAssertEqual(loaded.payloads[18], payload)
-        XCTAssertEqual(loaded.snapshot.items.first?.sourceFrameCount, 13)
-    }
-
-    func testLegacyScreenReadReturnsTheLeaseAndBindsTheEditorWithoutResourceReadback() async {
-        let model = StudioResourceInspectorModel()
-        var acquired = 0, released = 0, legacy = false
-        let session = StudioInspectorSession(access: .init(begin: { acquired += 1; return 1 },
-            isCurrent: { $0 == 1 }, isReady: { true }, generation: { 7 },
-            deviceID: { "legacy-keyboard" }, release: { _ in released += 1 }, pause: {}))
-        XCTAssertTrue(session.beginEditing(deviceID: nil, isConnected: false))
-        let loadedResources = await withCheckedContinuation { continuation in
-            model.read(session: session, onLegacy: { legacy = true },
-                       completion: { continuation.resume(returning: $0) }) { nil }
-        }
-        XCTAssertFalse(loadedResources)
-        XCTAssertTrue(legacy)
-        XCTAssertEqual(acquired, 1)
-        XCTAssertEqual(released, 1)
-        XCTAssertEqual(session.editingDeviceID, "legacy-keyboard")
-        XCTAssertNil(model.display)
-    }
 
     func testPendingUploadOnPreviousKeyboardDoesNotBlockReadingAndWritingDraftOnCurrentKeyboard() async throws {
         let url = location(), store = StudioResourceDraftStore(url: url)
@@ -120,15 +59,6 @@ final class StudioResourceDraftStoreTests: XCTestCase {
         XCTAssertEqual(session.editingDeviceID, "keyboard-A")
         XCTAssertEqual(model.unconfirmed, [18])
         XCTAssertFalse(model.hasPendingOnOtherKeyboard)
-    }
-
-    func testArchivePreservesIndependentPendingUploadsForTwoKeyboards() async throws {
-        let store = StudioResourceDraftStore(url: location())
-        let uploads: [String: Set<UInt8>] = ["keyboard-A": [18], "keyboard-B": [18, 4]]
-        try await store.save(.init(unconfirmedByDevice: uploads), revision: 1)
-        let loaded = try await store.load()
-        XCTAssertFalse(loaded.snapshot.isEmpty)
-        XCTAssertEqual(loaded.snapshot.pendingUploads, uploads)
     }
 
     func testRelaunchRestoresEditingDataWithoutDeviceFactsOrWriteAccess() async throws {

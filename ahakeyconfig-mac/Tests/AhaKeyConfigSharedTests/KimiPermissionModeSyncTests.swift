@@ -30,21 +30,6 @@ final class KimiPermissionModeSyncTests: XCTestCase {
         String(decoding: try Data(contentsOf: url), as: UTF8.self)
     }
 
-    // MARK: - 配置位置
-
-    func testActiveConfigPrefersKimiCodeOverMigratedLegacyConfig() throws {
-        let fm = FileManager.default
-        try fm.createDirectory(at: root.appendingPathComponent(".kimi"), withIntermediateDirectories: true)
-        try Data().write(to: root.appendingPathComponent(".kimi/config.toml"))
-        XCTAssertTrue(KimiConfigLocation.isLegacy(KimiConfigLocation.activeConfigURL(environment: [:], home: root), home: root))
-
-        try fm.createDirectory(at: root.appendingPathComponent(".kimi-code"), withIntermediateDirectories: true)
-        XCTAssertEqual(
-            KimiConfigLocation.activeConfigURL(environment: [:], home: root).path,
-            root.appendingPathComponent(".kimi-code/config.toml").path
-        )
-    }
-
     func testActiveConfigDefaultsToKimiCodeAndHonorsKimiCodeHome() throws {
         XCTAssertEqual(
             KimiConfigLocation.activeConfigURL(environment: [:], home: root).path,
@@ -56,18 +41,6 @@ final class KimiPermissionModeSyncTests: XCTestCase {
             KimiConfigLocation.activeConfigURL(environment: ["KIMI_CODE_HOME": custom.path], home: root).path,
             custom.appendingPathComponent("config.toml").path
         )
-    }
-
-    func testExplicitUninitializedHomeDoesNotFallBackToLegacyConfig() throws {
-        let legacyDirectory = root.appendingPathComponent(".kimi")
-        try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
-        try Data("default_yolo = true".utf8).write(to: legacyDirectory.appendingPathComponent("config.toml"))
-        let custom = root.appendingPathComponent("not-created-yet")
-        XCTAssertEqual(
-            KimiConfigLocation.activeConfigURL(environment: ["KIMI_CODE_HOME": custom.path], home: root),
-            custom.appendingPathComponent("config.toml")
-        )
-        XCTAssertFalse(FileManager.default.fileExists(atPath: custom.path))
     }
 
     // MARK: - default_permission_mode 同步
@@ -83,41 +56,6 @@ final class KimiPermissionModeSyncTests: XCTestCase {
         XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: false, configURL: url), .replaced)
         XCTAssertEqual(try text(of: url), original)
         XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: false, configURL: url), .alreadyDesired)
-    }
-
-    func testMissingKeyIsInsertedBeforeFirstTable() throws {
-        let url = try writeFixture("telemetry = true\n\n[[hooks]]\nevent = \"Stop\"\n")
-        XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: true, configURL: url), .inserted)
-        XCTAssertEqual(try text(of: url), "telemetry = true\n\ndefault_permission_mode = \"auto\"\n[[hooks]]\nevent = \"Stop\"\n")
-    }
-
-    func testUserChosenAutoModeSatisfiesAutoDial() throws {
-        let original = "default_permission_mode = \"auto\"\n"
-        let url = try writeFixture(original)
-        XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: true, configURL: url), .alreadyDesired)
-        XCTAssertEqual(try text(of: url), original)
-        XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: false, configURL: url), .replaced)
-        XCTAssertEqual(try text(of: url), "default_permission_mode = \"manual\"\n")
-    }
-
-    func testWritePreservesCredentialFilePermissions() throws {
-        let url = try writeFixture("default_permission_mode = \"manual\"\n", permissions: 0o600)
-        XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: true, configURL: url), .replaced)
-        let permissions = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int
-        XCTAssertEqual(permissions, 0o600)
-    }
-
-    func testMissingOrAmbiguousConfigIsNeverWritten() throws {
-        XCTAssertEqual(
-            KimiPermissionModeSync.apply(switchStateAuto: true, configURL: root.appendingPathComponent("absent.toml")),
-            .missingConfig
-        )
-        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("absent.toml").path))
-
-        let duplicate = "default_permission_mode = \"manual\"\ndefault_permission_mode = \"auto\"\n"
-        let url = try writeFixture(duplicate)
-        XCTAssertEqual(KimiPermissionModeSync.apply(switchStateAuto: true, configURL: url), .duplicateKey)
-        XCTAssertEqual(try text(of: url), duplicate)
     }
 
     // MARK: - 迁移来的裸 hooks

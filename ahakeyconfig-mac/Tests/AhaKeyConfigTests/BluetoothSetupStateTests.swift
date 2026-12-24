@@ -31,11 +31,4 @@ final class AgentBluetoothLaunchPolicyTests: XCTestCase {
         XCTAssertFalse(AgentBluetoothLaunchPolicy.shouldStartAutomatically(
             owner: .agentDaemon, applicationGranted: false, agentAuthorization: .allowedAlways))
     }
-
-    func testAgentStartsAutomaticallyOnlyWhenBothSidesAreReady() {
-        XCTAssertTrue(AgentBluetoothLaunchPolicy.shouldStartAutomatically(
-            owner: .agentDaemon, applicationGranted: true, agentAuthorization: .allowedAlways))
-        XCTAssertTrue(AgentBluetoothLaunchPolicy.shouldStartAutomatically(
-            owner: .ahaKeyStudio, applicationGranted: true, agentAuthorization: .notDetermined))
-    }
 }

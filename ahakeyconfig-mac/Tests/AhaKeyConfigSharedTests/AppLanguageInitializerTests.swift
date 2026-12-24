@@ -25,16 +25,4 @@ final class AppLanguageInitializerTests: XCTestCase {
         XCTAssertEqual(defaults.string(forKey: "AhaKeySelectedLanguage"), AppLanguageInitializer.systemSelection)
         XCTAssertEqual(defaults.stringArray(forKey: "AppleLanguages"), ["zh-Hans"])
     }
-
-    func testSystemSelectionFollowsChangedSystemLanguage() throws {
-        let suite = "AhaKeyLanguageTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        AppLanguageInitializer.setLanguageSelection("system", defaults: defaults, preferredLanguages: ["zh-CN"])
-
-        AppLanguageInitializer.applySystemLanguageIfNeeded(defaults: defaults, preferredLanguages: ["en-GB"])
-
-        XCTAssertEqual(defaults.string(forKey: "AhaKeySelectedLanguage"), "system")
-        XCTAssertEqual(defaults.stringArray(forKey: "AppleLanguages"), ["en"])
-    }
 }

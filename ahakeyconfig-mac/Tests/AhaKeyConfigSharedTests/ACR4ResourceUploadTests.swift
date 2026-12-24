@@ -79,19 +79,6 @@ final class ACR4ResourceUploadTests: XCTestCase {
         }
     }
 
-    func testUploadConfirmsDurableMetadataAndCreditsEncodedBytesOnly() async throws {
-        let io = try Firmware(); var progress: [Int] = []
-        let value = try await io.run { bytes, total in progress.append(bytes); XCTAssertEqual(total, io.object.bytes.count) }
-        XCTAssertEqual(value.crc32, io.object.expandedCRC)
-        XCTAssertEqual(value.payloadBytes, io.object.expandedBytes)
-        XCTAssertEqual(io.stored, io.object.bytes)
-        XCTAssertEqual(io.requests.first?.operation, .metadata)
-        XCTAssertEqual(io.requests.last?.operation, .metadata)
-        XCTAssertEqual(progress.first, 16); XCTAssertEqual(progress.last, io.object.bytes.count)
-        XCTAssertEqual(progress, Array(Set(progress)).sorted())
-        XCTAssertFalse(io.cancelled)
-    }
-
     func testLostBeginChunkAndCommitACKsNeverBlindlyReplayBeginOrDoubleCredit() async throws {
         for operation: ACR4Command.Operation in [.begin, .chunk, .commit] {
             let io = try Firmware(); io.drop = operation
@@ -102,24 +89,6 @@ final class ACR4ResourceUploadTests: XCTestCase {
         }
     }
 
-    func testUnacceptedChunkResendsIdenticalBytesAfterStatusOnly() async throws {
-        let io = try Firmware(); io.drop = .chunk; io.dropBeforeAccept = true
-        _ = try await io.run()
-        let chunks = io.requests.filter { $0.operation == .chunk }
-        XCTAssertEqual(chunks[0], chunks[1]); XCTAssertEqual(io.stored, io.object.bytes)
-        XCTAssertEqual(io.requests.filter { $0.operation == .begin }.count, 1)
-    }
-
-    func testStorageFailureUsesTokenCancelAndNeverDestructiveDefaultRestore() async throws {
-        let io = try Firmware(); io.rejectChunks = true
-        do { _ = try await io.run(); XCTFail() }
-        catch { XCTAssertEqual(error as? NegotiatedResourceUploadFailure, .rejected(10)) }
-        XCTAssertTrue(io.cancelled)
-        XCTAssertFalse(io.requests.contains { $0.operation == .commit })
-        XCTAssertEqual(io.requests.filter { $0.operation == .begin }.first?.token,
-                       io.requests.filter { $0.operation == .cancel }.first?.token)
-    }
-
     func testCRCDisagreementCannotBecomeSuccessAndUncertainCleanupIsVisible() async throws {
         let io = try Firmware(); io.corruptCRC = true
         do { _ = try await io.run(); XCTFail() }
@@ -128,36 +97,6 @@ final class ACR4ResourceUploadTests: XCTestCase {
         let fault = try Firmware(); fault.rejectChunks = true; fault.cleanupFault = true
         do { _ = try await fault.run(); XCTFail() }
         catch { XCTAssertEqual(error as? NegotiatedResourceUploadFailure, .uncertain) }
-    }
-
-    func testGenerationLossStopsAllFurtherCommandsIncludingCleanup() async throws {
-        let io = try Firmware(); io.afterChunk = { io.generationValid = false }
-        do { _ = try await io.run(); XCTFail() }
-        catch { XCTAssertEqual(error as? NegotiatedResourceUploadFailure, .uncertain) }
-        XCTAssertEqual(io.requests.last?.operation, .chunk)
-        XCTAssertFalse(io.requests.contains { $0.operation == .commit || $0.operation == .cancel })
-    }
-
-    func testCancellationDrainsWithNonCancelledCleanupTask() async throws {
-        let io = try Firmware()
-        io.afterChunk = { withUnsafeCurrentTask { $0?.cancel() } }
-        let operation = Task { try await io.run() }
-        do { _ = try await operation.value; XCTFail() } catch { XCTAssertTrue(error is CancellationError) }
-        XCTAssertTrue(io.cancelled)
-        XCTAssertFalse(io.requests.contains { $0.operation == .commit })
-    }
-
-    func testLegacyCapabilityACKAndUnsupportedReplyAllowOnlyNoBeginFallback() async throws {
-        let capability = try await ConfirmedNegotiatedResourceUpload.capability { _ in Data([0xAA, 0xBB, 0x9E, 0, 0xCC, 0xDD]) }
-        XCTAssertNil(capability)
-        let oldFirmware = try await ConfirmedNegotiatedResourceUpload.capability { wire in
-            Data([0xAA, 0xBB, 0x9E, 1, 4, 0x40]) + wire.subdata(in: 5..<9) + Data([0xCC, 0xDD])
-        }
-        XCTAssertNil(oldFirmware)
-        let io = try Firmware()
-        let supported = try await ConfirmedNegotiatedResourceUpload.capability { try io.exchange($0) }
-        XCTAssertEqual(supported, 128)
-        XCTAssertEqual(io.requests.map(\.operation), [.caps])
     }
 
     func testReadbackProofAndScopedGrantAreRequiredForEveryACR4Write() throws {

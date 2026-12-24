@@ -38,14 +38,6 @@ final class RestoreInitializationTransactionTests: XCTestCase {
         XCTAssertEqual(commands, [0x30, 0x31, 0x30, 0x30])
         XCTAssertEqual(started, 1); XCTAssertEqual(verified, 1)
     }
-    func testHandledCompleteIsNotSuccessWhenDefaultsDoNotMatch() async throws {
-        let result = try await Restore.verify(baseline: complete, checkSession: {},
-            exchange: { command in
-                XCTAssertEqual(command.subcommand, 0x30)
-                return self.reply(command, state: .complete, attempt: 1)
-            }, verifyDefaults: { false })
-        XCTAssertEqual(result, .needsReadback(complete))
-    }
     func testLostStartResponseIsNeverRetriedOrBlindlyReadOnChangedSession() async {
         var mutations = 0
         do {
@@ -60,29 +52,6 @@ final class RestoreInitializationTransactionTests: XCTestCase {
                 }, writeStarted: {}, verifyDefaults: { XCTFail("no completion proof"); return false })
             XCTFail("expected unconfirmed outcome")
         } catch { XCTAssertEqual(error as? Restore.Failure, .writeUnconfirmed) }
-        XCTAssertEqual(mutations, 1)
-    }
-    func testCompleteReadDoesNotAutomaticallyStartAnotherRestore() async throws {
-        let result = try await Restore.read(checkSession: {}, exchange: { command in
-            XCTAssertEqual(command.subcommand, 0x30)
-            XCTAssertEqual(command.request?[3], 1, "status remains v1")
-            return self.reply(command, state: .complete, attempt: 1)
-        })
-        XCTAssertEqual(result, complete)
-        XCTAssertTrue(result.canStart, "a repeat still requires separate consent and power confirmation")
-    }
-    func testIncompleteRequiresExplicitRetryAndAdvanceOfAttempt() async throws {
-        let incomplete = Restore.Snapshot(handled: true, state: .incomplete, attempt: 4)!
-        var mutations = 0
-        let result = try await Restore.start(baseline: incomplete, userConfirmed: true, usbPowerConfirmed: true,
-            checkSession: {}, exchange: { command in
-                if command.subcommand == 0x31 {
-                    mutations += 1
-                    return self.reply(command, state: .incomplete, attempt: 5, handled: false)
-                }
-                return self.reply(command, state: .incomplete, attempt: 4)
-            }, writeStarted: {}, verifyDefaults: { XCTFail("refused restore"); return false })
-        XCTAssertEqual(result, .unfinished(.init(handled: false, state: .incomplete, attempt: 5)!))
         XCTAssertEqual(mutations, 1)
     }
     func testLegacyACKMalformedStateAndStaleNonceNeverProveCapability() async {

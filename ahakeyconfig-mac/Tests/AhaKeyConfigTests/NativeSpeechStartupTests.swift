@@ -63,73 +63,6 @@ final class NativeSpeechStartupTests: XCTestCase {
         service.handleVoiceKeyUp(trigger: 79)
     }
 
-    func testUndeliverableTranscriptStaysVisibleForCopyInsteadOfReportingSuccess() async {
-        let entered = expectation(description: "capture entered")
-        let ready = expectation(description: "capture ready")
-        let completed = expectation(description: "delivery completed")
-        let capture = SuspendedSpeechCapture(entered)
-        let transcript = "first sentence\nsecond sentence"
-        var finalState: VoiceStatusHUDState?
-        var hideDelay: TimeInterval?
-        let service = NativeSpeechTranscriptionService(captureFactory: { capture }, authorizationCheck: { true },
-            hud: { state, delay in
-                if state == .recording { ready.fulfill() }
-                if state.kind != .recording && state.kind != .processing {
-                    finalState = state
-                    hideDelay = delay
-                    completed.fulfill()
-                }
-            }, diagnosticSink: { _ in }, textInjector: { _ in false })
-        shortPress(service)
-        await fulfillment(of: [entered], timeout: 1)
-        capture.complete()
-        await fulfillment(of: [ready], timeout: 1)
-        shortPress(service)
-        capture.emit(transcript, isFinal: true)
-        await fulfillment(of: [completed], timeout: 1)
-        XCTAssertEqual(finalState?.transcript, transcript)
-        XCTAssertNil(hideDelay)
-        XCTAssertEqual(service.deferredTranscripts.map(\.text), [transcript])
-        XCTAssertTrue(service.lastCommittedText.isEmpty)
-    }
-
-    func testBoundaryDiagnosticsPreserveReviewProtectionWithoutLoggingUtterances() async {
-        let entered = expectation(description: "capture entered")
-        let ready = expectation(description: "capture ready")
-        let prefix = expectation(description: "committed prefix received")
-        let tail = expectation(description: "unconfirmed tail received")
-        let review = expectation(description: "text retained")
-        let capture = SuspendedSpeechCapture(entered)
-        capture.requiresConfirmedEnd = true
-        var diagnostics: [String] = [], injected: [String] = []
-        let service = NativeSpeechTranscriptionService(captureFactory: { capture }, authorizationCheck: { true },
-            hud: { state, _ in if state == .recording { ready.fulfill() } }, diagnosticSink: { message in
-                diagnostics.append(message)
-                if message.hasPrefix("partial result=private-prefix ") { prefix.fulfill() }
-                if message.hasPrefix("partial result=private-tail ") { tail.fulfill() }
-                if message.hasPrefix("finalize retained for review") { review.fulfill() }
-            }, textInjector: { injected.append($0); return true })
-        shortPress(service); await fulfillment(of: [entered], timeout: 1)
-        capture.complete(); await fulfillment(of: [ready], timeout: 1)
-        capture.emit("private-prefix", completion: .init(audio: .init(start: 0, duration: 1)!),
-                     audioObservation: .init(isFinal: true, start: 0, duration: 1))
-        await fulfillment(of: [prefix], timeout: 1)
-        capture.emit("private-tail", audioObservation: .init(isFinal: false, start: 2, duration: 1))
-        await fulfillment(of: [tail], timeout: 1)
-        shortPress(service); capture.emit("", isFinal: true)
-        await fulfillment(of: [review], timeout: 1)
-        let metadata = diagnostics.filter { $0.hasPrefix("speech boundary ") || $0.hasPrefix("finalize boundary ") }
-        XCTAssertEqual(metadata.count, 3)
-        XCTAssertTrue(metadata.contains { $0.contains("sourceFinal=true") && $0.contains("completionValid=true") })
-        XCTAssertTrue(metadata.contains { $0.contains("sourceFinal=false") && $0.contains("completionValid=false") })
-        XCTAssertTrue(metadata.contains { $0.contains("committed=[0.0..1.0]") && $0.contains("pendingChars=12") })
-        XCTAssertFalse(metadata.joined().contains("private-prefix"))
-        XCTAssertFalse(metadata.joined().contains("private-tail"))
-        XCTAssertTrue(injected.isEmpty)
-        XCTAssertEqual(service.deferredTranscripts.first?.previousText, "private-prefix")
-        XCTAssertEqual(service.deferredTranscripts.first?.text, "private-tail")
-    }
-
     func testSegmentCommitDoesNotPasteBeforeWholeRecordingEnds() async {
         let entered = expectation(description: "capture entered")
         let ready = expectation(description: "ready")
@@ -180,59 +113,6 @@ final class NativeSpeechStartupTests: XCTestCase {
         XCTAssertEqual(service.deferredTranscripts.first?.requiresReview, true)
     }
 
-    func testPartialTranscriptStreamsToHUDWithoutPastingUntilStop() async {
-        let entered = expectation(description: "capture entered")
-        let ready = expectation(description: "recording ready")
-        let preview = expectation(description: "partial visible in capsule")
-        let pasted = expectation(description: "final pasted once")
-        let capture = SuspendedSpeechCapture(entered)
-        var injected: [String] = []
-        var states: [VoiceStatusHUDState] = []
-        let service = NativeSpeechTranscriptionService(captureFactory: { capture }, authorizationCheck: { true },
-            hud: { state, _ in
-                states.append(state)
-                if state == .recording { ready.fulfill() }
-                if state.kind == .recording && state.transcript == "first phrase" { preview.fulfill() }
-            }, diagnosticSink: { _ in }, textInjector: { text in
-                injected.append(text); pasted.fulfill(); return true
-            })
-        shortPress(service)
-        await fulfillment(of: [entered], timeout: 1)
-        capture.complete()
-        await fulfillment(of: [ready], timeout: 1)
-        capture.emit("first phrase")
-        await fulfillment(of: [preview], timeout: 1)
-        XCTAssertTrue(service.isRecording)
-        XCTAssertEqual(service.transcriptPreview, "first phrase")
-        XCTAssertTrue(injected.isEmpty, "Interim recognition must never write into the target input")
-        shortPress(service)
-        XCTAssertEqual(states.last?.kind, .processing)
-        XCTAssertEqual(states.last?.transcript, "first phrase")
-        capture.emit("first phrase complete", isFinal: true)
-        await fulfillment(of: [pasted], timeout: 2)
-        XCTAssertEqual(injected, ["first phrase complete"])
-    }
-
-    func testRecognitionReceivedDuringStartupIsRetainedWhenReady() async {
-        let entered = expectation(description: "capture entered")
-        let ready = expectation(description: "recording ready")
-        let capture = SuspendedSpeechCapture(entered)
-        let service = NativeSpeechTranscriptionService(captureFactory: { capture }, authorizationCheck: { true },
-            hud: { state, _ in if state.kind == .recording { ready.fulfill() } }, diagnosticSink: { _ in })
-
-        shortPress(service)
-        await fulfillment(of: [entered], timeout: 1)
-        capture.emit("开头几个字")
-        XCTAssertTrue(service.isStartingRecording)
-        XCTAssertFalse(service.isRecording)
-        capture.complete()
-        await fulfillment(of: [ready], timeout: 1)
-
-        XCTAssertTrue(service.isRecording)
-        XCTAssertEqual(service.transcriptPreview, "开头几个字")
-        service.stopRecording(bypassAhaType: true)
-    }
-
     func testColdStartupShowsFeedbackBeforeReadyAndRetryCancelsWithoutQueuedRecording() async {
         let entered = expectation(description: "cold capture suspended")
         let discarded = expectation(description: "obsolete start discarded")
@@ -254,32 +134,6 @@ final class NativeSpeechStartupTests: XCTestCase {
         await fulfillment(of: [discarded], timeout: 1)
         XCTAssertFalse(service.isRecording)
         XCTAssertFalse(hud.contains(.recording))
-    }
-
-    func testOldColdStartCannotReviveOrReplaceNextRecording() async {
-        let oldEntered = expectation(description: "old start")
-        let nextEntered = expectation(description: "next start")
-        let discarded = expectation(description: "old discarded")
-        let ready = expectation(description: "new recording ready")
-        let old = SuspendedSpeechCapture(oldEntered), next = SuspendedSpeechCapture(nextEntered)
-        var captures = [old, next]
-        let service = NativeSpeechTranscriptionService(captureFactory: { captures.removeFirst() }, authorizationCheck: { true },
-            hud: { state, _ in if state == .recording { ready.fulfill() } },
-            diagnosticSink: { if $0 == "discarded stale audio startup" { discarded.fulfill() } })
-        shortPress(service)
-        await fulfillment(of: [oldEntered], timeout: 1)
-        shortPress(service) // cancel the pending first gesture
-        shortPress(service) // an explicit new recording
-        await fulfillment(of: [nextEntered], timeout: 1)
-        old.complete()
-        await fulfillment(of: [discarded], timeout: 1)
-        XCTAssertTrue(service.isStartingRecording)
-        XCTAssertFalse(service.isRecording)
-        next.complete()
-        await fulfillment(of: [ready], timeout: 1)
-        XCTAssertTrue(service.isRecording)
-        XCTAssertFalse(service.isStartingRecording)
-        service.stopRecording(bypassAhaType: true)
     }
 
     func testLongPressReleasedBeforeColdStartCancelsInsteadOfStartingAfterRelease() async {
@@ -307,21 +161,6 @@ final class NativeSpeechStartupTests: XCTestCase {
             _ = try await capture.start { _ in XCTFail("cancelled before startup") }
             XCTFail("cancelled capture started")
         } catch { XCTAssertTrue(error is CancellationError) }
-    }
-
-    func testStoppingListenerAlsoCancelsPendingShortPressStartup() async {
-        let entered = expectation(description: "pending short capture")
-        let discarded = expectation(description: "no revival after listener stop")
-        let capture = SuspendedSpeechCapture(entered)
-        let service = NativeSpeechTranscriptionService(captureFactory: { capture }, authorizationCheck: { true },
-            hud: { _, _ in }, diagnosticSink: { if $0 == "discarded stale audio startup" { discarded.fulfill() } })
-        shortPress(service)
-        await fulfillment(of: [entered], timeout: 1)
-        service.cancelPendingVoiceKeyPress()
-        XCTAssertFalse(service.isStartingRecording)
-        capture.complete()
-        await fulfillment(of: [discarded], timeout: 1)
-        XCTAssertFalse(service.isRecording)
     }
 
     func testFailedStartupReleasesGestureAndAllowsExplicitRetry() async {

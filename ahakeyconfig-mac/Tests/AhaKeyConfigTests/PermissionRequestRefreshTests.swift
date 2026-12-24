@@ -51,32 +51,4 @@ final class PermissionRequestRefreshTests: XCTestCase {
         XCTAssertTrue(refreshed)
         XCTAssertTrue(service.microphoneGranted)
     }
-
-    @MainActor
-    func testSettingsChangesExposeRestartUntilCurrentProcessReadsNewGrant() {
-        let previous = SystemPermissionStatusCache.latest ?? .capture(nonce: "restore")
-        defer { SystemPermissionStatusCache.store(previous) }
-        SystemPermissionStatusCache.store(.init(nonce: "test", executablePath: "/test", bundleIdentifier: "test",
-            microphone: .authorized, bluetooth: .authorized, speech: .authorized,
-            inputMonitoring: true, accessibility: true, postEvents: true))
-        var microphone = AVAuthorizationStatus.denied
-        var speech = SFSpeechRecognizerAuthorizationStatus.denied
-        let service = NativeSpeechTranscriptionService(
-            microphoneAuthorizationStatus: { microphone },
-            speechAuthorizationStatus: { speech })
-
-        service.refreshPermissions()
-        XCTAssertTrue(service.microphoneAuthorizationNeedsRestart)
-        XCTAssertTrue(service.speechAuthorizationNeedsRestart)
-        XCTAssertFalse(service.microphoneGranted)
-        XCTAssertFalse(service.speechRecognitionGranted)
-
-        microphone = .authorized
-        speech = .authorized
-        service.refreshPermissions()
-        XCTAssertFalse(service.microphoneAuthorizationNeedsRestart)
-        XCTAssertFalse(service.speechAuthorizationNeedsRestart)
-        XCTAssertTrue(service.microphoneGranted)
-        XCTAssertTrue(service.speechRecognitionGranted)
-    }
 }

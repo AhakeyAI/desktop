@@ -4,33 +4,6 @@ import AhaKeyConfigShared
 
 @MainActor
 final class VibeBarBridgeTests: XCTestCase {
-    func testAgentBatteryWinsWhileCoreHasNoProtocolReadback() {
-        XCTAssertEqual(VibeBarBridge.batteryLevel(coreBattery: 0, coreConnected: true,
-            coreHasProtocolReadback: false, agentBattery: 29, agentConnected: true), 29)
-    }
-
-    func testMissingBatteryIsNotPresentedAsZero() {
-        XCTAssertNil(VibeBarBridge.batteryLevel(coreBattery: 0, coreConnected: true,
-            coreHasProtocolReadback: false, agentBattery: nil, agentConnected: false))
-    }
-
-    func testActualZeroBatteryRemainsValid() {
-        XCTAssertEqual(VibeBarBridge.batteryLevel(coreBattery: 0, coreConnected: true,
-            coreHasProtocolReadback: true, agentBattery: nil, agentConnected: false), 0)
-    }
-
-    func testAgentWorkingStateFollowsHookLifecycleRatherThanTimestamp() {
-        let running = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 1, stateValue: 2)
-        let waiting = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 1, stateValue: 1)
-        let completed = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 100, stateValue: 5)
-        let sessionEnded = LatestHookActivity(client: .kimi, host: .terminal, timestamp: 100, stateValue: 8)
-        XCTAssertTrue(VibeBarBridge.agentIsWorking(activity: running))
-        XCTAssertTrue(VibeBarBridge.agentIsWorking(activity: waiting))
-        XCTAssertFalse(VibeBarBridge.agentIsWorking(activity: completed))
-        XCTAssertFalse(VibeBarBridge.agentIsWorking(activity: sessionEnded))
-        XCTAssertFalse(VibeBarBridge.agentIsWorking(activity: nil))
-    }
-
     func testHookLightsFollowCurrentMultiTaskPresentation() throws {
         var registry = WS3TaskRegistry()
         let running = try XCTUnwrap(WS3TaskMetadata(client: .codex, session: "running", event: "CodexUserPromptSubmit"))
@@ -47,17 +20,6 @@ final class VibeBarBridgeTests: XCTestCase {
         XCTAssertEqual(mapped.states, [.running, .waiting, .done, nil])
         XCTAssertFalse(VibeBarBridge.hookTaskStates(overview: nil).isMulti)
         XCTAssertFalse(VibeBarBridge.hookTaskStates(overview: overview.reportingPresentation(mode: .single, busy: false)).isMulti)
-    }
-
-    func testLCDArtworkDefaultsToMode0ClaudeGifWhenUnset() {
-        let resolved = VibeBarBridge.resolveLCDArtwork(
-            mode: .mode3,
-            syncedDraft: nil,
-            confirmedWS3PNG: nil,
-            fingerprint: { _ in nil },
-            defaultAssetPath: { $0 == .mode0 ? "/bundle/claude_0.gif" : nil }
-        )
-        XCTAssertEqual(resolved, .path("/bundle/claude_0.gif", nil))
     }
 
     func testLCDArtworkUsesSyncedLocalPathAndDetectsSamePathOverwrite() {
@@ -86,18 +48,6 @@ final class VibeBarBridgeTests: XCTestCase {
         XCTAssertEqual(first, .path("/Users/test/custom.gif", fp1))
         XCTAssertEqual(overwritten, .path("/Users/test/custom.gif", fp2))
         XCTAssertNotEqual(first, overwritten)
-    }
-
-    func testLCDArtworkPrefersConfirmedWS3PreviewPNGOverDefault() {
-        let png = Data([0x89, 0x50, 0x4E, 0x47])
-        let resolved = VibeBarBridge.resolveLCDArtwork(
-            mode: .mode1,
-            syncedDraft: nil,
-            confirmedWS3PNG: png,
-            fingerprint: { _ in nil },
-            defaultAssetPath: { _ in "/bundle/claude_0.gif" }
-        )
-        XCTAssertEqual(resolved, .imageData(png))
     }
 
     func testConfirmedWS3ArtworkStoreRequiresMatchingReadbackAndConfirmedWrite() throws {

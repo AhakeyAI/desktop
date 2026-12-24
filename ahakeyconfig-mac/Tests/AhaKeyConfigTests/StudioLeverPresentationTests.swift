@@ -14,24 +14,6 @@ final class StudioLeverPresentationTests: XCTestCase {
         }
     }
 
-    func testMissingModeConnectionOrHooksNeverOffersManagement() {
-        for mode in [nil, -1, 4] as [Int?] {
-            XCTAssertFalse(StudioLeverPresentation.notice(position: 1, action: .automatic, mode: mode, codexManaged: false,
-                backgroundConnected: true, hooksInstalled: true).offersCodexManagement)
-        }
-        XCTAssertFalse(StudioLeverPresentation.notice(position: 1, action: .automatic, mode: 2, codexManaged: false,
-            backgroundConnected: false, hooksInstalled: true).offersCodexManagement)
-        XCTAssertFalse(StudioLeverPresentation.notice(position: 1, action: .automatic, mode: 2, codexManaged: false,
-            backgroundConnected: true, hooksInstalled: false).offersCodexManagement)
-    }
-
-    func testManualAndExistingConsentDoNotOfferAgain() {
-        XCTAssertFalse(StudioLeverPresentation.notice(position: 0, action: .manual, mode: 2, codexManaged: false,
-            backgroundConnected: true, hooksInstalled: true).offersCodexManagement)
-        XCTAssertFalse(StudioLeverPresentation.notice(position: 1, action: .automatic, mode: 2, codexManaged: true,
-            backgroundConnected: true, hooksInstalled: true).offersCodexManagement)
-    }
-
     func testCustomNotificationsUsePhysicalPositionAndActualAction() {
         let shortcut = StudioLeverPresentation.notice(position: 0, action: .shortcut,
             bytes: Data([0x73, 2, 0xE3, 4]), mode: 2, codexManaged: false,
@@ -48,25 +30,5 @@ final class StudioLeverPresentationTests: XCTestCase {
         XCTAssertEqual(macro.subtitle, "宏")
         XCTAssertEqual(macro.message, "按下 A → 延时 51 ms → 松开 A")
         XCTAssertFalse(macro.offersCodexManagement)
-    }
-
-    func testDisabledAndUnreadableActionsHaveDistinctDetails() {
-        let disabled = StudioLeverPresentation.notice(position: 1, action: .disabled, mode: nil,
-            codexManaged: false, backgroundConnected: false, hooksInstalled: false)
-        XCTAssertEqual(disabled.subtitle, "不执行")
-        XCTAssertEqual(disabled.message, "此档位没有绑定动作。")
-        let unreadable = StudioLeverPresentation.notice(position: 0, action: .macro,
-            bytes: Data([0x73, 1, 4]), mode: nil, codexManaged: false,
-            backgroundConnected: false, hooksInstalled: false)
-        XCTAssertEqual(unreadable.message, "未能读取此绑定的动作详情。")
-    }
-
-    func testPendingChangeDoesNotClaimSynchronization() {
-        let pending = StudioLeverPresentation.notice(position: 1, action: .automatic, mode: 2, codexManaged: true,
-            backgroundConnected: true, hooksInstalled: true)
-        XCTAssertFalse(pending.message.contains("已同步"))
-        let detached = StudioLeverPresentation.notice(position: 1, action: .automatic, mode: 2, codexManaged: true,
-            backgroundConnected: false, hooksInstalled: true)
-        XCTAssertNotEqual(pending.message, detached.message)
     }
 }

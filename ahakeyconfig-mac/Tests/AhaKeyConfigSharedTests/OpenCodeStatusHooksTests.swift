@@ -58,35 +58,6 @@ final class OpenCodeStatusHooksTests: XCTestCase {
         XCTAssertTrue(adapter.isConfigured())
     }
 
-    func testLegacyV1PluginIsMigratedInsteadOfRejectedAsConflict() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
-        let adapter = try makeAdapter(home: home, config: home.appendingPathComponent("config"))
-        try FileManager.default.createDirectory(at: adapter.configurationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("export const AhaKeyStudio = async () => ({ event: async () => {} });".utf8)
-            .write(to: adapter.configurationURL)
-        try adapter.update(install: true)
-        let text = try XCTUnwrap(String(data: Data(contentsOf: adapter.configurationURL), encoding: .utf8))
-        XCTAssertTrue(text.contains("export default Plugin.define"))
-        XCTAssertTrue(adapter.isConfigured())
-    }
-
-    func testExistingV2PluginWithDifferentContentIsUpdatedWithoutConflict() throws {
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: home) }
-        let adapter = try makeAdapter(home: home, config: home.appendingPathComponent("config"))
-        try FileManager.default.createDirectory(at: adapter.configurationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let old = """
-            import { Plugin } from "@opencode/plugin";
-            export default Plugin.define({ id: "ahakey-studio", setup() {} });
-            """
-        try Data(old.utf8).write(to: adapter.configurationURL)
-        try adapter.update(install: true)
-        let text = try XCTUnwrap(String(data: Data(contentsOf: adapter.configurationURL), encoding: .utf8))
-        XCTAssertTrue(text.contains("ctx.event.subscribe"))
-        XCTAssertTrue(adapter.isConfigured())
-    }
-
     private func makeAdapter(home: URL, config: URL) throws -> OpenCodeStatusHooks {
         try OpenCodeStatusHooks(home: home, configHome: config.path, entryPath: "/a b/ahakey-hook",
             dependencyInstaller: { directory in

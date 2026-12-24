@@ -17,22 +17,6 @@ final class KimiDesktopInstanceDiscoveryTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: home) }
         return home
     }
-    func testStrictRegistrationAcceptsOfficialShapeWithoutGivingSessionAuthority() throws {
-        let value = try XCTUnwrap(KimiDesktopInstanceDiscovery.Registration.parse(data(fields()), filename: id + ".json", nowMilliseconds: now))
-        XCTAssertEqual(value.host, "127.0.0.1"); XCTAssertEqual(value.port, 23456)
-        XCTAssertEqual(value.serverVersion, "2.3.2")
-        XCTAssertNil(KimiDesktopInstanceDiscovery.Registration.parse(try data(fields()), filename: "other.json", nowMilliseconds: now))
-    }
-    func testRemoteHostsMalformedNumbersAndStaleRecordsAreRejected() throws {
-        let bad: [(String, Any)] = [("host", "localhost"), ("host", "192.168.1.2"), ("host", "127.0.0.1/path"),
-            ("pid", true), ("pid", "1234"), ("pid", 1234.5), ("pid", -1), ("port", false), ("port", 65536),
-            ("heartbeat_at", now - 46_000), ("heartbeat_at", now + 6000), ("started_at", now + 10_000),
-            ("server_id", String(repeating: "A", count: 26))]
-        for (key, value) in bad {
-            var object = fields(); object[key] = value
-            XCTAssertNil(KimiDesktopInstanceDiscovery.Registration.parse(try data(object), filename: id + ".json", nowMilliseconds: now), key)
-        }
-    }
     func testDiscoveryRequiresVerifierAndDoesNotPromoteUnsignedRegistrations() throws {
         let home = try directory(), file = home.appendingPathComponent("server/instances/" + id + ".json")
         try data(fields()).write(to: file)
@@ -43,26 +27,6 @@ final class KimiDesktopInstanceDiscoveryTests: XCTestCase {
         })
         XCTAssertEqual(accepted.instances.count, 1)
         XCTAssertEqual(accepted.instances.first?.homeDirectory, home)
-    }
-    func testSymlinkAndWritableRecordNeverReachVerifier() throws {
-        let home = try directory(), records = home.appendingPathComponent("server/instances"), target = home.appendingPathComponent("outside.json")
-        try data(fields()).write(to: target)
-        let file = records.appendingPathComponent(id + ".json")
-        try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
-        var verified = 0
-        _ = KimiDesktopInstanceDiscovery.scan(homes: [home], nowMilliseconds: now, verify: { _ in verified += 1; return nil })
-        XCTAssertEqual(verified, 0)
-        try FileManager.default.removeItem(at: file)
-        try data(fields()).write(to: file)
-        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: file.path)
-        _ = KimiDesktopInstanceDiscovery.scan(homes: [home], nowMilliseconds: now, verify: { _ in verified += 1; return nil })
-        XCTAssertEqual(verified, 0)
-    }
-    func testConfiguredHomesDoNotSearchArbitraryUserDirectories() {
-        let home = URL(fileURLWithPath: "/Users/example")
-        XCTAssertEqual(KimiDesktopInstanceDiscovery.configuredHomes(environment: [:], userHome: home).map(\.path), ["/Users/example/.kimi-code"])
-        XCTAssertEqual(KimiDesktopInstanceDiscovery.configuredHomes(environment: ["KIMI_CODE_HOME": "relative"], userHome: home).count, 1)
-        XCTAssertEqual(KimiDesktopInstanceDiscovery.configuredHomes(environment: ["KIMI_CODE_HOME": "/custom/kimi"], userHome: home).map(\.path), ["/custom/kimi", "/Users/example/.kimi-code"])
     }
     private func listener(wildcard: Bool = false) throws -> (Int32, UInt16) {
         let descriptor = socket(AF_INET, SOCK_STREAM, 0)

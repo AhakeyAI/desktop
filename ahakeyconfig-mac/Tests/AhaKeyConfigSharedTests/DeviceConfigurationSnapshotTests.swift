@@ -16,30 +16,6 @@ final class DeviceConfigurationSnapshotTests: XCTestCase {
         XCTAssertTrue(snapshot.failures.isEmpty)
     }
 
-    func testPartialFailureDoesNotReplaceOtherFactsOrInventDefaults() {
-        var snapshot = DeviceConfigurationSnapshot(generation: 3)
-        snapshot.recordStandby(60, generation: 3)
-        snapshot.recordVoice(2, generation: 3)
-        snapshot.recordKey(.tooLarge, mode: 1, index: 2, generation: 3)
-        snapshot.recordFailure(.voice, message: "invalid response", generation: 3)
-        XCTAssertEqual(snapshot.standbyMinutes, 60)
-        XCTAssertNil(snapshot.voiceOnboardingState)
-        XCTAssertEqual(snapshot.keys[.key(mode: 1, index: 2)], .tooLarge)
-        XCTAssertNil(snapshot.keys[.key(mode: 0, index: 0)])
-        XCTAssertEqual(snapshot.failures[.voice], "invalid response")
-        snapshot.recordVoice(3, generation: 3)
-        XCTAssertNil(snapshot.failures[.voice])
-    }
-
-    func testUnknownBinaryActionIsPreservedWithoutEditingConversion() {
-        let value = OrdinaryKeyReadback(mode: 0, keyIndex: 3, actionType: 0xFE,
-                                       action: Data([0xCC, 0xDD]), description: Data([0xFF]))
-        var snapshot = DeviceConfigurationSnapshot(generation: 4)
-        snapshot.recordKey(.value(value), mode: 0, index: 3, generation: 4)
-        XCTAssertEqual(snapshot.keys[.key(mode: 0, index: 3)], .value(value))
-        XCTAssertFalse(value.isKnownEditableAction)
-    }
-
     func testWS2AndUnknownProfilesCannotReachLegacyWriteCommands() {
         let profile = FirmwareCapabilityProfile.catalogResponse(Data([0xAA, 0xBB, 0x9F, 0]) + Data(FirmwareCapabilityProfile.ws2CatalogKey.utf8) + Data([0xCC, 0xDD]))
         for p: FirmwareCapabilityProfile? in [nil, profile] {

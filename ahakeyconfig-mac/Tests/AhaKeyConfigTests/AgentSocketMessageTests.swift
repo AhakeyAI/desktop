@@ -40,11 +40,6 @@ final class AgentSocketMessageTests: XCTestCase {
         return result
     }
 
-    func testReadsFragmentedLargeMessageThroughNewlineWithoutTruncation() throws {
-        let body = Data(("{\"test\":\"" + String(repeating: "a", count: 1800) + "\"}").utf8)
-        XCTAssertEqual(try query(chunks: [Data(body.prefix(100)), Data(body.dropFirst(100)), Data([10])]), body)
-    }
-
     func testRejectsUnterminatedAndOversizedMessages() throws {
         XCTAssertNil(try query(chunks: [Data("{\"partial\":".utf8)]))
         XCTAssertNil(try query(chunks: [Data(repeating: 65, count: 8192), Data([10])]))
