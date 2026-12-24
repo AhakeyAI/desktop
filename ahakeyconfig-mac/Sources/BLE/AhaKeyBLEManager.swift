@@ -644,7 +644,6 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         }
         automaticConnectionYieldUntil = nil
         guard !awaitingPeripheralDisconnect else { return }
-        guard connectionAttempt.mayBegin else { return }
         guard central?.state == .poweredOn else {
             pendingConnect = true
             switch central?.state {
@@ -654,6 +653,17 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
             }
             return
         }
+        let existing = systemConnectedAhaKeyPeripheral()
+        if connectionAttempt.requiresManualRetry {
+            guard let connected = existing,
+                  pairingDirectory.allowsAutomaticConnection(to: connected.identifier, systemConnected: true) else {
+                pairingDirectory.observeConnectedDevices()
+                return
+            }
+            guard ensureConnectionLockHeld() else { return }
+            connectionAttempt.resumeAfterVerifiedConnection()
+        }
+        guard connectionAttempt.mayBegin else { return }
         // 跨进程锁：发起连接前必须持有；被 Agent 等进程占用时不连接（不双连），随退避轮询低频重试
         guard ensureConnectionLockHeld() else { return }
 
@@ -662,7 +672,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
         //    基于广播的 scanForPeripherals(withServices:[0x7340]) 永远扫不到它；且若此前无人发现过
         //    0x7340，retrieveConnectedPeripherals(withServices:[0x7340]) 也为空。所以这里用更宽的标准
         //    service 集合把设备捞回来，再主动 connect → didConnect 里 discoverServices 补发现 0x7340。
-        if let existing = systemConnectedAhaKeyPeripheral() {
+        if let existing {
             if isConfigServiceVisible(existing) {
                 appendLog(String(format: NSLocalizedString("发现系统已连接设备: %@", comment: ""), existing.name ?? "?"))
                 linkDiagnostic = .connecting
@@ -720,14 +730,16 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
                 connectionAttempt.pauseForPairing()
                 central?.stopScan()
                 isScanning = false
-                autoReconnectTimer?.invalidate()
-                autoReconnectTimer = nil
+                startAutoReconnectPolling()
             }
             return false
         }
         guard acceptsConnectionCallbacks, !awaitingPeripheralDisconnect,
               let ticket = connectionAttempt.begin(target: target.identifier,
                   retryAutomatically: !userAuthorized) else { return false }
+        if systemConnected, !userAuthorized {
+            pairingDirectory.recordAutomaticRecoveryAttempt(for: target.identifier)
+        }
         manualConnectPending = false
         peripheral = target
         selectFirmwarePreparationDevice(target.identifier)
@@ -2438,7 +2450,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
 
     /// 退避式自动重连轮询（阶段 3）：按 `reconnectBackoff` 的间隔逐级拉长（4s → 8s → 15s → 30s 封顶）。
     private func startAutoReconnectPolling() {
-        guard !suppressAutomaticConnection, !connectionAttempt.requiresManualRetry else { return }
+        guard !suppressAutomaticConnection else { return }
         scheduleAutoReconnectAttempt(after: reconnectBackoff.next())
     }
 
@@ -2452,7 +2464,7 @@ final class AhaKeyBLEManager: NSObject, ObservableObject {
     }
 
     private func performAutoReconnectAttempt() {
-        guard !suppressAutomaticConnection, !connectionAttempt.requiresManualRetry else { return }
+        guard !suppressAutomaticConnection else { return }
         // 条件不满足（扫描中/连接中/蓝牙未开）：不消耗退避步进，按当前间隔再试
         guard central?.state == .poweredOn,
               !isConnected, !isScanning,
@@ -3614,6 +3626,7 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
     private func pauseForPairingFailure(_ target: CBPeripheral, error: Error?) -> Bool {
         guard BLEPairingFailure.isPairingLoss(error) else { return false }
         pairingDirectory.pause(target.identifier)
+        pairingDirectory.recordAutomaticRecoveryAttempt(for: target.identifier)
         manualConnectPending = false
         connectionAttempt.pauseForPairing()
         connectionDeadlineTask?.cancel()
@@ -3639,6 +3652,7 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
             if self.peripheral === peripheral { self.peripheral = nil }
             if pairingLoss {
                 if self.suppressAutomaticConnection { self.connectionLock.release() }
+                else { self.startAutoReconnectPolling() }
                 return
             }
             if self.suppressAutomaticConnection {
@@ -3649,6 +3663,7 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
             if self.connectionAttempt.requiresManualRetry {
                 self.bleConnectionStatus = NSLocalizedString("等待系统配对", comment: "")
                 self.linkDiagnostic = .pairingRequired
+                self.startAutoReconnectPolling()
                 return
             }
             self.bleConnectionStatus = NSLocalizedString("连接失败", comment: "")
@@ -3682,6 +3697,7 @@ extension AhaKeyBLEManager: CBCentralManagerDelegate {
             self.stopStatusPolling()
             if pairingLoss {
                 if self.suppressAutomaticConnection { self.connectionLock.release() }
+                else { self.startAutoReconnectPolling() }
                 return
             }
             if self.suppressAutomaticConnection { self.connectionLock.release() }

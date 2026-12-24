@@ -14,11 +14,12 @@ public struct MacPairingRecord: Equatable {
 }
 
 /// Shared by Studio and the Swift Agent. A binding is evidence for a known
-/// CoreBluetooth target, while a pause remains durable until a verified manual connection.
+/// CoreBluetooth target. A pairing pause is cleared by verified device status.
 public final class MacPairingDirectory {
     private let store: BLEPairingStateStore
     private let devices: () -> [MacPairingRecord]?
     private var previouslyConnected: Set<String>?
+    private var attemptedRecoveryAddresses: Set<String> = []
 
     public init(store: BLEPairingStateStore = .production(), devices: @escaping () -> [MacPairingRecord]? = {
         (IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice])?.map {
@@ -34,16 +35,28 @@ public final class MacPairingDirectory {
     }
 
     public func allowsAutomaticConnection(to target: UUID, systemConnected: Bool = false) -> Bool {
-        if systemConnected { observeConnectedTarget(target) }
-        switch status(for: target) {
+        let records = devices()
+        let connected = connectedAddresses(from: records)
+        if systemConnected { observeConnectedTarget(target, addresses: connected) }
+        switch store.status(for: target, pairedAddresses: pairedAddresses(from: records)) {
         case .paired:
             return true
         case .forgotten:
             pause(target)
             return false
-        case .unknown, .manualRequired:
+        case .manualRequired:
+            guard systemConnected, let address = store.binding(for: target) else { return false }
+            return connected?.contains(address) == true && !attemptedRecoveryAddresses.contains(address)
+        case .unknown:
             return false
         }
+    }
+
+    /// A trusted system link permits one attempt. Keep the pause until the keyboard replies.
+    public func recordAutomaticRecoveryAttempt(for target: UUID) {
+        guard store.status(for: target, pairedAddresses: nil) == .manualRequired,
+              let address = store.binding(for: target) else { return }
+        attemptedRecoveryAddresses.insert(address)
     }
 
     public func observeConnectedDevices() {
@@ -51,11 +64,17 @@ public final class MacPairingDirectory {
             previouslyConnected = nil
             return
         }
+        attemptedRecoveryAddresses.formIntersection(current)
         previouslyConnected = current
     }
 
     public func observeConnectedTarget(_ target: UUID) {
-        guard let current = connectedAddresses(from: devices()) else { return }
+        observeConnectedTarget(target, addresses: connectedAddresses(from: devices()))
+    }
+
+    private func observeConnectedTarget(_ target: UUID, addresses: Set<String>?) {
+        guard let current = addresses else { return }
+        attemptedRecoveryAddresses.formIntersection(current)
         defer { previouslyConnected = current }
         guard let previous = previouslyConnected, store.binding(for: target) == nil else { return }
         let existingBindings = store.boundAddresses()
@@ -70,6 +89,7 @@ public final class MacPairingDirectory {
     }
 
     public func markVerified(_ target: UUID) {
+        if let address = store.binding(for: target) { attemptedRecoveryAddresses.remove(address) }
         store.markVerified(target)
     }
 
