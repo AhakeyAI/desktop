@@ -46,7 +46,7 @@ public final class FirmwareRuntimeCatalog: Sendable {
         // A bare embedded Agent's Bundle.main can point at Contents/MacOS.
         if let executable {
             let app = executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            if app.pathExtension == "app", let bundle = Bundle(url: app), bundle.bundleIdentifier == "lab.jawa.ahakeyconfig" {
+            if app.pathExtension == "app", let bundle = Bundle(url: app), bundle.bundleIdentifier == "labs.aha.ahakeyconfig" {
                 return bundle
             }
         }

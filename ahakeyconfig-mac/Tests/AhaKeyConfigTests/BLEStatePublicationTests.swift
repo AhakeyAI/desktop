@@ -1,5 +1,6 @@
 import AhaKeyConfigShared
 import Combine
+import CoreBluetooth
 import XCTest
 @testable import AhaKeyConfig
 
@@ -96,6 +97,21 @@ final class BLEStatePublicationTests: XCTestCase {
             XCTAssertEqual(manager.workMode, 2)
             XCTAssertEqual(manager.switchState, 0)
             withExtendedLifetime(subscription) {}
+        }
+    }
+
+    func testCommandCharacteristicDeliversStatusReadback() async throws {
+        try await MainActor.run {
+            let fixture = try makeManager()
+            defer { try? FileManager.default.removeItem(at: fixture.directory) }
+            let frame = statusFrame(mode: 2, lever: 0)
+            fixture.manager.handleNotification(from: CBUUID(string: "7343"), data: Data(frame.prefix(5)))
+            XCTAssertNotEqual(fixture.manager.workMode, 2)
+            fixture.manager.handleNotification(from: CBUUID(string: "7343"), data: Data(frame.dropFirst(5)))
+            XCTAssertEqual(fixture.manager.batteryLevel, 80)
+            XCTAssertEqual(fixture.manager.workMode, 2)
+            XCTAssertEqual(fixture.manager.switchState, 0)
+            XCTAssertTrue(fixture.manager.hasFreshCoreStatus)
         }
     }
 

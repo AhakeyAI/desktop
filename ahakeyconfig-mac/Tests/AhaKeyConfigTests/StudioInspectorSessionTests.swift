@@ -230,6 +230,32 @@ final class StudioInspectorSessionTests: XCTestCase {
         XCTAssertEqual(device.releases, 1); XCTAssertFalse(session.isBusy)
     }
 
+    func testCancelReadReleasesImmediatelyAndLateResultCannotClearNewWrite() async throws {
+        let device = Device()
+        let session = StudioInspectorSession(access: device.access())
+        let entered = expectation(description: "Reading")
+        var resume: CheckedContinuation<Void, Never>?
+        let readTask = Task {
+            try await session.withConnection { _ in
+                entered.fulfill()
+                await withCheckedContinuation { resume = $0 }
+                return 1
+            }
+        }
+        await fulfillment(of: [entered], timeout: 2)
+        session.cancelCurrentOperation()
+        XCTAssertFalse(session.isBusy)
+        XCTAssertEqual(device.releases, 1)
+        let writeResult = try await session.withConnection { _ in 2 }
+        XCTAssertEqual(writeResult, 2)
+        XCTAssertEqual(device.releases, 2)
+        resume?.resume()
+        do { _ = try await readTask.value; XCTFail("Cancelled read must not publish") }
+        catch { XCTAssertEqual(error as? StudioInspectorSession.Failure, .ownershipChanged) }
+        XCTAssertEqual(device.releases, 2)
+        XCTAssertFalse(session.isBusy)
+    }
+
     func testConcurrentOperationCannotStealActiveLease() async throws {
         let device = Device(); let session = StudioInspectorSession(access: device.access())
         let entered = expectation(description: "Reading")

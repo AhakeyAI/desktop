@@ -21,10 +21,10 @@ final class CloudAccountManager: ObservableObject {
     private let optimizer: AhaTypeTextOptimizer
 
     private let fallbackAPIBase = "https://956798.xyz/prod-api"
-    private let tokenKey = "lab.jawa.ahakeyconfig.cloud.accessToken"
-    private let rememberKey = "lab.jawa.ahakeyconfig.cloud.remember"
-    private let phoneKey = "lab.jawa.ahakeyconfig.cloud.phone"
-    private let passwordKey = "lab.jawa.ahakeyconfig.cloud.password"
+    private let tokenKey = "labs.aha.ahakeyconfig.cloud.accessToken"
+    private let rememberKey = "labs.aha.ahakeyconfig.cloud.remember"
+    private let phoneKey = "labs.aha.ahakeyconfig.cloud.phone"
+    private let passwordKey = "labs.aha.ahakeyconfig.cloud.password"
 
     init(defaults: UserDefaults = .standard, session: URLSession = .shared, optimizer: AhaTypeTextOptimizer? = nil) {
         self.defaults = defaults

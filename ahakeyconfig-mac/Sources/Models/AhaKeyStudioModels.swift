@@ -19,7 +19,7 @@ enum AhaKeyModeSlot: Int, CaseIterable, Codable, Identifiable {
     var defaultName: String {
         switch self {
         case .mode0: "Claude"
-        case .mode1: "Cursor"
+        case .mode1: "GrokBuild"
         case .mode2: "Codex"
         case .mode3: "custom"
         }
@@ -68,17 +68,22 @@ enum AhaKeyModeSlot: Int, CaseIterable, Codable, Identifiable {
 enum AhaKeyModeNameStore {
     private static let key = "ahakey.mode.customNames.v1"
 
-    static func load(scope: StudioDeviceScope? = nil) -> [Int: String] {
-        guard let data = UserDefaults.standard.data(forKey: scope?.key(key) ?? key),
-              let dict = try? JSONDecoder().decode([Int: String].self, from: data) else {
+    static func load(from defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) -> [Int: String] {
+        guard let data = defaults.data(forKey: scope?.key(key) ?? key),
+              var dict = try? JSONDecoder().decode([Int: String].self, from: data) else {
             return [:]
+        }
+        if let name = dict[AhaKeyModeSlot.mode1.rawValue],
+           ["Cursor", "Grok Build", "GROKbuild"].contains(name) {
+            dict[AhaKeyModeSlot.mode1.rawValue] = AhaKeyModeSlot.mode1.defaultName
+            save(dict, to: defaults, scope: scope)
         }
         return dict
     }
 
-    static func save(_ names: [Int: String], scope: StudioDeviceScope? = nil) {
+    static func save(_ names: [Int: String], to defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
         guard let data = try? JSONEncoder().encode(names) else { return }
-        UserDefaults.standard.set(data, forKey: scope?.key(key) ?? key)
+        defaults.set(data, forKey: scope?.key(key) ?? key)
     }
 }
 

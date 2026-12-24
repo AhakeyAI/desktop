@@ -34,6 +34,7 @@ final class StudioLightInspectorModel: ObservableObject {
     @Published private(set) var isBusy = false
     @Published private(set) var isReading = false
     private var operation: Task<Void, Never>?
+    private var operationID: UUID?
 
     init(defaults: UserDefaults = .standard, scope: StudioDeviceScope? = nil) {
         self.defaults = defaults
@@ -103,7 +104,13 @@ final class StudioLightInspectorModel: ObservableObject {
         }
     }
 
-    func cancel() { operation?.cancel() }
+    func cancel() {
+        let wasReading = isReading
+        operation?.cancel()
+        if wasReading {
+            operationID = nil; operation = nil; isBusy = false; isReading = false
+        }
+    }
 
     func clearFeedback() {
         conflict = nil
@@ -263,15 +270,19 @@ final class StudioLightInspectorModel: ObservableObject {
         showsError = false
         message = nil
         conflict = nil
+        let id = UUID(); operationID = id
         operation = Task { @MainActor in
             defer {
-                isReading = false; isBusy = false; operation = nil
-                if reading { readCompleted.send() }
+                if operationID == id {
+                    isReading = false; isBusy = false; operation = nil; operationID = nil
+                    if reading { readCompleted.send() }
+                }
             }
             do {
                 try await body()
-                if let currentMessage = message { message = Self.receipt(scope: scope, text: currentMessage) }
+                if operationID == id, let currentMessage = message { message = Self.receipt(scope: scope, text: currentMessage) }
             } catch {
+                guard operationID == id else { return }
                 showsError = true
                 let feedback: String
                 switch error as? OLEDUploadError {

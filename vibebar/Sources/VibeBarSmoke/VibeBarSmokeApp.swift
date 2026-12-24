@@ -40,7 +40,7 @@ final class SmokeDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.state.leverIsAuto.toggle()
                 self.state.voiceRecording.toggle()
-                self.state.batteryLevel = max(5, (self.state.batteryLevel + 95) % 100)
+                self.state.batteryLevel = max(5, ((self.state.batteryLevel ?? 5) + 95) % 100)
             }
         }
     }

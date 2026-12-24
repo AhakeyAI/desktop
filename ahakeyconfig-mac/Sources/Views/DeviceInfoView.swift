@@ -136,8 +136,10 @@ struct DeviceInfoView: View {
             }
             Spacer(minLength: 8)
             VStack(alignment: .trailing, spacing: 3) {
-                Text(bleManager.batteryLevelForDisplay.map { String(format: NSLocalizedString("电量 %d%%", comment: ""), $0) }
-                     ?? NSLocalizedString("电量未读取", comment: ""))
+                Text(bleManager.batteryLevelForDisplay.map {
+                    String(format: NSLocalizedString("电量 %d%%", comment: ""), $0) +
+                        (bleManager.telemetryIsStaleForDisplay ? "·\(NSLocalizedString("上次", comment: ""))" : "")
+                } ?? NSLocalizedString("电量未读取", comment: ""))
                     .monospacedDigit()
                 Text(signalLabel).foregroundStyle(.secondary)
             }
@@ -270,8 +272,9 @@ struct DeviceInfoView: View {
     }
 
     private var visibleHookClients: [StudioHookClient] {
-        StudioHookClient.allCases.filter {
-            savedHookClients.contains($0.rawValue) || agentManager.hasHookConfiguration($0)
+        let saved = savedHookClients
+        return StudioHookClient.allCases.filter {
+            saved.contains($0.rawValue) || agentManager.hasHookConfiguration($0)
         }
     }
 
@@ -298,7 +301,6 @@ struct DeviceInfoView: View {
                 Spacer()
                 Button {
                     hookSearch = ""
-                    detectedHarnesses = StudioHarnessCatalog.detect()
                     showsHookPicker.toggle()
                 } label: {
                     Label("添加", systemImage: "plus")
@@ -312,7 +314,11 @@ struct DeviceInfoView: View {
                 Text("应用包缺少 Agent，请重新安装完整的 AhaKey Studio。").foregroundStyle(.orange)
             }
         }
-        .onAppear { detectedHarnesses = StudioHarnessCatalog.detect() }
+        .task(id: showsHookPicker) {
+            let detected = await StudioHarnessCatalog.detectForDisplay()
+            guard !Task.isCancelled else { return }
+            if detectedHarnesses != detected { detectedHarnesses = detected }
+        }
         .confirmationDialog("卸载状态钩子？", isPresented: Binding(
             get: { pendingHookRemoval != nil },
             set: { if !$0 { pendingHookRemoval = nil } }
@@ -327,11 +333,8 @@ struct DeviceInfoView: View {
         }
         .task(id: visibleHookClients) {
             while !Task.isCancelled {
-                if agentManager.codexHooksInstalled { agentManager.refreshCodexHookInstallationStatus() }
-                let checks = Dictionary(uniqueKeysWithValues: visibleHookClients.compactMap { client in
-                    agentManager.hookVerification(client).map { (client, $0) }
-                })
-                if hookVerifications != checks { hookVerifications = checks }
+                if let checks = await agentManager.verifyHooks(visibleHookClients),
+                   hookVerifications != checks { hookVerifications = checks }
                 do { try await Task.sleep(for: .seconds(3)) }
                 catch { return }
             }
@@ -402,7 +405,7 @@ struct DeviceInfoView: View {
     private func hookClientRow(_ client: StudioHookClient) -> some View {
         let configured = agentManager.hasHookConfiguration(client)
         let detected = detectedHarnesses.contains(client.name)
-        let operationPending = agentManager.isAgentOperationInProgress
+        let operationPending = agentManager.isAgentOperationInProgress || agentManager.preparingHooks
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
                 StudioStatusHookIcon(assetName: client.rawValue)
@@ -748,7 +751,7 @@ struct DeviceInfoView: View {
     private func workModeName(_ mode: Int) -> String {
         switch mode {
         case 0: return "Mode 1 / Claude"
-        case 1: return "Mode 2 / Cursor"
+        case 1: return "Mode 2 / GrokBuild"
         case 2: return "Mode 3 / Codex"
         case 3: return "Mode 4 / custom"
         default: return "Mode \(mode)"

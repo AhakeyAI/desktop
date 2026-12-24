@@ -45,6 +45,7 @@ enum HookSupport {
         }
         // Independent of Agent availability; never affects approval output.
         _ = WS3LiveTaskJournal.publish(request: dict)
+        _ = LatestHookActivity.record(request: dict)
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }

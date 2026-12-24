@@ -69,10 +69,9 @@ mkdir -p "$OUTPUT_DIR"
 DMG_WORK_DIR="$(mktemp -d "$OUTPUT_DIR/.dmg-package.XXXXXX")"
 trap 'rm -rf "$DMG_WORK_DIR"' EXIT
 STAGED_DMG="$DMG_WORK_DIR/$DMG_BASENAME.dmg"
-BACKGROUND_IMAGE="$DMG_WORK_DIR/InstallerBackground.tiff"
+BACKGROUND_IMAGE="$DMG_WORK_DIR/InstallerBackground.png"
 
-swift "$SCRIPT_DIR/generate_dmg_background.swift" "$BACKGROUND_IMAGE" \
-  "$APP_ROOT/Resources/DMG/InstallerArt.jpg" "$APP_ROOT/Resources/AppIcon/AhaKeyStudioIcon.png"
+swift "$SCRIPT_DIR/generate_dmg_background.swift" "$BACKGROUND_IMAGE"
 "$DMG_PYTHON" -m venv "$DMG_WORK_DIR/venv"
 # dmgbuild 1.6.7 omits the legacy background bookmark that Finder rejects on Tahoe.
 "$DMG_WORK_DIR/venv/bin/python" -m pip install --disable-pip-version-check \
@@ -100,10 +99,10 @@ dmgbuild.build_dmg(output, volume, settings={
     "files": [app],
     "create_hook": add_applications_alias,
     "background": background,
-    # Finder's window height includes the title bar above the 920 × 520 artwork.
-    "window_rect": ((200, 160), (920, 552)),
+    # Finder's window height includes the title bar above the 920 × 492 artwork.
+    "window_rect": ((200, 160), (920, 524)),
     "icon_locations": {os.path.basename(app): (230, 235), "Applications": (690, 235)},
-    "icon_size": 128,
+    "icon_size": 120,
     "text_size": 13,
     "show_icon_preview": True,
 })

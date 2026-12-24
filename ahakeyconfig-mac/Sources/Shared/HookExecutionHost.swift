@@ -3,7 +3,7 @@ import Foundation
 
 /// Only known local launcher categories are persisted, never process paths,
 /// identifiers, environment values or the Hook input.
-public enum HookExecutionHost: String, CaseIterable, Sendable {
+public enum HookExecutionHost: String, CaseIterable, Codable, Sendable {
     case orca, lobeHub, t3Code, codexDesktop, claudeDesktop, terminal, unidentified
 
     static func identify(ancestorBundles: [String], environment: [String: String]) -> Self {

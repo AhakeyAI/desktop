@@ -61,7 +61,7 @@ enum PermissionSignatureChecker {
     /// - Parameter completion: (success, message)
     static func resetMicrophonePermission(completion: @escaping (Bool, String) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {
-            let bundleId = Bundle.main.bundleIdentifier ?? "lab.jawa.ahakeyconfig"
+            let bundleId = Bundle.main.bundleIdentifier ?? "labs.aha.ahakeyconfig"
             
             print("[PermissionSignatureChecker] 开始重置麦克风权限, bundleId: \(bundleId)")
             

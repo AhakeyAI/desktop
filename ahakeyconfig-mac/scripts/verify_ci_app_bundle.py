@@ -23,7 +23,7 @@ def verify(app, source_commit):
     metadata = plistlib.loads(info.read_bytes())
     if metadata.get("AhaKeyGitCommit") != source_commit:
         raise ValueError("Application source commit mismatch")
-    if metadata.get("CFBundleExecutable") != "AhaKeyConfig" or metadata.get("CFBundleIdentifier") != "lab.jawa.ahakeyconfig":
+    if metadata.get("CFBundleExecutable") != "AhaKeyConfig" or metadata.get("CFBundleIdentifier") != "labs.aha.ahakeyconfig":
         raise ValueError("Unexpected application identity")
     for key in ("CFBundleShortVersionString", "CFBundleVersion", "NSBluetoothAlwaysUsageDescription",
                 "NSMicrophoneUsageDescription", "NSSpeechRecognitionUsageDescription", "NSAppleEventsUsageDescription"):

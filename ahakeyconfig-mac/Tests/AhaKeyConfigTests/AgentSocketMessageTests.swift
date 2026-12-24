@@ -31,7 +31,7 @@ final class AgentSocketMessageTests: XCTestCase {
             var input = [UInt8](repeating: 0, count: 256)
             _ = read(peer, &input, input.count)
             for chunk in chunks {
-                _ = chunk.withUnsafeBytes { write(peer, $0.baseAddress!, chunk.count) }
+                _ = chunk.withUnsafeBytes { Darwin.write(peer, $0.baseAddress!, chunk.count) }
                 Thread.sleep(forTimeInterval: 0.01)
             }
         }

@@ -3,6 +3,15 @@ import AhaKeyConfigShared
 
 @MainActor
 enum StudioLegacyComponentWriter {
+    static func isRecoverableReadbackFailure(_ error: OLEDUploadError) -> Bool {
+        switch error {
+        case .unsupportedReadOnlyProfile, .responseChannelUnsynchronized, .timeout:
+            return true
+        default:
+            return false
+        }
+    }
+
     static func run(plan: StudioLegacyComponentPlan, userConfirmed: Bool,
         session: StudioInspectorSession,
         verifyLegacy: () async throws -> Bool, checkHost: () throws -> Void,
