@@ -62,6 +62,26 @@ final class StudioInspectorSessionTests: XCTestCase {
         XCTAssertFalse(session.endEditing())
     }
 
+    func testBusyFirstAttemptCanRetryAndDoesNotReturnAnExistingDirectConnection() async throws {
+        let device = Device()
+        let session = StudioInspectorSession(access: device.access())
+        var attempts = 0
+        XCTAssertTrue(session.beginEditing(deviceID: device.deviceID, isConnected: true, acquireOnFirstIO: {
+            attempts += 1
+            if attempts == 1 { throw StudioInspectorSession.Failure.busy }
+            return nil
+        }))
+        do {
+            try await session.withConnection { _ in XCTFail("Busy device must not be used") }
+            XCTFail("Should reject the first attempt")
+        } catch StudioInspectorSession.Failure.busy {}
+        XCTAssertFalse(session.isBusy)
+        XCTAssertEqual(device.begins, 0)
+        try await session.withConnection { _ in }
+        XCTAssertEqual(attempts, 2)
+        XCTAssertFalse(session.endEditing())
+    }
+
     func testReturningFromEditorDoesNotOverrideUserSelectedOwner() async throws {
         let device = Device()
         let session = StudioInspectorSession(access: device.access())
