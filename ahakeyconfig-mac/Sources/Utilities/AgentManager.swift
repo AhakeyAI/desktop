@@ -74,7 +74,7 @@ final class AgentManager: ObservableObject {
     @Published var agentUserAlert: String?
 
     /// 正在执行安装或 launchctl 启停，用于界面显示进度，避免「点了没反应」。
-    @Published private var manualOperationInProgress = false
+    @Published private(set) var manualOperationInProgress = false
     @Published private var activeHandoff: UInt64?
     var isAgentOperationInProgress: Bool { manualOperationInProgress || activeHandoff != nil }
     @Published private(set) var preparingHooks = false

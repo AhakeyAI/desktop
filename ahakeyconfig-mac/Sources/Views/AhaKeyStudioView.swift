@@ -492,7 +492,7 @@ struct AhaKeyStudioView: View {
 
             if !bleManager.isConnected, agentManager.bluetoothConnectionOwner == .ahaKeyStudio {
                 Button(bleManager.isScanning ? "扫描中…" : "连接设备") {
-                    bleManager.userInitiatedConnect()
+                    agentManager.connectForInspector(bleManager)
                 }
                 .buttonStyle(.bordered)
                 .disabled(bleManager.isScanning)
@@ -518,6 +518,10 @@ struct AhaKeyStudioView: View {
                     NSPasteboard.general.clearContents()
                 }
                 Button("重新连接设备") {
+                    if agentManager.studioHandoffPending {
+                        agentManager.connectForInspector(bleManager)
+                        return
+                    }
                     bleManager.disconnect()
                     bleManager.userInitiatedConnect()
                 }

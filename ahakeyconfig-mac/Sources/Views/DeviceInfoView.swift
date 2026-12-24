@@ -201,7 +201,9 @@ struct DeviceInfoView: View {
                 }
                 .fixedSize()
                 .controlSize(.small)
-                .disabled(agentManager.isAgentOperationInProgress)
+                // A newer ownership choice supersedes a pending handoff. Only
+                // explicit service maintenance needs to lock the whole menu.
+                .disabled(agentManager.manualOperationInProgress || inspectorSession.isBusy)
             }
             .padding(.vertical, 3)
         } header: {
@@ -231,7 +233,8 @@ struct DeviceInfoView: View {
                 if currentConnectionOwner == owner { Image(systemName: "checkmark") }
             }
         }
-        .disabled(currentConnectionOwner == owner && agentManager.bluetoothConnectionOwner == owner && alreadyConnected)
+        .disabled(agentManager.bluetoothConnectionOwner == owner &&
+            (agentManager.isAgentOperationInProgress || (currentConnectionOwner == owner && alreadyConnected)))
     }
 
     private func selectConnection(_ owner: BluetoothConnectionOwner, prepareService: Bool = false) {
@@ -245,7 +248,7 @@ struct DeviceInfoView: View {
         }
         switch owner {
         case .ahaKeyStudio:
-            bleManager.userInitiatedConnect()
+            agentManager.connectForInspector(bleManager)
         case .agentDaemon:
             if agentManager.agentIsSystemDisabled {
                 agentManager.enableAgentAndRetry(bleManager: bleManager)
