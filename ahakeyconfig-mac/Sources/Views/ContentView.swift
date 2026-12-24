@@ -53,7 +53,7 @@ struct ContentView: View {
         let currentIdentity = scope.deviceID ?? "unidentified"
         let presentedIdentity = showsDiagnostics ? diagnosticsWorkspaceIdentity : currentIdentity
         if #available(macOS 14.0, *) {
-            AhaKeyStudioView(bleManager: bleManager, scope: scope, showsDiagnostics: $showsDiagnostics)
+            StudioWorkspace(bleManager: bleManager, scope: scope, showsDiagnostics: $showsDiagnostics)
                 .id(presentedIdentity)
                 .focusEffectDisabled()
                 .onAppear { diagnosticsWorkspaceIdentity = currentIdentity }
@@ -64,7 +64,7 @@ struct ContentView: View {
                     if presented { diagnosticsWorkspaceIdentity = currentIdentity }
                 }
         } else {
-            AhaKeyStudioView(bleManager: bleManager, scope: scope, showsDiagnostics: $showsDiagnostics)
+            StudioWorkspace(bleManager: bleManager, scope: scope, showsDiagnostics: $showsDiagnostics)
                 .id(presentedIdentity)
                 .onAppear { diagnosticsWorkspaceIdentity = currentIdentity }
                 .onChange(of: currentIdentity) { identity in
@@ -142,6 +142,24 @@ struct ContentView: View {
                 nativeSpeech.toggleRecordingFromVoiceKey()
             }
         )
+    }
+}
+
+/// The parent's `.id` owns both the persisted seed and the editor state. While
+/// diagnostics pins that identity, keep storage scoped to the same device too.
+private struct StudioWorkspace: View {
+    let bleManager: AhaKeyBLEManager
+    @Binding var showsDiagnostics: Bool
+    @StateObject private var seed: StudioWorkspaceSeed
+
+    init(bleManager: AhaKeyBLEManager, scope: StudioDeviceScope, showsDiagnostics: Binding<Bool>) {
+        self.bleManager = bleManager
+        _showsDiagnostics = showsDiagnostics
+        _seed = StateObject(wrappedValue: StudioWorkspaceSeed(scope: scope))
+    }
+
+    var body: some View {
+        AhaKeyStudioView(bleManager: bleManager, seed: seed, showsDiagnostics: $showsDiagnostics)
     }
 }
 

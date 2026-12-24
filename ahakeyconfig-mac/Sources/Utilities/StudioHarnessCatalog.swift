@@ -92,6 +92,21 @@ enum StudioHarnessCatalog {
 
     /// Detection only reads application metadata and executable paths. It never launches a tool.
     @MainActor static func detect() -> Set<String> {
+        detect(running: runningAppNames())
+    }
+
+    @MainActor static func detectForDisplay() async -> Set<String> {
+        let running = runningAppNames()
+        return await Task.detached(priority: .utility) { detect(running: running) }.value
+    }
+
+    @MainActor private static func runningAppNames() -> [String] {
+        NSWorkspace.shared.runningApplications.compactMap {
+            $0.bundleURL?.deletingPathExtension().lastPathComponent.lowercased()
+        }
+    }
+
+    private static func detect(running: [String]) -> Set<String> {
         let files = FileManager.default
         let home = files.homeDirectoryForCurrentUser
         let environmentPath = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
@@ -103,9 +118,6 @@ enum StudioHarnessCatalog {
         let appNames = applicationDirectories.flatMap {
             (try? files.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         }.filter { $0.pathExtension == "app" }.map { $0.deletingPathExtension().lastPathComponent.lowercased() }
-        let running = NSWorkspace.shared.runningApplications.compactMap {
-            $0.bundleURL?.deletingPathExtension().lastPathComponent.lowercased()
-        }
         let apps = Set(appNames + running)
         let entries = StudioHookClient.allCases.map(\.detection) + featured + other
         return Set(entries.filter { entry in

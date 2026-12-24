@@ -51,17 +51,14 @@ final class AgentManager: ObservableObject {
     @Published private(set) var isInstalled = false
     @Published private(set) var isRunning = false
     @Published private(set) var isAgentBLEConnected = false   // agent 的 BLE 是否真正连上键盘
-    @Published private(set) var hooksInstalled = false        // Claude / Cursor / Codex / Kimi hooks 是否装了任何一个
-    @Published private(set) var claudeHooksInstalled = false
-    @Published private(set) var cursorHooksInstalled = false
-    @Published private(set) var codexHooksInstalled = false
+    @Published private var configuredHooks = Set<StudioHookClient>()
+    var hooksInstalled: Bool { !configuredHooks.isEmpty }
+    var claudeHooksInstalled: Bool { hasHookConfiguration(.claude) }
+    var cursorHooksInstalled: Bool { hasHookConfiguration(.cursor) }
+    var codexHooksInstalled: Bool { hasHookConfiguration(.codex) }
+    var kimiHooksInstalled: Bool { hasHookConfiguration(.kimi) }
     @Published private(set) var codexHookInstallationStatus: CodexHookInstallation.Status?
-    @Published private(set) var kimiHooksInstalled = false
-    @Published private(set) var workBuddyHooksInstalled = false
-    @Published private(set) var copilotHooksInstalled = false
-    @Published private(set) var antigravityHooksInstalled = false
-    @Published private(set) var openCodeHooksInstalled = false
-    @Published private(set) var additionalStatusHooksInstalled: Set<StudioHookClient> = []
+    private var hookRevision: UInt64 = 0
     @Published private(set) var hookOperationLog = ""
     struct HookVerification: Equatable {
         let configurationChecked: Bool
@@ -69,7 +66,6 @@ final class AgentManager: ObservableObject {
         let eventReceived: Bool
         let hosts: Set<HookExecutionHost>
     }
-    @Published private(set) var kimiUsesNativeCLI = false
 
     /// 用户选择的蓝牙占用方（存 UserDefaults，启动时应用一次）
     @Published var bluetoothConnectionOwner: BluetoothConnectionOwner = .agentDaemon
@@ -78,13 +74,20 @@ final class AgentManager: ObservableObject {
     @Published var agentUserAlert: String?
 
     /// 正在执行安装或 launchctl 启停，用于界面显示进度，避免「点了没反应」。
-    @Published private(set) var isAgentOperationInProgress = false
+    @Published private var manualOperationInProgress = false
+    @Published private var activeHandoff: UInt64?
+    var isAgentOperationInProgress: Bool { manualOperationInProgress || activeHandoff != nil }
+    @Published private(set) var preparingHooks = false
+    private var didPrepareHooks = false
+    private let handoffQueue = AgentHandoffQueue()
+    private(set) var studioHandoffPending = false
+    private var inspectorConnectRequested = false
     @Published private(set) var agentIsSystemDisabled = false
 
     private weak var agentFallbackBLEManager: AhaKeyBLEManager?
 
     private let label = "labs.aha.ahakeyconfig.agent"
-    private let hookInstallation = CodexHookInstallation()
+    nonisolated private var hookInstallation: CodexHookInstallation { CodexHookInstallation() }
     private let socketPath: String
     private var ownershipTransitionGeneration: UInt64 = 0
     var bluetoothOwnershipRevision: UInt64 { ownershipTransitionGeneration }
@@ -125,8 +128,8 @@ final class AgentManager: ObservableObject {
         return bundled
     }
 
-    private func currentAgentBluetoothAuthorization() -> CBManagerAuthorization {
-        guard isAgentBinaryPresentInBundle else { return .notDetermined }
+    nonisolated private static func currentAgentBluetoothAuthorization(at agentBinaryPath: String) -> CBManagerAuthorization {
+        guard FileManager.default.isExecutableFile(atPath: agentBinaryPath) else { return .notDetermined }
         let process = Process(), output = Pipe(), finished = DispatchSemaphore(value: 0)
         process.executableURL = URL(fileURLWithPath: agentBinaryPath)
         process.arguments = ["--bluetooth-authorization"]
@@ -155,27 +158,27 @@ final class AgentManager: ObservableObject {
         return home.appendingPathComponent(".claude/hooks/ahakey-state.sh").path
     }
 
-    private var claudeSettingsPath: String {
+    nonisolated private var claudeSettingsPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return home.appendingPathComponent(".claude/settings.json").path
     }
 
-    private var cursorHooksPath: String {
+    nonisolated private var cursorHooksPath: String {
         let home = FileManager.default.homeDirectoryForCurrentUser
         return home.appendingPathComponent(".cursor/hooks.json").path
     }
 
-    private var codexConfigPath: String {
+    nonisolated private var codexConfigPath: String {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".codex/config.toml").path
     }
 
-    private var workBuddySettingsURL: URL {
+    nonisolated private var workBuddySettingsURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".workbuddy/settings.json")
     }
 
     /// Kimi Code CLI 2.x 读 `~/.kimi-code/config.toml`；仅纯旧版 kimi-cli 回落 `~/.kimi/config.toml`。
-    private var kimiConfigPath: String {
+    nonisolated private var kimiConfigPath: String {
         KimiConfigPolicySync.productionConfigURL.path
     }
     private var kimiConfigDisplayPath: String { (kimiConfigPath as NSString).abbreviatingWithTildeInPath }
@@ -226,29 +229,51 @@ final class AgentManager: ObservableObject {
             UserDefaults.standard.set(BluetoothConnectionOwner.agentDaemon.rawValue, forKey: Self.bluetoothOwnerKey)
         }
         startConnectionHeartbeat()
-        refresh()
+        refreshServiceStatus()
     }
 
     // MARK: - 状态刷新
 
     func refresh() {
-        kimiUsesNativeCLI = KimiConfigPolicySync.productionLocation.layout == .nativeV2
-        isInstalled = FileManager.default.fileExists(atPath: plistPath)
-        isRunning = checkRunning()
-        claudeHooksInstalled = detectClaudeHooksInstalled()
-        cursorHooksInstalled = detectCursorHooksInstalled()
-        codexHooksInstalled = detectCodexHooksInstalled()
-        refreshCodexHookInstallationStatus()
-        kimiHooksInstalled = detectKimiHooksInstalled()
-        workBuddyHooksInstalled = detectWorkBuddyHooksInstalled()
-        copilotHooksInstalled = (try? copilotHooks().status()) == .configured
-        antigravityHooksInstalled = (try? antigravityHooks().isConfigured()) == true
-        openCodeHooksInstalled = (try? openCodeHooks().isConfigured()) == true
-        additionalStatusHooksInstalled = Set([StudioHookClient.cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub].filter {
-            (try? additionalStatusHook($0).configuration.isConfigured()) == true
-        })
-        hooksInstalled = StudioHookClient.allCases.contains { hasHookConfiguration($0) }
-        refreshBLEConnectionStatus(shouldQuery: isRunning && bluetoothConnectionOwner == .agentDaemon)
+        refreshServiceStatus()
+        applyHookDiscovery(discoverHooks())
+    }
+
+    private func refreshServiceStatus() {
+        let installed = FileManager.default.fileExists(atPath: plistPath)
+        let running = checkRunning()
+        if isInstalled != installed { isInstalled = installed }
+        if isRunning != running { isRunning = running }
+        refreshBLEConnectionStatus(shouldQuery: running && bluetoothConnectionOwner == .agentDaemon)
+    }
+
+    private struct HookDiscovery {
+        let configured: Set<StudioHookClient>
+        let codex: CodexHookInstallation.Status?
+    }
+
+    nonisolated private func discoverHooks() -> HookDiscovery {
+        let clients = StudioHookClient.allCases.filter { client in
+            switch client {
+            case .claude: return detectClaudeHooksInstalled()
+            case .cursor: return detectCursorHooksInstalled()
+            case .codex: return detectCodexHooksInstalled()
+            case .kimi: return detectKimiHooksInstalled()
+            case .workBuddy: return detectWorkBuddyHooksInstalled()
+            case .copilot: return (try? copilotHooks().status()) == .configured
+            case .antigravity: return (try? antigravityHooks().isConfigured()) == true
+            case .openCode: return (try? openCodeHooks().isConfigured()) == true
+            case .cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub:
+                return (try? additionalStatusHook(client).configuration.isConfigured()) == true
+            }
+        }
+        return HookDiscovery(configured: Set(clients), codex: readCodexHookStatus())
+    }
+
+    private func applyHookDiscovery(_ snapshot: HookDiscovery) {
+        hookRevision &+= 1
+        if configuredHooks != snapshot.configured { configuredHooks = snapshot.configured }
+        if codexHookInstallationStatus != snapshot.codex { codexHookInstallationStatus = snapshot.codex }
     }
 
     /// Only the cheap socket heartbeat repeats, not hook/config/launchd discovery.
@@ -508,29 +533,62 @@ final class AgentManager: ObservableObject {
         }
     }
 
+    private func handoffWork<T>(_ transition: UInt64, _ work: @escaping @Sendable () -> T) async -> T? {
+        guard ownershipTransitionGeneration == transition else { return nil }
+        let result = await handoffQueue.run(isCurrent: { self.ownershipTransitionGeneration == transition }, work)
+        return ownershipTransitionGeneration == transition ? result : nil
+    }
+
+    func connectForInspector(_ bleManager: AhaKeyBLEManager) {
+        guard bluetoothConnectionOwner == .ahaKeyStudio else { return }
+        if studioHandoffPending {
+            inspectorConnectRequested = true
+        } else if !bleManager.isConnected && !bleManager.isScanning {
+            bleManager.userInitiatedConnect()
+        }
+    }
+
     private func applyBluetoothOwner(_ owner: BluetoothConnectionOwner, bleManager: AhaKeyBLEManager, isLaunch: Bool) {
         agentFallbackBLEManager = nil
+        studioHandoffPending = false
+        inspectorConnectRequested = false
         ownershipTransitionGeneration &+= 1
         let transition = ownershipTransitionGeneration
+        if activeHandoff != nil { activeHandoff = nil }
         // 阶段 4：把 Agent 活性通道注入 BLEManager——共享文件 agent* 状态的过期判断以 socket status 心跳为准
         bleManager.agentBLEConnectedProvider = { [weak self] in self?.isAgentBLEConnected ?? false }
-        if isLaunch {
-            let granted = bleManager.bluetoothPermissionGranted
-            let authorization = granted && owner == .agentDaemon ? currentAgentBluetoothAuthorization() : .allowedAlways
-            if !AgentBluetoothLaunchPolicy.shouldStartAutomatically(owner: owner,
-                    applicationGranted: granted, agentAuthorization: authorization) {
-                if granted && owner == .agentDaemon {
-                    unloadAgentLaunchJobRemovingSocket()
-                    fallBackToAppForAgent(bleManager: bleManager)
+        if isLaunch && !bleManager.bluetoothPermissionGranted { return }
+        if isLaunch && owner == .agentDaemon {
+            let binary = agentBinaryPath
+            Task { @MainActor in
+                let authorization = await Task.detached(priority: .userInitiated) {
+                    Self.currentAgentBluetoothAuthorization(at: binary)
+                }.value
+                guard self.ownershipTransitionGeneration == transition, bleManager.bluetoothPermissionGranted else { return }
+                guard AgentBluetoothLaunchPolicy.shouldStartAutomatically(owner: owner,
+                        applicationGranted: true, agentAuthorization: authorization) else {
+                    guard await self.unloadForHandoff(transition) else { return }
+                    self.fallBackToAppForAgent(bleManager: bleManager)
+                    return
                 }
-                return
+                self.continueBluetoothHandoff(owner, transition: transition, bleManager: bleManager, isLaunch: true)
             }
+            return
         }
+        continueBluetoothHandoff(owner, transition: transition, bleManager: bleManager, isLaunch: isLaunch)
+    }
+
+    private func continueBluetoothHandoff(_ owner: BluetoothConnectionOwner, transition: UInt64,
+                                          bleManager: AhaKeyBLEManager, isLaunch: Bool) {
         switch owner {
         case .ahaKeyStudio:
-            bleManager.setSuppressedForAgentOwningKeyboard(false)
-            unloadAgentLaunchJobRemovingSocket()
+            prepareForAgentUnload()
+            studioHandoffPending = true
             Task { @MainActor in
+                guard await self.unloadForHandoff(transition) else { return }
+                self.studioHandoffPending = false
+                bleManager.setSuppressedForAgentOwningKeyboard(false)
+                if self.inspectorConnectRequested { self.connectForInspector(bleManager) }
                 try? await Task.sleep(nanoseconds: UInt64(isLaunch ? 700 : 600) * 1_000_000)
                 guard self.ownershipTransitionGeneration == transition,
                       self.bluetoothConnectionOwner == .ahaKeyStudio else { return }
@@ -561,19 +619,23 @@ final class AgentManager: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(isLaunch ? 500 : 550) * 1_000_000)
                 guard self.ownershipTransitionGeneration == transition else { return }
                 guard self.bluetoothConnectionOwner == .agentDaemon else { return }
-                if self.checkAgentSystemDisabled() {
-                    self.fallBackToAppForAgent(bleManager: bleManager,
-                        alert: isLaunch ? nil : self.agentSystemDisabledMessage)
-                    self.refresh()
-                    return
+                self.activeHandoff = transition
+                do {
+                    defer { if self.activeHandoff == transition { self.activeHandoff = nil } }
+                    guard let disabled = await self.checkDisabledForHandoff(transition) else { return }
+                    if disabled {
+                        self.fallBackToAppForAgent(bleManager: bleManager,
+                            alert: isLaunch ? nil : self.agentSystemDisabledMessage)
+                        self.refreshServiceStatus()
+                        return
+                    }
+                    guard await self.startForHandoff(transition) != nil else {
+                        guard self.ownershipTransitionGeneration == transition else { return }
+                        self.fallBackToAppForAgent(bleManager: bleManager)
+                        return
+                    }
                 }
-                guard self.prepareLaunchAgentForStart() else {
-                    self.fallBackToAppForAgent(bleManager: bleManager)
-                    return
-                }
-                _ = runLaunchctlQuiet(["load", plistPath])
-                _ = runLaunchctlQuiet(["start", label])
-                self.refresh()
+                self.refreshServiceStatus()
 
                 // plist 存在 ≠ agent 真能跑：路径失效 / 崩溃时 launchctl start 不会报错，但 socket
                 // 永远不出现，键盘会卡在「Agent 占用中」无人连接。等 socket 出现，超时仍无则回退
@@ -584,23 +646,27 @@ final class AgentManager: ObservableObject {
                     try? await Task.sleep(nanoseconds: 250 * 1_000_000)
                     guard self.ownershipTransitionGeneration == transition,
                           self.bluetoothConnectionOwner == .agentDaemon else { return }
-                    if Self.agentSocketAlive(socketPath: socketPath) { agentUp = true; break }
+                    let alive = await Task.detached(priority: .utility) { Self.agentSocketAlive(socketPath: socketPath) }.value
+                    guard self.ownershipTransitionGeneration == transition else { return }
+                    if alive { agentUp = true; break }
                 }
                 if !agentUp {
                     log.info("Agent 已安装但未能启动（socket 未出现），临时回退由 App 直连键盘")
                     self.fallBackToAppForAgent(bleManager: bleManager, alert: isLaunch ? nil : "Agent 已安装但未能启动，已临时由 App 直接连接键盘。请在「更多 → 设备信息 · Agent」里检查或重新安装 Agent。")
-                    self.refresh()
                 }
+                self.refreshServiceStatus()
             }
         }
-        if !isLaunch {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) { [weak self] in
-                self?.refresh()
-            }
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                self?.refresh()
-            }
+        // A handoff may be superseded by another short lease. Discover external
+        // configuration once after it settles, never on the BLE critical path.
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(isLaunch ? 1200 : 1100))
+            guard let self, self.ownershipTransitionGeneration == transition else { return }
+            self.refreshServiceStatus()
+            let revision = self.hookRevision
+            let snapshot = await Task.detached(priority: .utility) { self.discoverHooks() }.value
+            guard self.ownershipTransitionGeneration == transition, self.hookRevision == revision else { return }
+            self.applyHookDiscovery(snapshot)
         }
     }
 
@@ -613,18 +679,39 @@ final class AgentManager: ObservableObject {
     private func unloadAgentLaunchJobRemovingSocket() {
         prepareForAgentUnload()
         revocationFeedbackTask?.cancel()
+        publishRevocation(Self.unload(plistPath: plistPath, socketPath: socketPath))
+    }
+
+    private func unloadForHandoff(_ transition: UInt64) async -> Bool {
+        guard ownershipTransitionGeneration == transition else { return false }
+        let ownsProgress = activeHandoff == nil
+        if ownsProgress { activeHandoff = transition }
+        defer { if ownsProgress && activeHandoff == transition { activeHandoff = nil } }
+        prepareForAgentUnload()
+        revocationFeedbackTask?.cancel()
+        let plist = plistPath, socket = socketPath
+        guard let revocation = await handoffWork(transition, { Self.unload(plistPath: plist, socketPath: socket) }) else {
+            return false
+        }
+        publishRevocation(revocation)
+        return true
+    }
+
+    nonisolated private static func unload(plistPath: String, socketPath: String) -> ApprovalAutomationControl.RevocationOutcome {
         let revocation = ApprovalAutomationControl.beginRevocation()
+        if FileManager.default.fileExists(atPath: plistPath) {
+            _ = runLaunchctlDetailed(["unload", plistPath])
+        }
+        removeStaleSocketIfNeeded(socketPath)
+        return revocation
+    }
+
+    private func publishRevocation(_ revocation: ApprovalAutomationControl.RevocationOutcome) {
         if revocation == .failed {
             agentUserAlert = "自动批准策略撤销未完全确认，请核对 Codex/Kimi 配置；已打开的 CLI 会话需重新加载或重开。"
         } else if revocation == .recovering {
             monitorRevocationFeedback(revocation, message: "自动批准策略撤销未完全确认，请核对 Codex/Kimi 配置；已打开的 CLI 会话需重新加载或重开。")
         }
-        guard FileManager.default.fileExists(atPath: plistPath) else {
-            removeStaleSocketIfNeeded()
-            return
-        }
-        _ = runLaunchctlQuiet(["unload", plistPath])
-        removeStaleSocketIfNeeded()
     }
 
     /// An Inspector lease can return to Agent before recovery feedback is ready.
@@ -645,13 +732,13 @@ final class AgentManager: ObservableObject {
 
     /// 只删除没有进程监听的残留 socket；仍有 Agent 在监听（如手动启动的实例）时不能删，
     /// 否则该 Agent 进程存活却再也连不上（AHK-015）。
-    private func removeStaleSocketIfNeeded() {
+    nonisolated private static func removeStaleSocketIfNeeded(_ socketPath: String) {
         guard FileManager.default.fileExists(atPath: socketPath),
               !Self.agentSocketAlive(socketPath: socketPath) else { return }
         try? FileManager.default.removeItem(atPath: socketPath)
     }
 
-    private func detectClaudeHooksInstalled() -> Bool {
+    nonisolated private func detectClaudeHooksInstalled() -> Bool {
         guard let settings = loadClaudeSettings(),
               let hooks = settings["hooks"] as? [String: Any] else { return false }
         for (_, value) in hooks {
@@ -666,7 +753,7 @@ final class AgentManager: ObservableObject {
         return false
     }
 
-    private func detectCursorHooksInstalled() -> Bool {
+    nonisolated private func detectCursorHooksInstalled() -> Bool {
         guard let settings = loadCursorSettings(),
               let hooks = settings["hooks"] as? [String: Any] else { return false }
         for (_, value) in hooks {
@@ -678,7 +765,7 @@ final class AgentManager: ObservableObject {
         return false
     }
 
-    private func detectWorkBuddyHooksInstalled() -> Bool {
+    nonisolated private func detectWorkBuddyHooksInstalled() -> Bool {
         guard let data = try? Data(contentsOf: workBuddySettingsURL),
               let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let hooks = settings["hooks"] as? [String: Any] else { return false }
@@ -691,19 +778,19 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func detectCodexHooksInstalled() -> Bool {
+    nonisolated private func detectCodexHooksInstalled() -> Bool {
         guard let text = try? String(contentsOfFile: codexConfigPath, encoding: .utf8) else {
             return false
         }
         // AhaKey 写入的 BEGIN/END 块即可判定（不依赖文件中是否仍能匹配到 ahakeyconfig-agent 字面量，避免因路径别名/重装 App 路径变化导致误判未装）
-        if text.contains(codexHookBlockStart), text.contains(codexHookBlockEnd) {
+        if text.contains(CodexHookTrust.blockStart), text.contains(CodexHookTrust.blockEnd) {
             return true
         }
         return isAhakeyHookCommand(text)
             && (text.contains("hook Codex") || text.contains("CodexPermissionRequest"))
     }
 
-    private func detectKimiHooksInstalled() -> Bool {
+    nonisolated private func detectKimiHooksInstalled() -> Bool {
         guard let text = try? String(contentsOfFile: kimiConfigPath, encoding: .utf8) else {
             return false
         }
@@ -711,11 +798,11 @@ final class AgentManager: ObservableObject {
         return KimiHooksConfiguration.containsManagedHook(in: text)
     }
 
-    private func isAhakeyHookCommand(_ command: String) -> Bool {
+    nonisolated private func isAhakeyHookCommand(_ command: String) -> Bool {
         command.contains("ahakeyconfig-agent") || command.contains("ahakey-state")
     }
 
-    func refreshCodexHookInstallationStatus() {
+    nonisolated private func readCodexHookStatus() -> CodexHookInstallation.Status? {
         let fingerprint: String?
         if let config = try? String(contentsOfFile: codexConfigPath, encoding: .utf8),
            (try? CodexHookTrust.enablingHooksFeature(in: config)) == config {
@@ -723,17 +810,39 @@ final class AgentManager: ObservableObject {
         } else {
             fingerprint = nil
         }
-        let next = hookInstallation.status(configuration: fingerprint)
-        if codexHookInstallationStatus != next { codexHookInstallationStatus = next }
+        return hookInstallation.status(configuration: fingerprint)
     }
 
-    func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
+    /// Run the executable comparison and bounded child-process self-check once
+    /// at launch. Opening another window must not block the first frame on it.
+    func prepareHooksAtLaunch() {
+        guard !didPrepareHooks else { return }
+        didPrepareHooks = true
+        preparingHooks = true
+        let source = URL(fileURLWithPath: agentBinaryPath)
+        Task { @MainActor in
+            defer { self.preparingHooks = false }
+            let result = await Task.detached(priority: .utility) { [self] in
+                let outcome = Result { try self.installCheckedEntry(source: source) }
+                return (outcome, self.discoverHooks())
+            }.value
+            if case .failure(let error) = result.0 {
+                self.agentUserAlert = String(format: NSLocalizedString("Hook 安装未继续。%@", comment: ""), error.localizedDescription)
+            }
+            self.applyHookDiscovery(result.1)
+        }
+    }
+
+    nonisolated private func installCheckedEntry(source: URL) throws -> CodexHookInstallation.EntryIdentity {
+        let entry = try StudioHookEntryInstaller.prepare(source: source, destination: hookInstallation.entryURL)
+        try hookInstallation.confirmEntryUpgrade(entry)
+        try StatusHookReceipts().confirmEntryUpgrade(entry)
+        return entry
+    }
+
+    private func prepareHookEntry() -> CodexHookInstallation.EntryIdentity? {
         do {
-            let entry = try StudioHookEntryInstaller.prepare(source: URL(fileURLWithPath: agentBinaryPath),
-                                                              destination: hookInstallation.entryURL)
-            try hookInstallation.confirmEntryUpgrade(entry)
-            try StatusHookReceipts().confirmEntryUpgrade(entry)
-            return entry
+            return try installCheckedEntry(source: URL(fileURLWithPath: agentBinaryPath))
         } catch {
             agentUserAlert = String(format: NSLocalizedString("Hook 安装未继续。%@", comment: ""), error.localizedDescription)
             return nil
@@ -823,7 +932,8 @@ final class AgentManager: ObservableObject {
         return "\(agentBinaryPath)|\(build)|\(size)|\(Int64(mtime))"
     }
 
-    private func prepareLaunchAgentForStart() -> Bool {
+    private func startForHandoff(_ transition: UInt64) async -> (LaunchctlResult, LaunchctlResult)? {
+        guard ownershipTransitionGeneration == transition, bluetoothConnectionOwner == .agentDaemon else { return nil }
         let expected = [agentBinaryPath, "--socket", socketPath]
         let plistChanged = LaunchAgentConfiguration.needsRewrite(
             plistURL: URL(fileURLWithPath: plistPath), expectedArguments: expected
@@ -834,19 +944,24 @@ final class AgentManager: ObservableObject {
 
         if plistChanged || binaryUpdated {
             // An already-loaded job keeps its previous binary/arguments until it is unloaded.
-            unloadAgentLaunchJobRemovingSocket()
-            if plistChanged, !writeLaunchAgentPlist() { return false }
+            guard await unloadForHandoff(transition) else { return nil }
+            if plistChanged, !writeLaunchAgentPlist() { return nil }
             if let currentFingerprint {
                 UserDefaults.standard.set(currentFingerprint, forKey: Self.lastStartedAgentFingerprintKey)
             }
         }
-        return ApprovalAutomationControl.resume()
+        guard await handoffWork(transition, { ApprovalAutomationControl.resume() }) == true else { return nil }
+        let path = plistPath, label = self.label
+        guard let load = await handoffWork(transition, { Self.runLaunchctlDetailed(["load", path]) }),
+              let start = await handoffWork(transition, { Self.runLaunchctlDetailed(["start", label]) }) else { return nil }
+        return (load, start)
     }
 
     func install() {
+        guard !isAgentOperationInProgress, !preparingHooks else { return }
         agentUserAlert = nil
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
+        manualOperationInProgress = true
+        defer { manualOperationInProgress = false }
 
         guard isAgentBinaryPresentInBundle else {
             agentUserAlert = NSLocalizedString("应用包内没有可执行的 ahakeyconfig-agent（路径：…/Contents/MacOS/ahakeyconfig-agent）。请确认发版脚本已把该二进制一并打进 .app；仅有主程序时无法安装守护进程。", comment: "")
@@ -864,7 +979,7 @@ final class AgentManager: ObservableObject {
             guard ApprovalAutomationControl.resume() else {
                 agentUserAlert = "无法启用审批管理，请检查应用支持目录权限。"; return
             }
-            let load = runLaunchctlDetailed(["load", plistPath])
+            let load = Self.runLaunchctlDetailed(["load", plistPath])
             if !load.ok && !isBenignLaunchctlLoadMessage(load.mergedOutput) {
                 loadFailed = true
                 log.error("launchctl load failed: \(load.mergedOutput)")
@@ -906,7 +1021,7 @@ final class AgentManager: ObservableObject {
         for client in [StudioHookClient.cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub] { _ = updateAdditionalStatusHook(client, install: false) }
 
         // 4. 清理 socket
-        removeStaleSocketIfNeeded()
+        Self.removeStaleSocketIfNeeded(socketPath)
 
         bluetoothConnectionOwner = .ahaKeyStudio
         UserDefaults.standard.set(BluetoothConnectionOwner.ahaKeyStudio.rawValue, forKey: Self.bluetoothOwnerKey)
@@ -918,26 +1033,28 @@ final class AgentManager: ObservableObject {
 
     /// 启动 Agent 守护进程（先确保 Job 已 load，再 start；适合「已安装但未运行」）。
     func start() {
+        guard bluetoothConnectionOwner == .agentDaemon, !isAgentOperationInProgress else { return }
         guard isInstalled else {
             agentUserAlert = "请先在设备信息中设置后台联动。"
             return
         }
-        if checkAgentSystemDisabled() {
-            agentUserAlert = agentSystemDisabledMessage
-            return
-        }
-        if bluetoothConnectionOwner == .agentDaemon, let bleManager = agentFallbackBLEManager {
-            applyBluetoothOwner(.agentDaemon, bleManager: bleManager, isLaunch: false)
-            return
-        }
-        guard prepareLaunchAgentForStart() else { return }
-        isAgentOperationInProgress = true
-        let loadRes = runLaunchctlDetailed(["load", plistPath])
-        let startRes = runLaunchctlDetailed(["start", label])
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.25) { [weak self] in
-            guard let self else { return }
-            self.isAgentOperationInProgress = false
-            self.refresh()
+        let transition = ownershipTransitionGeneration
+        manualOperationInProgress = true
+        Task { @MainActor in
+            defer { self.manualOperationInProgress = false }
+            guard let disabled = await self.checkDisabledForHandoff(transition) else { return }
+            if disabled {
+                self.agentUserAlert = self.agentSystemDisabledMessage
+                return
+            }
+            if let bleManager = self.agentFallbackBLEManager {
+                self.applyBluetoothOwner(.agentDaemon, bleManager: bleManager, isLaunch: false)
+                return
+            }
+            guard let (loadRes, startRes) = await self.startForHandoff(transition) else { return }
+            try? await Task.sleep(for: .milliseconds(1250))
+            guard self.ownershipTransitionGeneration == transition else { return }
+            self.refreshServiceStatus()
             if !self.isRunning {
                 var m = NSLocalizedString("已执行 launchctl load / start，但尚未检测到 Agent 在运行（未出现 /tmp/ahakey.sock）。\n\n", comment: "")
                 if !loadRes.ok && !isBenignLaunchctlLoadMessage(loadRes.mergedOutput) {
@@ -1227,7 +1344,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func loadClaudeSettings() -> [String: Any]? {
+    nonisolated private func loadClaudeSettings() -> [String: Any]? {
         guard let data = FileManager.default.contents(atPath: claudeSettingsPath),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -1248,8 +1365,6 @@ final class AgentManager: ObservableObject {
 
     // MARK: - Cursor hooks
 
-    private let codexHookBlockStart = CodexHookTrust.blockStart
-    private let codexHookBlockEnd = CodexHookTrust.blockEnd
     private let kimiHookBlockStart = KimiHooksConfiguration.blockStart
     private let kimiHookBlockEnd = KimiHooksConfiguration.blockEnd
 
@@ -1294,22 +1409,24 @@ final class AgentManager: ObservableObject {
     }
 
     func hasHookConfiguration(_ client: StudioHookClient) -> Bool {
-        switch client {
-        case .claude: return claudeHooksInstalled
-        case .cursor: return cursorHooksInstalled
-        case .codex: return codexHooksInstalled
-        case .kimi: return kimiHooksInstalled
-        case .workBuddy: return workBuddyHooksInstalled
-        case .copilot: return copilotHooksInstalled
-        case .antigravity: return antigravityHooksInstalled
-        case .openCode: return openCodeHooksInstalled
-        case .cline, .pi, .openClaw, .deepSeekHarness, .orca, .t3Code, .lobeHub: return additionalStatusHooksInstalled.contains(client)
-        }
+        configuredHooks.contains(client)
     }
 
-    func hookVerification(_ client: StudioHookClient) -> HookVerification? {
-        guard hasHookConfiguration(client) else { return nil }
-        if client == .codex, let status = codexHookInstallationStatus {
+    func verifyHooks(_ clients: [StudioHookClient]) async -> [StudioHookClient: HookVerification]? {
+        let revision = hookRevision
+        let configured = configuredHooks.intersection(clients)
+        let (codex, checks) = await Task.detached(priority: .utility) { [self] in
+            let codex = configured.contains(.codex) ? readCodexHookStatus() : nil
+            let checks = Dictionary(uniqueKeysWithValues: configured.map { ($0, hookVerification($0, codex: codex)) })
+            return (codex, checks)
+        }.value
+        guard !Task.isCancelled, revision == hookRevision else { return nil }
+        if configured.contains(.codex), codexHookInstallationStatus != codex { codexHookInstallationStatus = codex }
+        return checks
+    }
+
+    nonisolated private func hookVerification(_ client: StudioHookClient, codex: CodexHookInstallation.Status?) -> HookVerification {
+        if client == .codex, let status = codex {
             return .init(configurationChecked: status.configurationWritten, entryChecked: status.entryChecked,
                          eventReceived: status.eventReceived, hosts: status.hosts)
         }
@@ -1350,14 +1467,14 @@ final class AgentManager: ObservableObject {
     func installHook(_ client: StudioHookClient) { installHooks([client]) }
 
     private func installHooks(_ clients: [StudioHookClient]) {
-        guard !isAgentOperationInProgress else { return }
+        guard !isAgentOperationInProgress, !preparingHooks else { return }
         guard isAgentBinaryPresentInBundle else {
             agentUserAlert = NSLocalizedString("应用包缺少 Agent，请重新安装完整的 AhaKey Studio。", comment: "")
             recordHookOperation("安装", clients: clients, completed: false)
             return
         }
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
+        manualOperationInProgress = true
+        defer { manualOperationInProgress = false }
         agentUserAlert = nil
         guard let entry = prepareHookEntry() else {
             recordHookOperation("安装", clients: clients, completed: false)
@@ -1384,9 +1501,9 @@ final class AgentManager: ObservableObject {
     }
 
     private func removeHooks(_ clients: [StudioHookClient]) {
-        guard !isAgentOperationInProgress else { return }
-        isAgentOperationInProgress = true
-        defer { isAgentOperationInProgress = false }
+        guard !isAgentOperationInProgress, !preparingHooks else { return }
+        manualOperationInProgress = true
+        defer { manualOperationInProgress = false }
         var messages: [String] = []
         var encounteredError = false
         for client in clients {
@@ -1435,13 +1552,13 @@ final class AgentManager: ObservableObject {
             .joined(separator: "\n")
     }
 
-    private func copilotHooks() throws -> CopilotStatusHooks {
+    nonisolated private func copilotHooks() throws -> CopilotStatusHooks {
         try CopilotStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
                                copilotHome: ProcessInfo.processInfo.environment["COPILOT_HOME"].flatMap { $0.isEmpty ? nil : $0 },
                                entryPath: hookInstallation.entryURL.path)
     }
 
-    private func statusHookReceiptTarget(_ client: StudioHookClient) -> (StatusHookReceipts.Client, [URL])? {
+    nonisolated private func statusHookReceiptTarget(_ client: StudioHookClient) -> (StatusHookReceipts.Client, [URL])? {
         switch client {
         case .claude: return (.claude, [URL(fileURLWithPath: claudeSettingsPath)])
         case .cursor: return (.cursor, [URL(fileURLWithPath: cursorHooksPath)])
@@ -1466,7 +1583,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func additionalStatusHook(_ client: StudioHookClient) throws
+    nonisolated private func additionalStatusHook(_ client: StudioHookClient) throws
         -> (client: StatusHookReceipts.Client, configuration: any LocalStatusHookConfiguration) {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let executable = hookInstallation.entryURL.path
@@ -1529,7 +1646,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func antigravityHooks() throws -> AntigravityStatusHooks {
+    nonisolated private func antigravityHooks() throws -> AntigravityStatusHooks {
         try AntigravityStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
                                   entryPath: hookInstallation.entryURL.path)
     }
@@ -1551,7 +1668,7 @@ final class AgentManager: ObservableObject {
         }
     }
 
-    private func openCodeHooks() throws -> OpenCodeStatusHooks {
+    nonisolated private func openCodeHooks() throws -> OpenCodeStatusHooks {
         try OpenCodeStatusHooks(home: FileManager.default.homeDirectoryForCurrentUser,
                                configHome: ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 },
                                entryPath: hookInstallation.entryURL.path)
@@ -1694,7 +1811,7 @@ final class AgentManager: ObservableObject {
         } catch {
             return "Codex Hooks：配置已写入，但无法保存安装验证记录。\n\(error.localizedDescription)"
         }
-        refreshCodexHookInstallationStatus()
+        codexHookInstallationStatus = readCodexHookStatus()
         let status = codexHookInstallationStatus
         var notes = [NSLocalizedString("Codex Hook · 配置已写入", comment: ""),
                      status?.eventReceived == true
@@ -2204,7 +2321,7 @@ final class AgentManager: ObservableObject {
         return String(format: NSLocalizedString("已从用户级 Cursor Hooks 中移除 AhaKey 相关条目（共 %d 条子命令）。\n\n文件：%@\n\n若某仓库仍有**项目级** `.cursor/hooks.json` 且其中含有本工具，其优先级可能更高，需在该项目内同步删除或合并。", comment: ""), removedCount, path)
     }
 
-    private func loadCursorSettings() -> [String: Any]? {
+    nonisolated private func loadCursorSettings() -> [String: Any]? {
         guard let data = FileManager.default.contents(atPath: cursorHooksPath),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
@@ -2229,11 +2346,14 @@ final class AgentManager: ObservableObject {
         NSLocalizedString("后台服务已被系统停用。请在「切换方式」中重新选择「后台联动」。", comment: "")
     }
 
-    private func checkAgentSystemDisabled() -> Bool {
-        let result = runLaunchctlDetailed(["print-disabled", "gui/\(getuid())"])
-        agentIsSystemDisabled = LaunchAgentConfiguration.systemDisabledOverride(
+    private func checkDisabledForHandoff(_ transition: UInt64) async -> Bool? {
+        guard let result = await handoffWork(transition, {
+            Self.runLaunchctlDetailed(["print-disabled", "gui/\(getuid())"])
+        }) else { return nil }
+        let disabled = LaunchAgentConfiguration.systemDisabledOverride(
             in: result.mergedOutput, commandSucceeded: result.ok, label: label) == true
-        return agentIsSystemDisabled
+        if agentIsSystemDisabled != disabled { agentIsSystemDisabled = disabled }
+        return disabled
     }
 
     /// Only an explicit user action clears a system-disabled override. Neither
@@ -2241,18 +2361,26 @@ final class AgentManager: ObservableObject {
     func enableAgentAndRetry(bleManager: AhaKeyBLEManager) {
         guard isInstalled, bluetoothConnectionOwner == .agentDaemon,
               !isAgentOperationInProgress else { return }
-        let result = runLaunchctlDetailed(["enable", "gui/\(getuid())/\(label)"])
-        guard result.ok else {
-            agentUserAlert = NSLocalizedString("无法启用后台服务，请检查系统后台运行设置后重试。", comment: "")
-            return
+        let transition = ownershipTransitionGeneration, label = self.label
+        manualOperationInProgress = true
+        Task { @MainActor in
+            defer { self.manualOperationInProgress = false }
+            guard let result = await self.handoffWork(transition, {
+                Self.runLaunchctlDetailed(["enable", "gui/\(getuid())/\(label)"])
+            }) else { return }
+            guard result.ok else {
+                self.agentUserAlert = NSLocalizedString("无法启用后台服务，请检查系统后台运行设置后重试。", comment: "")
+                return
+            }
+            guard let disabled = await self.checkDisabledForHandoff(transition) else { return }
+            guard !disabled else {
+                self.agentUserAlert = self.agentSystemDisabledMessage
+                return
+            }
+            self.agentUserAlert = nil
+            // Retry even if Agent is still the requested owner of an App fallback.
+            self.applyBluetoothOwner(.agentDaemon, bleManager: bleManager, isLaunch: false)
         }
-        guard !checkAgentSystemDisabled() else {
-            agentUserAlert = agentSystemDisabledMessage
-            return
-        }
-        agentUserAlert = nil
-        // Retry even if Agent is still the requested owner of an App fallback.
-        applyBluetoothOwner(.agentDaemon, bleManager: bleManager, isLaunch: false)
     }
 
     private struct LaunchctlResult {
@@ -2260,7 +2388,7 @@ final class AgentManager: ObservableObject {
         let mergedOutput: String
     }
 
-    private func runLaunchctlDetailed(_ args: [String]) -> LaunchctlResult {
+    nonisolated private static func runLaunchctlDetailed(_ args: [String]) -> LaunchctlResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/launchctl")
         process.arguments = args
@@ -2269,8 +2397,9 @@ final class AgentManager: ObservableObject {
         process.standardError = pipe
         do {
             try process.run()
-            process.waitUntilExit()
+            // Drain while launchctl is running: print-disabled can fill the pipe.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
             let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return LaunchctlResult(ok: process.terminationStatus == 0, mergedOutput: text)
         } catch {
@@ -2288,8 +2417,4 @@ final class AgentManager: ObservableObject {
         return false
     }
 
-    @discardableResult
-    private func runLaunchctlQuiet(_ args: [String]) -> Bool {
-        runLaunchctlDetailed(args).ok
-    }
 }
