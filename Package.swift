@@ -18,6 +18,11 @@ let package = Package(
     ],
     targets: [
         .target(
+            name: "AhaKeyAudioTapGuard",
+            path: "ahakeyconfig-mac/Sources/AhaKeyAudioTapGuard",
+            publicHeadersPath: "include"
+        ),
+        .target(
             name: "AhaKeyPluginKit",
             path: "ahakeyconfig-mac/Sources/AhaKeyPluginKit"
         ),
@@ -34,12 +39,13 @@ let package = Package(
         .executableTarget(
             name: "AhaKeyConfig",
             dependencies: [
+                "AhaKeyAudioTapGuard",
                 "AhaKeyPluginKit",
                 "AhaKeyConfigShared",
                 .product(name: "VibeBar", package: "VibeBar"),
             ],
             path: "ahakeyconfig-mac/Sources",
-            exclude: ["Shared", "Agent", "ReleaseTools", "AhaKeyPlugin", "AhaKeyPluginKit", "AhaKeyPluginShowcase"],
+            exclude: ["Shared", "Agent", "ReleaseTools", "AhaKeyPlugin", "AhaKeyPluginKit", "AhaKeyPluginShowcase", "AhaKeyAudioTapGuard"],
             // 与 scripts/build.sh 中 Info.plist 一致。嵌入 __info_plist 段后 TCC 可识别。
             // Debug 使用单独 plist：系统在「隐私与安全性」列表中显示为「AhaKey Studio（调试）」，与正式包区分。
             linkerSettings: [
