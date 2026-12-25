@@ -24,6 +24,11 @@ if [[ -f "$SCRIPT_DIR/build.local.env" ]]; then
   source "$SCRIPT_DIR/build.local.env"
 fi
 
+if [[ "${SKIP_BUILD:-0}" == "1" ]]; then
+  echo "Formal firmware releases must rebuild the App; SKIP_BUILD=1 is not allowed." >&2
+  exit 1
+fi
+
 NOTARY_PROFILE="${NOTARY_PROFILE:-AhaKeyNotary}"
 NOTARY_KEYCHAIN="${NOTARY_KEYCHAIN:-}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
@@ -62,6 +67,7 @@ if ! xcrun notarytool history "${NOTARY_AUTH_ARGS[@]}" >/dev/null 2>&1; then
 fi
 
 RELEASE_DISTRIBUTION=1 \
+REQUIRE_FIRMWARE_CATALOG=1 \
 SIGNING_IDENTITY="$SIGNING_IDENTITY" \
 SIGNING_IDENTITY_HINT="$SIGNING_IDENTITY_HINT" \
 NOTARY_PROFILE="$NOTARY_PROFILE" \

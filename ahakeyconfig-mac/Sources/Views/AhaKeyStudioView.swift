@@ -197,7 +197,10 @@ struct AhaKeyStudioView: View {
         .onChange(of: deviceThemeModel.selected) { theme in
             if let theme { screenPreview.send(.theme(theme)) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in lightWindowActive = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            lightWindowActive = true
+            Task { await firmwareUpdate.check(catalogKey: bleManager.firmwareCatalogKeyForDisplay) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in lightWindowActive = false }
         .task(id: scenePhase == .active && lightWindowActive) {
             let observation = taskLightMonitor.beginObservation()

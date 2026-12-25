@@ -6,6 +6,8 @@
 	<string>labs.aha.ahakeyconfig</string>
 	<key>CFBundleDisplayName</key>
 	<string>AhaKey Studio（调试）</string>
+	<key>AhaKeyFirmwareCatalogURL</key>
+	<string>https://github.com/AhakeyAI/desktop/releases/download/firmware-catalog/FirmwareCatalog.json</string>
 	<key>CFBundleName</key>
 	<string>AhaKey Studio（调试）</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

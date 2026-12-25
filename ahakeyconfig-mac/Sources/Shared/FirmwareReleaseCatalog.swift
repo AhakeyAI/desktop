@@ -54,17 +54,19 @@ public struct FirmwareReleaseCatalog: Codable, Equatable, Sendable {
         public let visibility: Visibility
         public let channel: Channel
         public let releaseOrder: Int
+        public let automaticUpdate: Bool?
         public let recommended: Bool
         public let recoverySafe: Bool
         public let limitations: [String]
         public let artifact: Artifact?
         public init(key: String, displayName: String, hardware: String, protocolProfile: String,
             capabilities: Set<Capability>, minimumDesktop: String, desktopVariants: Set<String>,
-            visibility: Visibility, channel: Channel, releaseOrder: Int, recommended: Bool = false,
-            recoverySafe: Bool = false, limitations: [String] = [], artifact: Artifact? = nil) {
+            visibility: Visibility, channel: Channel, releaseOrder: Int, automaticUpdate: Bool? = nil,
+            recommended: Bool = false, recoverySafe: Bool = false, limitations: [String] = [], artifact: Artifact? = nil) {
             self.key = key; self.displayName = displayName; self.hardware = hardware; self.protocolProfile = protocolProfile
             self.capabilities = capabilities; self.minimumDesktop = minimumDesktop; self.desktopVariants = desktopVariants
             self.visibility = visibility; self.channel = channel; self.releaseOrder = releaseOrder
+            self.automaticUpdate = automaticUpdate
             self.recommended = recommended; self.recoverySafe = recoverySafe; self.limitations = limitations; self.artifact = artifact
         }
     }

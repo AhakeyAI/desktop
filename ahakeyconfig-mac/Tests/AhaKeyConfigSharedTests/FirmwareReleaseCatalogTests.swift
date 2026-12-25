@@ -10,11 +10,20 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
     private func entry(_ revision: Int = 1, minimum: String = "0.2.0", channel: FirmwareReleaseCatalog.Channel = .stable,
         visibility: FirmwareReleaseCatalog.Visibility = .user, recommended: Bool = false, recovery: Bool = false,
         path: String = "Firmware/test.hex", hash: String = String(repeating: "a", count: 64),
-        capabilities: Set<FirmwareReleaseCatalog.Capability> = [.ordinaryKeys]) -> FirmwareReleaseCatalog.Entry {
+        capabilities: Set<FirmwareReleaseCatalog.Capability> = [.ordinaryKeys], automaticUpdate: Bool? = true) -> FirmwareReleaseCatalog.Entry {
         .init(key: "x1-c582-hw1-p1-1.0.0-r00\(revision)", displayName: "Test \(revision)", hardware: "x1-c582-hw1",
             protocolProfile: "p1", capabilities: capabilities, minimumDesktop: minimum, desktopVariants: ["legacy-macos"],
-            visibility: visibility, channel: channel, releaseOrder: revision, recommended: recommended, recoverySafe: recovery,
+            visibility: visibility, channel: channel, releaseOrder: revision, automaticUpdate: automaticUpdate,
+            recommended: recommended, recoverySafe: recovery,
             artifact: .init(filename: "test.hex", sha256: hash, byteCount: 20, bundledPath: path))
+    }
+    private func r014Entry(_ board: String, capabilities: Set<FirmwareReleaseCatalog.Capability>) -> FirmwareReleaseCatalog.Entry {
+        .init(key: "x1-c582-\(board)-p1-1.0.1-r014", displayName: "R014 \(board.uppercased())",
+            hardware: "x1-c582-\(board)", protocolProfile: "p1", capabilities: capabilities,
+            minimumDesktop: "0.2.5", desktopVariants: ["legacy-macos"], visibility: .user,
+            channel: .stable, releaseOrder: 14, automaticUpdate: true,
+            artifact: .init(filename: "\(board).hex", sha256: String(repeating: "a", count: 64),
+                byteCount: 20, bundledPath: "Firmware/\(board).hex"))
     }
     private func envelope(_ entries: [FirmwareReleaseCatalog.Entry], revision: Int = 2) throws -> Data {
         let payload = try JSONEncoder().encode(FirmwareReleaseCatalog(revision: revision, entries: entries))
@@ -39,6 +48,83 @@ final class FirmwareReleaseCatalogTests: XCTestCase {
         XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: nil, identity: .key(current.key), context: context))
         let otherHardware = FirmwareDesktopContext(version: FirmwareDesktopVersion("0.2.3")!, hardware: "x1-c582-hw2")
         XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: .key(current.key), context: otherHardware))
+    }
+
+    func testAutomaticUpdateMissingFalseAndWrongTypeAreNotDiscoveryPermissions() throws {
+        let current = entry(1)
+        let disabled = entry(2, automaticUpdate: false)
+        let legacyMissing = entry(3, automaticUpdate: nil)
+        let enabled = entry(4, automaticUpdate: true)
+        let catalog = try verified([current, disabled, legacyMissing, enabled])
+        XCTAssertEqual(FirmwareCandidateSelection.newerRelease(catalog: catalog, identity: .key(current.key), context: context)?.key, enabled.key)
+        let withoutEnabled = try verified([current, disabled, legacyMissing])
+        XCTAssertNil(FirmwareCandidateSelection.newerRelease(catalog: withoutEnabled, identity: .key(current.key), context: context))
+
+        let encoded = try JSONEncoder().encode(disabled)
+        XCTAssertNotNil(String(decoding: encoded, as: UTF8.self).range(of: "\"automaticUpdate\":false"))
+        let missing = try JSONEncoder().encode(legacyMissing)
+        XCTAssertNil(String(decoding: missing, as: UTF8.self).range(of: "automaticUpdate"))
+        XCTAssertNil(try JSONDecoder().decode(FirmwareReleaseCatalog.Entry.self, from: missing).automaticUpdate)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: missing) as? [String: Any])
+        object["automaticUpdate"] = "true"
+        XCTAssertThrowsError(try JSONDecoder().decode(FirmwareReleaseCatalog.Entry.self,
+            from: JSONSerialization.data(withJSONObject: object)))
+    }
+
+    func testExplicitlyDisabledReleaseCannotReceiveFallbackRecommendedBadge() throws {
+        let disabled = entry(2, automaticUpdate: false)
+        let disabledCandidate = try XCTUnwrap(FirmwareCandidateSelection.candidates(
+            catalog: verified([disabled]), identity: .legacy, context: context).first)
+        XCTAssertFalse(disabledCandidate.badges.contains(.recommended))
+        let legacy = entry(2, automaticUpdate: nil)
+        let legacyCandidate = try XCTUnwrap(FirmwareCandidateSelection.candidates(
+            catalog: verified([legacy]), identity: .legacy, context: context).first)
+        XCTAssertTrue(legacyCandidate.badges.contains(.recommended))
+    }
+
+    func testHW2LegacyAndOTAContextsRejectArbitraryKeys() {
+        for key in FirmwareCapabilityProfile.hw2CatalogKeys {
+            XCTAssertEqual(context.forConnectedDevice(catalogKey: key).hardware, "x1-c582-hw2")
+        }
+        XCTAssertEqual(context.forConnectedDevice(catalogKey: "x1-c582-hw2-p1-9.9.9-r999").hardware, "x1-c582-hw1")
+    }
+
+    func testFrozenSevenCapabilitiesHavePositiveAndNegativeGates() throws {
+        let all: Set<FirmwareReleaseCatalog.Capability> = [.ordinaryKeys, .voiceOnboarding, .sideSwitchBindings,
+            .standby, .ws3Display, .ws3Resources, .ws3Presentation]
+        let cases: [(FirmwareReleaseCatalog.Capability, Data, ConfigurationCommandPolicy.ConfirmedWrite)] = [
+            (.ordinaryKeys, Data([0xAA, 0xBB, 0x87, 0, 0, 0xCC, 0xDD]), .none),
+            (.voiceOnboarding, Data([0xAA, 0xBB, 0x96, 0xCC, 0xDD]), .none),
+            (.sideSwitchBindings, Data([0xAA, 0xBB, 0x97, 0xCC, 0xDD]), .none),
+            (.standby, Data([0xAA, 0xBB, 0x95, 0xCC, 0xDD]), .none),
+            (.ws3Display, Data([0xAA, 0xBB, 0x88, 0, 0xCC, 0xDD]), .none),
+            (.ws3Resources, Data([0xAA, 0xBB, 0x88, 2, 0, 0xCC, 0xDD]), .none),
+            (.ws3Presentation, Data([0xAA, 0xBB, 0x98, 0, 0xCC, 0xDD]), .ws3Presentation)
+        ]
+        let desktop = FirmwareDesktopContext(version: FirmwareDesktopVersion("0.2.5")!)
+        for board in ["hw1", "hw2"] {
+            let record = r014Entry(board, capabilities: all)
+            let deviceContext = desktop.forConnectedDevice(catalogKey: record.key)
+            let profile = FirmwareCapabilityProfile.probeResponse(probe(record.key), hasValidStatusReadback: true,
+                catalog: try verified([record]), context: deviceContext)
+            XCTAssertTrue(profile.isVerifiedProtocol)
+            for (capability, command, write) in cases {
+                XCTAssertTrue(ConfigurationCommandPolicy.permits(command, profile: profile, confirmedWrite: write,
+                    ws3DisplayReadbackVerified: true), "Declared gate failed: \(board) \(capability)")
+                let limited = r014Entry(board, capabilities: all.subtracting([capability]))
+                let limitedProfile = FirmwareCapabilityProfile.probeResponse(probe(limited.key), hasValidStatusReadback: true,
+                    catalog: try verified([limited]), context: deviceContext)
+                XCTAssertFalse(limitedProfile.supports(capability))
+                XCTAssertFalse(ConfigurationCommandPolicy.permits(command, profile: limitedProfile, confirmedWrite: write,
+                    ws3DisplayReadbackVerified: true), "Omitted capability opened gate: \(board) \(capability)")
+            }
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(
+                FirmwareReleaseCatalog(revision: 14, entries: [record]))) as? [String: Any])
+            var entries = try XCTUnwrap(object["entries"] as? [[String: Any]])
+            entries[0]["capabilities"] = ["ordinaryKeys", "unknownFutureCapability"]
+            object["entries"] = entries
+            XCTAssertThrowsError(try FirmwareReleaseCatalog.decode(JSONSerialization.data(withJSONObject: object)))
+        }
     }
 
     func testSignedCompatibleKeyHasOnlyItsDeclaredImplementedCapabilities() throws {

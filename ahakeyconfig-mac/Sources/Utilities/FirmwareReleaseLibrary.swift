@@ -96,6 +96,7 @@ final class FirmwareReleaseLibrary: ObservableObject {
             catalog = try await store.acceptRefresh(data).catalog
             message = NSLocalizedString("固件版本列表已更新。", comment: "")
         } catch { message = NSLocalizedString("版本列表更新失败，已保留原列表。", comment: "") }
+        catalog = await store.snapshot().catalog
         rebuild()
     }
     func prepare(_ candidate: FirmwareInstallCandidate) async throws -> URL {

@@ -20,7 +20,7 @@ public struct FirmwareDesktopContext: Equatable, Sendable {
     /// release selection. Catalog trust, protocol, version and channel checks
     /// still apply; an arbitrary HW2-looking key does not extend support.
     public func forConnectedDevice(catalogKey: String?) -> Self {
-        guard catalogKey == FirmwareCapabilityProfile.hw2FeatureSyncCatalogKey else { return self }
+        guard let catalogKey, FirmwareCapabilityProfile.hw2CatalogKeys.contains(catalogKey) else { return self }
         return Self(version: version, variant: variant, hardware: "x1-c582-hw2", allowedChannels: allowedChannels)
     }
 }
@@ -84,7 +84,8 @@ public enum FirmwareCandidateSelection {
               let current = catalog?.value.entries.first(where: { $0.key == key }),
               FirmwareCatalogDecision.evaluate(identity: identity, catalog: catalog, context: context).permitsAdvancedOperations else { return nil }
         return candidates(catalog: catalog, identity: identity, context: context)
-            .first { $0.canInstall && $0.entry.channel == .stable && $0.entry.releaseOrder > current.releaseOrder }?.entry
+            .first { $0.canInstall && $0.entry.channel == .stable && $0.entry.automaticUpdate == true &&
+                $0.entry.releaseOrder > current.releaseOrder }?.entry
     }
 
     /// A prepared file belongs to the complete candidate, not merely its key.
@@ -116,7 +117,8 @@ public enum FirmwareCandidateSelection {
             $0.releaseOrder == $1.releaseOrder ? $0.key < $1.key : $0.releaseOrder > $1.releaseOrder
         }
         let compatibleStable = entries.filter { $0.channel == .stable && FirmwareCatalogDecision.compatibility($0, context: context) == .ready }
-        let recommended = compatibleStable.first(where: \.recommended) ?? compatibleStable.first
+        let recommended = compatibleStable.first(where: \.recommended) ??
+            compatibleStable.first(where: { $0.automaticUpdate != false })
         let recovery = compatibleStable.first(where: \.recoverySafe)
         let current: String?
         if case .key(let key) = identity { current = key } else { current = nil }

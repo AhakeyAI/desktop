@@ -24,6 +24,8 @@ LAUNCH_AFTER_INSTALL="${LAUNCH_AFTER_INSTALL:-0}"
 SIGNING_IDENTITY="${SIGNING_IDENTITY:-}"
 SIGNING_IDENTITY_HINT="${SIGNING_IDENTITY_HINT:-}"
 REQUIRE_DEVELOPER_ID="${REQUIRE_DEVELOPER_ID:-0}"
+REQUIRE_FIRMWARE_CATALOG="${REQUIRE_FIRMWARE_CATALOG:-0}"
+FIRMWARE_CATALOG_URL="${FIRMWARE_CATALOG_URL:-https://github.com/AhakeyAI/desktop/releases/download/firmware-catalog/FirmwareCatalog.json}"
 DEST_APP="$INSTALL_DIR/$APP_BUNDLE_NAME.app"
 
 echo "📦 Building $APP_DISPLAY_NAME..."
@@ -94,6 +96,10 @@ if [[ -d "$APP_ROOT/Resources/DefaultOLED" ]]; then
   ditto "$APP_ROOT/Resources/DefaultOLED" "$APP_BUNDLE/Contents/Resources/DefaultOLED"
 fi
 ditto "$APP_ROOT/Resources/StatusHookIcons" "$APP_BUNDLE/Contents/Resources/StatusHookIcons"
+if [[ "$REQUIRE_FIRMWARE_CATALOG" == "1" ]]; then
+  test -s "$APP_ROOT/Resources/FirmwareFlasher/FirmwareCatalog.json"
+  test -s "$APP_ROOT/Resources/FirmwareFlasher/FirmwareCatalogTrust.json"
+fi
 if [[ -d "$APP_ROOT/Resources/FirmwareFlasher" ]]; then
   FLASHER_RESOURCES="$APP_BUNDLE/Contents/Resources/FirmwareFlasher"
   mkdir -p "$FLASHER_RESOURCES"
@@ -144,6 +150,8 @@ cat > "$INFO_PLIST" <<PLIST
   <string>${BUILD_NUMBER}</string>
   <key>AhaKeyGitCommit</key>
   <string>${GIT_COMMIT}</string>
+  <key>AhaKeyFirmwareCatalogURL</key>
+  <string>${FIRMWARE_CATALOG_URL}</string>
   <key>LSMinimumSystemVersion</key>
   <string>${MACOS_DEPLOYMENT_TARGET}</string>
   <key>NSBluetoothAlwaysUsageDescription</key>
