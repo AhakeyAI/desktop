@@ -82,7 +82,8 @@ struct ContentView: View {
             bluetoothPoweredOn: bleManager.bluetoothPoweredOn,
             bluetoothSetupState: bleManager.bluetoothSetupState,
             inputMonitoringGranted: voiceRelay.inputMonitoringGranted,
-            inputMonitoringNeedsConfirmation: voiceRelay.inputMonitoringNeedsConfirmation,
+            inputMonitoringStatus: voiceRelay.monitoringState.label,
+            accessibilityLimited: voiceRelay.accessibilityLimited,
             accessibilityGranted: voiceRelay.accessibilityGranted,
             microphoneGranted: nativeSpeech.microphoneGranted,
             speechRecognitionGranted: nativeSpeech.speechRecognitionGranted,
@@ -239,12 +240,12 @@ private func openFirstMissingOnboardingPermissionSettings(
         openOnboardingPermissionSettings(.bluetooth, bluetoothState: bluetoothState)
         return
     }
-    if !voiceRelay.inputMonitoringGranted {
-        openOnboardingPermissionSettings(.inputMonitoring)
-        return
-    }
     if !voiceRelay.accessibilityGranted {
         openOnboardingPermissionSettings(.accessibility)
+        return
+    }
+    if !voiceRelay.inputMonitoringGranted {
+        openOnboardingPermissionSettings(.inputMonitoring)
         return
     }
     if !nativeSpeech.microphoneGranted && MicrophonePermissionPolicy.currentStatus() != .notDetermined {

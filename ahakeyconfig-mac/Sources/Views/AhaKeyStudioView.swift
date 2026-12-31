@@ -1253,6 +1253,24 @@ struct AhaKeyStudioView: View {
 
     // MARK: - 权限诊断弹窗
 
+    private var voiceReadiness: VoicePermissionReadiness {
+        .resolve(restart: nativeSpeech.microphoneAuthorizationNeedsRestart ||
+                    nativeSpeech.speechAuthorizationNeedsRestart || voiceRelay.monitoringState == .needsRestart,
+                 speechReady: nativeSpeech.microphoneGranted && nativeSpeech.speechRecognitionGranted && nativeSpeech.dictationEnabled,
+                 keyboardAccess: voiceRelay.inputMonitoringGranted && voiceRelay.accessibilityGranted,
+                 listening: voiceRelay.isListening, hasRoute: voiceRelay.hasActiveTranscriptionRoute)
+    }
+
+    private var transcriptionHint: String {
+        if nativeSpeech.isRecording || nativeSpeech.isStartingRecording { return nativeSpeech.statusMessage }
+        switch voiceReadiness {
+        case .needsKeyboardAccess, .waitingForListener: return voiceRelay.statusMessage
+        case .needsRestart: return NSLocalizedString("系统设置中的权限已更改，重启 AhaKey Studio 后生效。", comment: "")
+        case .manualOnly: return NSLocalizedString("当前模式未使用 AhaType 语音键，可点击“开始录音”测试。", comment: "")
+        case .needsSpeech, .ready: return nativeSpeech.statusMessage
+        }
+    }
+
     private var diagnosticsSheet: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -1292,7 +1310,9 @@ struct AhaKeyStudioView: View {
                         Circle()
                             .fill(voiceRelay.isListening ? Color.green : Color.orange)
                             .frame(width: 8, height: 8)
-                        Text(voiceRelay.isListening ? NSLocalizedString("后台监听中", comment: "") : NSLocalizedString("等待系统权限", comment: ""))
+                        Text(voiceRelay.isListening ? NSLocalizedString("后台监听中", comment: "") :
+                             (voiceRelay.inputMonitoringGranted && voiceRelay.accessibilityGranted
+                                ? NSLocalizedString("语音键监听未启动", comment: "") : NSLocalizedString("等待语音键授权", comment: "")))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -1301,9 +1321,11 @@ struct AhaKeyStudioView: View {
                 GroupBox {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
-                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility, compact: true)
+                            permissionBadge(title: NSLocalizedString("辅助功能", comment: ""), granted: voiceRelay.accessibilityGranted, kind: .accessibility, compact: true,
+                                            statusTitle: voiceRelay.accessibilityLimited ? NSLocalizedString("权限受限", comment: "") : nil)
                             permissionBadge(title: NSLocalizedString("输入监控", comment: ""), granted: voiceRelay.inputMonitoringGranted, kind: .inputMonitoring, compact: true,
-                                            needsConfirmation: voiceRelay.inputMonitoringNeedsConfirmation)
+                                            authorizationNeedsRestart: voiceRelay.monitoringState == .needsRestart,
+                                            statusTitle: voiceRelay.monitoringState.label)
                             permissionBadge(title: NSLocalizedString("听写", comment: ""), granted: nativeSpeech.dictationEnabled, kind: .dictation, compact: true)
                         }
                         Divider()
@@ -1326,7 +1348,7 @@ struct AhaKeyStudioView: View {
                                     .lineLimit(1)
                             }
                         }
-                        Text(nativeSpeech.statusMessage)
+                        Text(transcriptionHint)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
@@ -1345,9 +1367,9 @@ struct AhaKeyStudioView: View {
                     HStack(spacing: 8) {
                         Text(NSLocalizedString("AhaType 转写", comment: ""))
                         Circle()
-                            .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : (nativeSpeech.microphoneGranted && nativeSpeech.speechRecognitionGranted ? Color.green : Color.orange)))
+                            .fill(nativeSpeech.isStartingRecording ? Color.orange : (nativeSpeech.isRecording ? Color.red : (voiceReadiness == .ready ? Color.green : Color.orange)))
                             .frame(width: 8, height: 8)
-                        Text(nativeSpeech.isStartingRecording ? NSLocalizedString("正在启动麦克风", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("录音转写中", comment: "") : NSLocalizedString("等待触发", comment: "")))
+                        Text(nativeSpeech.isStartingRecording ? NSLocalizedString("正在启动麦克风", comment: "") : (nativeSpeech.isRecording ? NSLocalizedString("录音转写中", comment: "") : voiceReadiness.label))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -2426,9 +2448,9 @@ struct AhaKeyStudioView: View {
     private func permissionBadge(title: String, granted: Bool, kind: AhaKeyOnboardingPermissionKind,
                                  compact: Bool = false, bluetoothState: BluetoothSetupState? = nil,
                                  authorizationNeedsRestart: Bool = false,
-                                 needsConfirmation: Bool = false) -> some View {
+                                 statusTitle: String? = nil) -> some View {
         let restartRequired = authorizationNeedsRestart || bluetoothState == .restartRequired
-        let ready = !restartRequired && !needsConfirmation &&
+        let ready = !restartRequired &&
             (bluetoothState == .ready || (bluetoothState == nil && granted))
         let actionTitle: String?
         if restartRequired {
@@ -2449,8 +2471,8 @@ struct AhaKeyStudioView: View {
                 .frame(width: 8, height: 8)
             Text(title)
                 .font(.caption.weight(.semibold))
-            if needsConfirmation {
-                Text(NSLocalizedString("待检测", comment: "")).font(.caption).foregroundStyle(.secondary)
+            if let statusTitle {
+                Text(statusTitle).font(.caption).foregroundStyle(.secondary)
             } else if restartRequired {
                 Text(NSLocalizedString("待重启生效", comment: "")).font(.caption).foregroundStyle(.secondary)
             } else if let bluetoothState {

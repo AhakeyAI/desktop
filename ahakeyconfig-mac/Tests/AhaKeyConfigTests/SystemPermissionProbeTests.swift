@@ -102,7 +102,17 @@ final class SystemPermissionProbeTests: XCTestCase {
         XCTAssertFalse(PermissionGrantEvidence.isGranted(system: false, settings: nil))
     }
 
+    func testVisibleSwitchChangeRequiresNewSnapshotEvenWhenListenEventPreflightIsUnchanged() {
+        var state = snapshot()
+        var next = state
+        state.inputMonitoringSwitch = true
+        next.inputMonitoringSwitch = false
+        XCTAssertFalse(state.hasSamePermissions(as: next))
+    }
+
     func testSettingsPanesDoNotShareTheirToggleEvidence() {
+        XCTAssertTrue(SystemSettingsPermissionKind.accessibility.windowTitles.contains("系统与 App 保护覆盖"))
+        XCTAssertTrue(SystemSettingsPermissionKind.accessibility.windowTitles.contains("System & App Protection Override"))
         XCTAssertTrue(SystemSettingsPermissionKind.inputMonitoring.windowTitles.contains("输入监控"))
         XCTAssertFalse(SystemSettingsPermissionKind.inputMonitoring.windowTitles.contains("辅助功能"))
         XCTAssertTrue(SystemSettingsPermissionKind.accessibility.windowTitles.contains("辅助功能"))

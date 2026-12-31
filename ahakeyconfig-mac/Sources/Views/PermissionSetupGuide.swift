@@ -13,6 +13,12 @@ enum GuidedSystemPermission: String, CaseIterable, Identifiable {
         case .dictation: return NSLocalizedString("听写", comment: "")
         }
     }
+    static var accessibilityHint: String {
+        if #available(macOS 27, *) {
+            return NSLocalizedString("在“系统与 App 保护覆盖”中查看 AhaKey Studio 的控制范围。仅允许部分 App 时，全局语音键可能无法使用。", comment: "")
+        }
+        return NSLocalizedString("请在系统设置的“辅助功能”中允许 AhaKey Studio。", comment: "")
+    }
     var settingsURL: URL {
         switch self {
         case .bluetooth:
@@ -28,7 +34,7 @@ enum GuidedSystemPermission: String, CaseIterable, Identifiable {
     func granted(in snapshot: SystemPermissionSnapshot?) -> Bool {
         switch self {
         case .bluetooth: return snapshot?.bluetooth == .authorized
-        case .accessibility: return snapshot?.accessibility == true
+        case .accessibility: return snapshot?.accessibility == true && snapshot?.postEvents == true
         case .inputMonitoring: return snapshot?.inputMonitoring == true
         case .dictation: return false
         }
@@ -153,11 +159,6 @@ final class PermissionSetupGuideController {
             if settingsWasVisible || Date().timeIntervalSince(openedAt) > 5 { close() }
             return
         }
-        if activeKind == .inputMonitoring,
-           let enabled = SystemSettingsInputMonitoringReader.readCurrentApplicationState(
-               appName: CurrentPermissionApplication.name) {
-            VoiceRelayService.shared.setInputMonitoringConfirmed(enabled)
-        }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == settings.processIdentifier,
               !settings.isHidden else {
             if visibility.active { visibility.active = false }
@@ -250,11 +251,19 @@ private struct FloatingPermissionSetupGuide: View {
         if kind == .dictation { return nativeSpeech.dictationEnabled }
         return kind == .inputMonitoring ? voiceRelay.inputMonitoringGranted : kind.granted(in: probe.latest)
     }
-    private var needsConfirmation: Bool {
-        kind == .inputMonitoring && voiceRelay.inputMonitoringNeedsConfirmation
+    private var instruction: String {
+        if kind == .dictation { return NSLocalizedString("在“听写”中开启开关", comment: "") }
+        if #available(macOS 27, *), kind == .accessibility {
+            return NSLocalizedString("检查“系统与 App 保护覆盖”", comment: "")
+        }
+        if isGranted { return kind.title }
+        return String(format: NSLocalizedString("拖入“%@”应用列表", comment: ""), kind.title)
     }
     private var statusText: String {
-        if needsConfirmation { return NSLocalizedString("等待自动检测", comment: "") }
+        if kind == .inputMonitoring { return voiceRelay.monitoringState.label }
+        if #available(macOS 27, *), kind == .accessibility, !isGranted {
+            return NSLocalizedString("检查可控制的 App", comment: "")
+        }
         if kind == .bluetooth && isGranted { return NSLocalizedString("系统已开启，重启后生效", comment: "") }
         return NSLocalizedString(isGranted ? "已开启" : "开启对应开关", comment: "")
     }
@@ -274,8 +283,7 @@ private struct FloatingPermissionSetupGuide: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text(kind == .dictation ? NSLocalizedString("在“听写”中开启开关", comment: "") :
-                        String(format: NSLocalizedString("拖入“%@”应用列表", comment: ""), kind.title))
+                    Text(instruction)
                         .font(.caption.weight(.semibold)).lineLimit(1)
                     Spacer(minLength: 4)
                     Button(action: close) { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
@@ -290,7 +298,11 @@ private struct FloatingPermissionSetupGuide: View {
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     Button {
-                        Task { await probe.refresh(force: true, afterPendingRead: true) }
+                        Task {
+                            await probe.refresh(force: true, afterPendingRead: true)
+                            voiceRelay.refreshPermissions()
+                            nativeSpeech.refreshPermissions()
+                        }
                     } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderedProminent).controlSize(.mini).disabled(probe.isChecking)
                         .help(NSLocalizedString("重新检查", comment: ""))
@@ -311,6 +323,8 @@ private struct FloatingPermissionSetupGuide: View {
             guard visibility.active else { return }
             while !Task.isCancelled {
                 await probe.refresh()
+                voiceRelay.refreshPermissions(onlyIfChanged: true)
+                nativeSpeech.refreshPermissions(onlyIfChanged: true)
                 do { try await Task.sleep(nanoseconds: 2_000_000_000) } catch { return }
             }
         }

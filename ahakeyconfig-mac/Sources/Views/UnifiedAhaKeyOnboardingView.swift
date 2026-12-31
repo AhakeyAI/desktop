@@ -12,7 +12,8 @@ struct AhaKeyOnboardingPermissionState: Equatable {
     var bluetoothPoweredOn: Bool
     var bluetoothSetupState: BluetoothSetupState = .checking
     var inputMonitoringGranted: Bool
-    var inputMonitoringNeedsConfirmation: Bool = false
+    var inputMonitoringStatus: String?
+    var accessibilityLimited = false
     var accessibilityGranted: Bool
     var microphoneGranted: Bool
     var speechRecognitionGranted: Bool
@@ -326,8 +327,9 @@ struct UnifiedAhaKeyOnboardingView: View {
             VStack(spacing: 12) {
                 PermissionStatusRow(
                     title: NSLocalizedString("辅助功能", comment: ""),
-                    detail: NSLocalizedString("允许 AhaKey Studio 把语音键转换成 macOS 原生转写或 Fn/Globe。", comment: ""),
+                    detail: GuidedSystemPermission.accessibilityHint,
                     granted: permissionState.accessibilityGranted,
+                    statusTitle: permissionState.accessibilityLimited ? NSLocalizedString("权限受限", comment: "") : nil,
                     actionTitle: NSLocalizedString("打开设置", comment: ""),
                     usesLinkButton: true,
                     action: { PermissionSetupGuideController.shared.open(.accessibility) }
@@ -336,7 +338,7 @@ struct UnifiedAhaKeyOnboardingView: View {
                     title: NSLocalizedString("输入监控", comment: ""),
                     detail: NSLocalizedString("用于在后台识别键盘的实体语音键。", comment: ""),
                     granted: permissionState.inputMonitoringGranted,
-                    statusTitle: permissionState.inputMonitoringNeedsConfirmation ? NSLocalizedString("待检测", comment: "") : nil,
+                    statusTitle: permissionState.inputMonitoringStatus,
                     actionTitle: NSLocalizedString("打开设置", comment: ""),
                     usesLinkButton: true,
                     action: { PermissionSetupGuideController.shared.open(.inputMonitoring) }
@@ -444,6 +446,8 @@ struct UnifiedAhaKeyOnboardingView: View {
                 PermissionGroupSection(
                     groupLabel: NSLocalizedString("系统设置授权", comment: ""),
                     isHighlighted: step == .settingsPermissions || step == .tryInput,
+                    inputMonitoringStatus: permissionState.inputMonitoringStatus,
+                    accessibilityLimited: permissionState.accessibilityLimited,
                     items: [
                         (NSLocalizedString("辅助功能", comment: ""), permissionState.accessibilityGranted),
                         (NSLocalizedString("输入监控", comment: ""), permissionState.inputMonitoringGranted),
@@ -607,6 +611,8 @@ struct UnifiedAhaKeyOnboardingView: View {
 private struct PermissionGroupSection: View {
     var groupLabel: String
     var isHighlighted: Bool
+    var inputMonitoringStatus: String?
+    var accessibilityLimited = false
     var items: [(String, Bool)]
 
     var body: some View {
@@ -636,14 +642,22 @@ private struct PermissionGroupSection: View {
     }
 
     private func summaryRow(title: String, granted: Bool) -> some View {
-        HStack(spacing: 9) {
+        let status: String
+        if title == NSLocalizedString("输入监控", comment: ""), let inputMonitoringStatus {
+            status = inputMonitoringStatus
+        } else if title == NSLocalizedString("辅助功能", comment: ""), accessibilityLimited {
+            status = NSLocalizedString("权限受限", comment: "")
+        } else {
+            status = NSLocalizedString(granted ? "已开启" : "待开启", comment: "")
+        }
+        return HStack(spacing: 9) {
             Circle()
                 .fill(granted ? Color.green : Color.orange)
                 .frame(width: 9, height: 9)
             Text(title)
                 .font(.system(size: 14, weight: .medium))
             Spacer()
-            Text(granted ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("待开启", comment: ""))
+            Text(status)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(granted ? Color.green : Color.orange)
         }

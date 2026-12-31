@@ -270,7 +270,7 @@ final class NativeSpeechTranscriptionService: ObservableObject {
             return NSLocalizedString("还缺苹果原生语音权限，请先打开麦克风、语音转写与听写。", comment: "")
         }
         if !hasActiveCapture {
-            return NSLocalizedString("苹果原生转写已就绪，按一次语音键开始，再按一次结束。", comment: "")
+            return NSLocalizedString("语音识别已就绪，可手动试录。", comment: "")
         }
         return nil
     }

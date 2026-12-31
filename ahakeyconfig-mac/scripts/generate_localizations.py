@@ -2806,6 +2806,22 @@ TRANSLATIONS.update({
     "系统连接": "System connections"
 })
 
+TRANSLATIONS.update({
+    "语音识别已就绪，可手动试录。": "Speech recognition is ready for a manual test.",
+    "可监听": "Listening available",
+    "等待语音权限": "Waiting for speech access",
+    "等待语音键授权": "Voice key access required",
+    "语音键监听未启动": "Voice key listener inactive",
+    "权限受限": "Limited access",
+    "可手动测试": "Manual test available",
+    "当前模式未使用 AhaType 语音键，可点击“开始录音”测试。": "This mode has no active AhaType voice key. Click Start Recording to test.",
+    "请在系统设置中开启 AhaKey Studio 的输入监控。": "Enable Input Monitoring for AhaKey Studio in System Settings.",
+    "请在系统设置的“辅助功能”中允许 AhaKey Studio。": "Allow AhaKey Studio under Accessibility in System Settings.",
+    "在“系统与 App 保护覆盖”中查看 AhaKey Studio 的控制范围。仅允许部分 App 时，全局语音键可能无法使用。": "Review AhaKey Studio in System & App Protection Override. Access to selected apps may limit global voice key shortcuts.",
+    "检查“系统与 App 保护覆盖”": "Check System & App Protection Override",
+    "检查可控制的 App": "Check allowed apps"
+})
+
 def escape(s: str) -> str:
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
 

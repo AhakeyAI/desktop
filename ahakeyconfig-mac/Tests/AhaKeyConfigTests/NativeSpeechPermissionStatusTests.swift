@@ -12,7 +12,7 @@ final class NativeSpeechPermissionStatusTests: XCTestCase {
             dictationEnabled: true,
             hasActiveCapture: false
         )
-        XCTAssertEqual(message, NSLocalizedString("苹果原生转写已就绪，按一次语音键开始，再按一次结束。", comment: ""))
+        XCTAssertEqual(message, NSLocalizedString("语音识别已就绪，可手动试录。", comment: ""))
     }
 
     func testMissingDictationStillExplainsMissingNativeSpeechRequirements() {

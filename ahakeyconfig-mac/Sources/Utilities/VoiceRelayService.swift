@@ -22,8 +22,10 @@ final class VoiceRelayService: ObservableObject {
     static let shared = VoiceRelayService()
 
     @Published private(set) var isListening = false
-    @Published private(set) var inputMonitoringGranted = false
-    @Published private(set) var inputMonitoringNeedsConfirmation = false
+    @Published private(set) var hasActiveTranscriptionRoute = false
+    @Published private(set) var monitoringState: InputMonitoringPermissionPolicy.State = .denied
+    var inputMonitoringGranted: Bool { monitoringState.usable }
+    @Published private(set) var accessibilityLimited = false
     @Published private(set) var accessibilityGranted = false
     @Published private(set) var postEventAccessGranted = false
     @Published private(set) var statusMessage = NSLocalizedString("等待语音路由初始化。", comment: "")
@@ -55,14 +57,6 @@ final class VoiceRelayService: ObservableObject {
     private var runLoopSource: CFRunLoopSource?
 
     private var suppressPermissionOnboardingUntil: Date?
-    private var inputMonitoringConfirmationKey: String {
-        "labs.aha.ahakeyconfig.inputMonitoringConfirmed.\(Bundle.main.executablePath ?? "unknown")"
-    }
-    private var inputMonitoringConfirmed: Bool {
-        get { UserDefaults.standard.bool(forKey: inputMonitoringConfirmationKey) }
-        set { UserDefaults.standard.set(newValue, forKey: inputMonitoringConfirmationKey) }
-    }
-
     private var shadowSuppressUntil: TimeInterval = 0
 
     /// 当 route.action 是 .functionRelay 时用来模拟「按住 Fn/Globe」；触发键可为 F18/F19 等，与物理键 keyDown/keyUp 跟手。
@@ -140,13 +134,14 @@ final class VoiceRelayService: ObservableObject {
     }
 
     private func performPermissionRead(requestIfNeeded: Bool, preferRequestAPI: Bool = false, onlyIfChanged: Bool = false) {
+        let snapshot = SystemPermissionStatusCache.latest
         let listenEventAccess: Bool
         let postEventAccess: Bool
         if requestIfNeeded || preferRequestAPI {
             // Request 会走当前 TCC 判决；用户刚从「隐私与安全性」返回时，Preflight 有时仍短暂为 false。
             listenEventAccess = CGRequestListenEventAccess()
             postEventAccess = CGRequestPostEventAccess()
-        } else if let snapshot = SystemPermissionStatusCache.latest {
+        } else if let snapshot {
             listenEventAccess = snapshot.inputMonitoring
             postEventAccess = snapshot.postEvents
         } else {
@@ -159,18 +154,21 @@ final class VoiceRelayService: ObservableObject {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
             accessibility = AXIsProcessTrustedWithOptions(options)
         } else {
-            accessibility = SystemPermissionStatusCache.latest?.accessibility ?? AXIsProcessTrusted()
+            accessibility = snapshot?.accessibility ?? AXIsProcessTrusted()
         }
 
-        if !listenEventAccess && inputMonitoringConfirmed { inputMonitoringConfirmed = false }
-        let needsConfirmation = InputMonitoringPermissionPolicy.needsConfirmation(
-            listenEventAccess: listenEventAccess, accessibility: accessibility, confirmed: inputMonitoringConfirmed)
-        let inputMonitoring = InputMonitoringPermissionPolicy.isGranted(
-            listenEventAccess: listenEventAccess, accessibility: accessibility, confirmed: inputMonitoringConfirmed)
+        let visibleSwitch = requestIfNeeded || preferRequestAPI ? nil : snapshot?.inputMonitoringSwitch
+        let monitoring = InputMonitoringPermissionPolicy.state(listenEventAccess: listenEventAccess,
+            accessibility: accessibility, visibleSwitch: visibleSwitch) {
+                if let tap = self.eventTap, CGEvent.tapIsEnabled(tap: tap) { return true }
+                return InputMonitoringPermissionPolicy.canCreateListener()
+            }
+        let inputMonitoring = monitoring.usable
+        let limited = VoicePermissionReadiness.isControlLimited(
+            accessibility: accessibility, postEvents: postEventAccess)
         let accessibilityReady = accessibility && postEventAccess
         let granted = inputMonitoring && accessibilityReady
-        if onlyIfChanged, inputMonitoringGranted == inputMonitoring,
-           inputMonitoringNeedsConfirmation == needsConfirmation,
+        if onlyIfChanged, monitoringState == monitoring, accessibilityLimited == limited,
            accessibilityGranted == accessibilityReady, postEventAccessGranted == postEventAccess {
             if granted, !isListening || eventTap.map({ CGEvent.tapIsEnabled(tap: $0) }) != true {
                 DispatchQueue.main.async { self.ensureMonitorsIfPossible() }
@@ -181,14 +179,15 @@ final class VoiceRelayService: ObservableObject {
         }
 
         let timeLabel = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
-        let inputStatus = needsConfirmation ? NSLocalizedString("待检测", comment: "") :
-            (inputMonitoring ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""))
-        let lastCheckSummary =
-            String(format: NSLocalizedString("输入监控 %@ · 辅助功能 %@ · 检查于 %@", comment: ""), inputStatus, accessibilityReady ? NSLocalizedString("已开启", comment: "") : NSLocalizedString("未开启", comment: ""), timeLabel)
+        let inputStatus = monitoring.label
+        let controlStatus = limited ? NSLocalizedString("权限受限", comment: "")
+            : NSLocalizedString(accessibilityReady ? "已开启" : "未开启", comment: "")
+        let lastCheckSummary = String(format: NSLocalizedString("输入监控 %@ · 辅助功能 %@ · 检查于 %@", comment: ""),
+                                      inputStatus, controlStatus, timeLabel)
 
         DispatchQueue.main.async {
-            self.inputMonitoringGranted = inputMonitoring
-            self.inputMonitoringNeedsConfirmation = needsConfirmation
+            self.monitoringState = monitoring
+            self.accessibilityLimited = limited
             self.accessibilityGranted = accessibilityReady
             self.postEventAccessGranted = postEventAccess
             self.lastPermissionCheckSummary = lastCheckSummary
@@ -217,12 +216,6 @@ final class VoiceRelayService: ObservableObject {
 
     func requestInputMonitoringPermission() {
         _ = CGRequestListenEventAccess()
-        performPermissionRead(requestIfNeeded: false)
-    }
-
-    func setInputMonitoringConfirmed(_ confirmed: Bool) {
-        guard inputMonitoringConfirmed != confirmed else { return }
-        inputMonitoringConfirmed = confirmed
         performPermissionRead(requestIfNeeded: false)
     }
 
@@ -295,6 +288,7 @@ final class VoiceRelayService: ObservableObject {
             if deviceChanged || activeChanged { self.invalidateRoutingLocked() }
             self.routesDeviceID = deviceID
             self.routes = builtRoutes
+            self.publishTranscriptionRoute()
             self.reconcileHIDFunctionKey()
             let summary = Self.routeSummary(for: draft, routes: builtRoutes)
 
@@ -320,8 +314,16 @@ final class VoiceRelayService: ObservableObject {
             self.invalidateRoutingLocked()
             self.keyboardWorkMode = mode
             self.keyboardDeviceID = deviceID
+            self.publishTranscriptionRoute()
             self.reconcileHIDFunctionKey()
             self.appendDiagnostic("keyboard work mode (hardware) → \(mode.map { String($0.rawValue) } ?? "unknown")")
+        }
+    }
+
+    private func publishTranscriptionRoute() {
+        let enabled = routes.contains { $0.mode == activeHardwareMode && $0.action == .macOSDictation }
+        DispatchQueue.main.async {
+            if self.hasActiveTranscriptionRoute != enabled { self.hasActiveTranscriptionRoute = enabled }
         }
     }
 
@@ -415,8 +417,8 @@ final class VoiceRelayService: ObservableObject {
         reportedMonitorCreationFailure = false
         self.eventTap = tap
         self.runLoopSource = source
-        isListening = true
-        appendDiagnostic("cg event tap started")
+        isListening = CGEvent.tapIsEnabled(tap: tap)
+        appendDiagnostic("cg event tap started enabled=\(isListening)")
         voiceRelayLog.info("Voice relay CG event tap started")
         refreshStatusMessage()
     }
@@ -451,6 +453,8 @@ final class VoiceRelayService: ObservableObject {
             resetPressedRoutes()
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
+                isListening = CGEvent.tapIsEnabled(tap: tap)
+                refreshStatusMessage()
                 appendDiagnostic("cg event tap re-enabled after \(type == .tapDisabledByTimeout ? "timeout" : "user input")")
             }
             return Unmanaged.passUnretained(event)
@@ -736,8 +740,14 @@ final class VoiceRelayService: ObservableObject {
     // MARK: - Helpers
 
     private func refreshStatusMessage() {
-        if !inputMonitoringGranted || !accessibilityGranted {
-            statusMessage = NSLocalizedString("还缺系统权限：请为 AhaKey Studio 打开“输入监控”和“辅助功能”。授权状态会自动更新，也可点“重新检查权限”。", comment: "")
+        if !accessibilityGranted {
+            statusMessage = GuidedSystemPermission.accessibilityHint
+            return
+        }
+        if !inputMonitoringGranted {
+            statusMessage = monitoringState == .needsRestart
+                ? NSLocalizedString("系统设置中的权限已更改，重启 AhaKey Studio 后生效。", comment: "")
+                : NSLocalizedString("请在系统设置中开启 AhaKey Studio 的输入监控。", comment: "")
             return
         }
 

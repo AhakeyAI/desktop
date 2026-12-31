@@ -8,8 +8,9 @@ enum SystemSettingsPermissionKind {
 
     var windowTitles: Set<String> {
         switch self {
-        case .inputMonitoring: ["输入监控", "Input Monitoring"]
-        case .accessibility: ["辅助功能", "Accessibility"]
+        case .inputMonitoring: ["输入监控", "Input Monitoring", "입력 모니터링"]
+        case .accessibility: ["辅助功能", "Accessibility", "손쉬운 사용", "系统与 App 保护覆盖",
+                              "系统和 App 保护覆盖", "System & App Protection Override", "System & App Protection Overrides"]
         }
     }
 }
@@ -39,13 +40,12 @@ enum SystemSettingsInputMonitoringReader {
                 guard string(element, kAXRoleAttribute) == "AXStaticText",
                       string(element, kAXValueAttribute) == appName,
                       let parent = parent(of: element),
-                      let checkbox = firstCheckbox(in: parent),
+                      let checkbox = uniqueToggle(in: parent),
                       let value = number(checkbox, kAXValueAttribute)?.boolValue else { return }
                 states.append(value)
             }
         }
-        guard !states.isEmpty else { return nil }
-        return states.allSatisfy { $0 }
+        return states.count == 1 ? states.first : nil
     }
 
     private static func walk(_ element: AXUIElement, visit: (AXUIElement) -> Void) {
@@ -53,12 +53,13 @@ enum SystemSettingsInputMonitoringReader {
         for child in children(of: element) { walk(child, visit: visit) }
     }
 
-    private static func firstCheckbox(in element: AXUIElement) -> AXUIElement? {
-        if string(element, kAXRoleAttribute) == "AXCheckBox" { return element }
-        for child in children(of: element) {
-            if let checkbox = firstCheckbox(in: child) { return checkbox }
+    private static func uniqueToggle(in element: AXUIElement) -> AXUIElement? {
+        var toggles: [AXUIElement] = []
+        walk(element) { child in
+            let role = string(child, kAXRoleAttribute)
+            if role == "AXCheckBox" || role == "AXSwitch" { toggles.append(child) }
         }
-        return nil
+        return toggles.count == 1 ? toggles.first : nil
     }
 
     private static func children(of element: AXUIElement) -> [AXUIElement] {

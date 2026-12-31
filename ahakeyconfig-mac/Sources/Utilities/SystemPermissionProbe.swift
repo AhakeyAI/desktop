@@ -23,6 +23,7 @@ struct SystemPermissionSnapshot: Codable, Equatable, Sendable {
     let inputMonitoring: Bool
     let accessibility: Bool
     let postEvents: Bool
+    var inputMonitoringSwitch: Bool?
 
     static func capture(nonce: String) -> Self {
         let microphone: Authorization
@@ -52,14 +53,13 @@ struct SystemPermissionSnapshot: Codable, Equatable, Sendable {
             appName: appName, kind: .inputMonitoring)
         let settingsAccessibility = SystemSettingsInputMonitoringReader.readCurrentApplicationState(
             appName: appName, kind: .accessibility)
-        let inputMonitoring = PermissionGrantEvidence.isGranted(
-            system: CGPreflightListenEventAccess(), settings: settingsInput)
+        let inputMonitoring = CGPreflightListenEventAccess()
         let accessibility = PermissionGrantEvidence.isGranted(
             system: AXIsProcessTrusted(), settings: settingsAccessibility)
         return Self(nonce: nonce, executablePath: Bundle.main.executablePath ?? "",
             bundleIdentifier: Bundle.main.bundleIdentifier ?? "", microphone: microphone,
             bluetooth: bluetooth, speech: speech, inputMonitoring: inputMonitoring,
-            accessibility: accessibility, postEvents: CGPreflightPostEventAccess())
+            accessibility: accessibility, postEvents: CGPreflightPostEventAccess(), inputMonitoringSwitch: settingsInput)
     }
 
     static func decode(_ data: Data, nonce: String, executable: URL, bundleIdentifier: String) -> Self? {
@@ -73,7 +73,8 @@ struct SystemPermissionSnapshot: Codable, Equatable, Sendable {
     func hasSamePermissions(as other: Self) -> Bool {
         executablePath == other.executablePath && bundleIdentifier == other.bundleIdentifier &&
         microphone == other.microphone && bluetooth == other.bluetooth && speech == other.speech &&
-        inputMonitoring == other.inputMonitoring && accessibility == other.accessibility && postEvents == other.postEvents
+        inputMonitoring == other.inputMonitoring && inputMonitoringSwitch == other.inputMonitoringSwitch &&
+        accessibility == other.accessibility && postEvents == other.postEvents
     }
 }
 
